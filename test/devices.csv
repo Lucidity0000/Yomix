@@ -1,0 +1,5 @@
+run_id,baseline_run_id,date_utc,status,device_class,hardware,os,browser_or_webview,build,surface,mode,backend,model_revision,corpus_revision,language,input_size,power_mode,run_seconds,scroll_pace,cold_start_ms,successful_requests,timeouts,failures,latency_p50_ms,latency_p95_ms,peak_ram_mib,peak_vram_mib,cache_hits,cache_lookups,hit_rate_pct,misses,session_wh,extra_wh_per_100_misses,extra_wh_per_useful,start_temp_c,peak_temp_c,throttling,displayed,useful,correct_skips,missed_opportunities,false_insertions,functional_checks,failed_check_ids,untested_check_ids,instruments,notes
+,,,planned,Android flagship,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+,,,planned,Android midrange,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+,,,planned,Windows CPU,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+,,,planned,Windows GPU,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,

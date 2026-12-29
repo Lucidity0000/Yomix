@@ -1,0 +1,181 @@
+import { chromium } from 'playwright'
+import { existsSync, readFileSync } from 'node:fs'
+import assert from 'node:assert/strict'
+const browser = await chromium.launch({
+  executablePath:
+    process.env.CHROMIUM_PATH ?? (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined),
+})
+const base = process.env.TEST_URL ?? 'http://localhost:3000/'
+const errors = []
+const btn = (p, name) => p.getByRole('button', { name, exact: true })
+async function create(portable = false) {
+  const p = await browser.newPage({ viewport: { width: 1280, height: 840 } })
+  p.setDefaultTimeout(12000)
+  p.on('pageerror', (e) => errors.push(e.message))
+  p.on('console', (m) => {
+    if (m.type() === 'error') console.log(m.text().slice(0, 250))
+  })
+  if (portable)
+    await p.route('http://localhost/Yomu.html', (r) =>
+      r.fulfill({ contentType: 'text/html;charset=utf-8', body: readFileSync('artifacts/Yomu.html') }),
+    )
+  await p.goto(portable ? 'http://localhost/Yomu.html' : base)
+  await p.locator('.prose').waitFor()
+  if (!portable) await p.evaluate(() => navigator.serviceWorker.ready)
+  return p
+}
+async function ocr(portable) {
+  const p = await create(portable)
+  await p.context().setOffline(true)
+  await btn(p, 'New text').click()
+  for (const [lang, phrase] of [
+    ['en', 'The train arrived at the station.'],
+    ['zh', '今天早上我搭火車去車站。'],
+  ]) {
+    const png = await p.evaluate((phrase) => {
+      const c = document.createElement('canvas')
+      c.width = 860
+      c.height = 112
+      const ctx = c.getContext('2d')
+      ctx.fillStyle = 'white'
+      ctx.fillRect(0, 0, c.width, c.height)
+      ctx.fillStyle = 'black'
+      ctx.font = '44px sans-serif'
+      ctx.fillText(phrase, 30, 70)
+      return c.toDataURL().split(',')[1]
+    }, phrase)
+    await p.locator('dialog select').selectOption(lang)
+    await p
+      .locator('input[type=file]')
+      .setInputFiles({ name: 'example.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') })
+    await p.locator('[aria-label="Recognized text"],[role=alert]').first().waitFor()
+    if (await p.getByRole('alert').count()) throw new Error(await p.getByRole('alert').innerText())
+    const result = await p.getByLabel('Recognized text').inputValue()
+    console.log(portable ? 'portable' : 'web', 'OCR', lang, result)
+    assert.ok(lang === 'en' ? result.includes('station') : result.includes('火車'))
+    await btn(p, 'Insert text').click()
+    assert.ok((await p.locator('#article').inputValue()).includes(result))
+  }
+  await p.context().close()
+}
+async function practice() {
+  const p = await create()
+  await p.evaluate(() => {
+    const item = { last: 1, count: 2, posts: 2, due: 2 }
+    localStorage.setItem('yomu-v1', JSON.stringify({ history: { train: item }, reverse: true }))
+  })
+  await p.reload()
+  await p.locator('.recall').first().waitFor()
+  const link = p.locator('.recall').first()
+  assert.equal(await link.innerText(), 'train')
+  await link.hover()
+  await p.waitForTimeout(1300)
+  assert.equal(await p.locator('.popup').count(), 0)
+  await link.click()
+  assert.equal(await p.locator('.word').first().innerText(), '電車')
+  await p.keyboard.press('Escape')
+  await btn(p, 'Vocabulary').click()
+  await btn(p, 'Review').click()
+  await p.getByText('Reveal Japanese').click()
+  await btn(p, 'Remembered').click()
+  await p.getByText(/No reviews due/).waitFor()
+  const train = await p.evaluate(() => JSON.parse(localStorage.getItem('yomu-v1')).history.train)
+  assert.ok(train.due > Date.now() && train.count === 2)
+  await btn(p, 'Dictionary').click()
+  await p.locator('[aria-label="Search words and phrases"]').fill('ビョウイン')
+  assert.match(await p.locator('.collection-row').first().innerText(), /病院/)
+  await p.locator('.item').first().click()
+  await btn(p, 'Add to wishlist').click()
+  await btn(p, 'Done').click()
+  await btn(p, 'Wishlist').click()
+  await p
+    .getByLabel('Import lesson')
+    .setInputFiles({ name: 'terms.csv', mimeType: 'text/csv', buffer: Buffer.from('電車,山\n山,駅') })
+  await btn(p, 'Add to wishlist').click()
+  await btn(p, 'Remove 駅').waitFor()
+  assert.equal(await p.locator('.tags button').count(), 4)
+  await btn(p, 'Dictionary').click()
+  await p.setViewportSize({ width: 360, height: 780 })
+  await p.screenshot({ path: 'artifacts/dictionary-phone.png' })
+  assert.equal(await p.evaluate(() => document.documentElement.scrollWidth), 360)
+  console.log('✓ due recall, masked answers, scheduling, dictionary, wishlist and CSV')
+  await p.context().close()
+}
+async function chat() {
+  const p = await create()
+  const requests = []
+  await p.route('https://fixture.invalid/v1/chat/completions', async (r) => {
+    const req = r.request()
+    const data = req.postDataJSON()
+    requests.push(data)
+    assert.equal(req.headers().authorization, 'Bearer ephemeral')
+    const content = data.max_tokens === 36 ? '電車' : 'Example number ' + requests.length
+    await r.fulfill({
+      json: { choices: [{ message: { content } }] },
+      headers: { 'Access-Control-Allow-Origin': '*' },
+    })
+  })
+  await btn(p, 'Settings').click()
+  await btn(p, 'Translation & tutor').click()
+  await p.screenshot({ path: 'artifacts/engines.png' })
+  await p.setViewportSize({ width: 390, height: 844 })
+  await p.screenshot({ path: 'artifacts/engines-phone.png' })
+  assert.equal(await p.evaluate(() => document.documentElement.scrollWidth), 390)
+  await p.setViewportSize({ width: 1280, height: 840 })
+  const qwen = p.locator('.model').filter({ hasText: 'Qwen' })
+  await qwen.getByText('Import GGUF').click()
+  await p.getByRole('checkbox').check()
+  await p
+    .getByLabel('Local GGUF file')
+    .setInputFiles({ name: 'q.gguf', mimeType: 'application/octet-stream', buffer: Buffer.from('invalid') })
+  await p.getByText(/Choose the exact/).waitFor()
+  await p.locator('.row').filter({ hasText: 'Cloud translation' }).getByText('Set up').click()
+  await p.getByLabel('API base URL').fill('https://fixture.invalid/v1')
+  await p.getByLabel('Model name').fill('demo')
+  await p.getByLabel('Session API key').fill('ephemeral')
+  assert.ok(await btn(p, 'Enable for this session').isDisabled())
+  await p.getByRole('checkbox').check()
+  await btn(p, 'Enable for this session').click()
+  await btn(p, 'Reader').click()
+  await p.locator('.word').first().click()
+  await btn(p, 'Explain').click()
+  await btn(p, 'Study with tutor').click()
+  assert.equal(requests.length, 0)
+  await btn(p, 'Check wording').click()
+  await p.getByText(/translation matches/).waitFor()
+  assert.equal(requests.length, 1)
+  await btn(p, 'Explain grammar').click()
+  await p.getByText('Example number 2').waitFor()
+  await p.getByLabel('Ask tutor', { exact: true }).fill('More context?')
+  await btn(p, 'Send question').click()
+  await p.getByText('Example number 3').waitFor()
+  assert.ok(requests[2].messages.some((m) => m.content === 'Example number 2'))
+  assert.ok(requests[0].messages[1].content.length < 240)
+  await p.getByLabel('Ask tutor', { exact: true }).fill('What is the reading?')
+  await btn(p, 'Send question').click()
+  await p.getByText(/Dictionary reading · 電車（でんしゃ）/).waitFor()
+  assert.equal(requests.length, 3)
+  assert.ok(
+    !/ephemeral|More context|fixture.invalid|Example number/.test(
+      await p.evaluate(() => JSON.stringify(localStorage)),
+    ),
+  )
+  await p.screenshot({ path: 'artifacts/tutor.png' })
+  await p.reload()
+  await btn(p, 'Settings').click()
+  await btn(p, 'Translation & tutor').click()
+  await p.locator('.engine-current').getByText('Dictionary only').waitFor()
+  console.log(
+    '✓ invalid weights, opt-in, ephemeral keys, clipped context, alignment, tutor and follow-ups with simulated replies',
+  )
+  await p.context().close()
+}
+try {
+  await chat()
+  await practice()
+  await ocr(false)
+  await ocr(true)
+  assert.deepEqual(errors, [])
+} finally {
+  await browser.close()
+}

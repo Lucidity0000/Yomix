@@ -1,9 +1,24 @@
 import { useState } from 'react'
-import { Bookmark, BookMarked, Check, ChevronRight, History, ListPlus, Search, Undo2, X } from 'lucide-react'
+import {
+  BookOpen,
+  CalendarDays,
+  Upload,
+  Bookmark,
+  BookMarked,
+  Check,
+  ChevronRight,
+  History,
+  ListPlus,
+  Search,
+  Undo2,
+  X,
+} from 'lucide-react'
 import { dictionary } from './dictionary'
 import { levels, type Entry } from './types'
 import { BookmarkButton, Dialog } from './ui'
 import { useData, change, notify, restore } from './store'
+import { StudyPath } from './StudyPath'
+import { parseLesson, reviewLater } from './learning'
 import { Gloss } from './Reader'
 
 const forms = new Map<string, Entry>()
@@ -11,10 +26,24 @@ for (const e of dictionary) {
   if (!forms.has(e.id) || (e.ja === e.base && !e.register)) forms.set(e.id, e)
 }
 const unique = [...forms.values()]
+const fold = (s: string) =>
+  s
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[ァ-ヶ]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 96))
+let searchIndex: { e: Entry; values: string[] }[] | undefined
+const aliases = () =>
+  (searchIndex ??= dictionary.map((e) => ({
+    e,
+    values: [e.base, e.ja, e.kana, e.reading, e.meaning.en, e.meaning.zh, ...e.source.en, ...e.source.zh].map(
+      fold,
+    ),
+  })))
+type View = 'Saved' | 'History' | 'Dictionary' | 'Review' | 'Too easy'
 function date(ts: number) {
   return new Date(ts).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
 }
-export function WordCollection({ view }: { view: 'Saved' | 'History' | 'Too easy' }) {
+export function WordCollection({ view }: { view: View }) {
   const s = useData()
   const [selected, select] = useState<Entry>()
   const [query, search] = useState('')
@@ -26,25 +55,36 @@ export function WordCollection({ view }: { view: 'Saved' | 'History' | 'Too easy
   const when = (id: string) =>
     easy ? s.easy[id]?.date : view === 'Saved' ? s.saved[id] : s.history[id]?.last
   const lang = s.explainLang === 'source' ? s.language : s.explainLang
-  const term = query.trim().normalize('NFKC').toLowerCase()
-  const hits = new Set(
-    dictionary
-      .filter((e) =>
-        [e.base, e.ja, e.kana, e.reading, e.meaning.en, e.meaning.zh, ...e.source.en, ...e.source.zh].some(
-          (v) => v.normalize('NFKC').toLowerCase().includes(term),
-        ),
-      )
-      .map((e) => e.id),
+  const [page, display] = useState({ key: '', n: 40 })
+  const pageKey = JSON.stringify([query, level, kind])
+  const n = page.key === pageKey ? page.n : 40
+  const browse = view === 'Dictionary'
+  const due = view === 'Review'
+  const term = fold(query.trim())
+  const hits = new Map<string, number>()
+  if (term)
+    for (const { e, values } of aliases()) {
+      if (values.includes(term)) hits.set(e.id, 2)
+      else if (!hits.has(e.id) && values.some((v) => v.includes(term))) hits.set(e.id, 1)
+    }
+  const now = Date.now()
+  const all = unique.filter(
+    (e) => browse || (due ? !s.easy[e.id] && s.history[e.id]?.due <= now : when(e.id)),
   )
-  const all = unique.filter((e) => when(e.id))
   const items = all
     .filter(
       (e) =>
-        hits.has(e.id) &&
+        (!term || hits.has(e.id)) &&
         (!level || e.level === level) &&
         (!kind || (kind === 'word' ? e.kind === 'word' : e.kind !== 'word')),
     )
-    .sort((a, b) => when(b.id) - when(a.id))
+    .sort((a, b) =>
+      browse
+        ? (hits.get(b.id) ?? 0) - (hits.get(a.id) ?? 0)
+        : due
+          ? s.history[a.id].due - s.history[b.id].due
+          : when(b.id) - when(a.id),
+    )
   const ids = items.map((e) => e.id)
   const active = ids.filter((id) => checked.includes(id))
   return (
@@ -61,7 +101,7 @@ export function WordCollection({ view }: { view: 'Saved' | 'History' | 'Too easy
         </label>
         <select aria-label="Filter by JLPT level" value={level} onChange={(e) => setLevel(e.target.value)}>
           <option value="">All levels</option>
-          {levels.map((l) => (
+          {[...levels, 'Unrated'].map((l) => (
             <option key={l}>{l}</option>
           ))}
         </select>
@@ -81,7 +121,20 @@ export function WordCollection({ view }: { view: 'Saved' | 'History' | 'Too easy
           </button>
         </div>
       )}
-      {items.map((e) => (
+      {browse && (
+        <div className="scope">
+          <small>
+            {items.length.toLocaleString()} learning items · JLPT levels are estimates. Unrated terms require
+            the full N5–N1 reading range.
+          </small>
+        </div>
+      )}
+      {due && !!items.length && (
+        <div className="scope">
+          <small>These items also get priority in new passages. Open one to check your recall.</small>
+        </div>
+      )}
+      {items.slice(0, n).map((e) => (
         <div className="collection-row" key={e.id}>
           {easy && (
             <input
@@ -95,20 +148,28 @@ export function WordCollection({ view }: { view: 'Saved' | 'History' | 'Too easy
           )}
           <button className="item" onClick={() => select(e)}>
             <span className="jp-row">
-              <b lang="ja">{e.base}</b>
-              <span lang="ja">{e.reading}</span>
+              {due ? (
+                <b>{e.meaning[lang]}</b>
+              ) : (
+                <>
+                  <b lang="ja">{e.base}</b>
+                  <span lang="ja">{e.reading}</span>
+                </>
+              )}
               <span className="level-tag">{e.level}</span>
             </span>
-            <span>{e.meaning[lang]}</span>
-            <small>
-              {easy ? 'Marked ' : view === 'Saved' ? 'Saved ' : 'Last explained '}
-              {date(when(e.id))}
-              {view === 'History' &&
-                ' · ' +
-                  s.history[e.id].count +
-                  (s.history[e.id].count === 1 ? ' lookup · ' : ' lookups · ') +
-                  (s.easy[e.id] ? 'Too easy' : 'Review from ' + date(s.history[e.id].due))}
-            </small>
+            <span>{due ? 'Reveal Japanese' : e.meaning[lang]}</span>
+            {!browse && !due && (
+              <small>
+                {easy ? 'Marked ' : view === 'Saved' ? 'Saved ' : 'Last explained '}
+                {date(when(e.id))}
+                {view === 'History' &&
+                  ' · ' +
+                    s.history[e.id].count +
+                    (s.history[e.id].count === 1 ? ' lookup · ' : ' lookups · ') +
+                    (s.easy[e.id] ? 'Too easy' : 'Review from ' + date(s.history[e.id].due))}
+              </small>
+            )}
           </button>
           {easy ? (
             <button className="outline" onClick={() => restore([e.id])}>
@@ -116,10 +177,15 @@ export function WordCollection({ view }: { view: 'Saved' | 'History' | 'Too easy
               Restore
             </button>
           ) : (
-            <BookmarkButton entry={e} />
+            !due && <BookmarkButton entry={e} />
           )}
         </div>
       ))}
+      {items.length > n && (
+        <button className="outline more-words" onClick={() => display({ key: pageKey, n: n + 40 })}>
+          Show more · {items.length - n} left
+        </button>
+      )}
       {items.length === 0 && (
         <div className="empty">
           {easy ? <Check size={32} /> : view === 'Saved' ? <Bookmark size={32} /> : <History size={32} />}
@@ -129,16 +195,49 @@ export function WordCollection({ view }: { view: 'Saved' | 'History' | 'Too easy
               ? 'Words and phrases you mark Too easy will appear here.'
               : view === 'Saved'
                 ? 'Use the bookmark next to a word to save it here.'
-                : 'Words you explain in the reader will appear here.'}
+                : due
+                  ? 'No reviews due. Your next words will appear as you read.'
+                  : 'Words you explain in the reader will appear here.'}
         </div>
       )}
       {selected && (
         <Dialog title="Word details" close={() => select(undefined)} small>
           <Gloss entry={selected} lang={lang} />
+          <StudyPath entry={selected} lang={lang} />
+          {browse && (
+            <button
+              className="link study"
+              disabled={s.wishlist.includes(selected.base)}
+              onClick={() =>
+                change((state) => ({ wishlist: [...new Set([...state.wishlist, selected.base])] }))
+              }
+            >
+              {s.wishlist.includes(selected.base) ? 'On wishlist' : 'Add to wishlist'}
+            </button>
+          )}
           <div className="actions">
             <BookmarkButton entry={selected} />
-            <button className="primary" onClick={() => select(undefined)}>
-              Done
+            {due && (
+              <button
+                className="primary"
+                onClick={() =>
+                  change(
+                    (state) => {
+                      const h = state.history[selected.id]
+                      return h ? { history: { ...state.history, [selected.id]: reviewLater(h) } } : {}
+                    },
+                    () => {
+                      select(undefined)
+                      notify('Review rescheduled')
+                    },
+                  )
+                }
+              >
+                Remembered
+              </button>
+            )}
+            <button className={due ? 'outline' : 'primary'} onClick={() => select(undefined)}>
+              {due ? 'Keep due' : 'Done'}
             </button>
           </div>
         </Dialog>
@@ -176,7 +275,8 @@ export function WordCollection({ view }: { view: 'Saved' | 'History' | 'Too easy
 }
 export function Library({ learning }: { learning: () => void }) {
   const s = useData()
-  const [view, set] = useState<'Saved' | 'History' | 'Wishlist'>('Saved')
+  const [view, set] = useState<Exclude<View, 'Too easy'> | 'Wishlist'>('Saved')
+  const [error, fail] = useState('')
   const [draft, edit] = useState('')
   return (
     <main className="contained">
@@ -188,9 +288,19 @@ export function Library({ learning }: { learning: () => void }) {
       </div>
       <div className="panel">
         <div className="tabs">
-          {(['Saved', 'History', 'Wishlist'] as const).map((tab) => (
+          {(['Saved', 'History', 'Review', 'Wishlist', 'Dictionary'] as const).map((tab) => (
             <button key={tab} aria-pressed={view === tab} onClick={() => set(tab)}>
-              {tab === 'Saved' ? <BookMarked /> : tab === 'History' ? <History /> : <ListPlus />}
+              {tab === 'Saved' ? (
+                <BookMarked />
+              ) : tab === 'History' ? (
+                <History />
+              ) : tab === 'Review' ? (
+                <CalendarDays />
+              ) : tab === 'Dictionary' ? (
+                <BookOpen />
+              ) : (
+                <ListPlus />
+              )}
               {tab}
             </button>
           ))}
@@ -202,6 +312,33 @@ export function Library({ learning }: { learning: () => void }) {
               Prioritize dictionary matches in new texts. Add a Japanese term, a source word or a list
               separated by commas or new lines.
             </p>
+            <label className="inline upload">
+              <Upload size={17} />
+              Import TXT or CSV
+              <input
+                type="file"
+                aria-label="Import lesson"
+                accept=".txt,.csv,text/plain,text/csv"
+                onChange={async (e) => {
+                  const f = e.target.files?.[0]
+                  e.target.value = ''
+                  if (!f) return
+                  try {
+                    if (f.size > 512000) throw new Error('Choose a lesson under 500 KB.')
+                    const words = parseLesson(await f.text())
+                    edit((old) =>
+                      [old, ...words.map((w) => '"' + w.replaceAll('"', '""') + '"')]
+                        .filter(Boolean)
+                        .join('\n'),
+                    )
+                    fail('')
+                  } catch (e) {
+                    fail(e instanceof Error ? e.message : 'Could not load lesson.')
+                  }
+                }}
+              />
+            </label>
+            {error && <small role="alert">{error}</small>}
             <textarea
               aria-label="Wishlist terms"
               rows={4}
@@ -214,14 +351,21 @@ export function Library({ learning }: { learning: () => void }) {
                 className="primary"
                 disabled={!draft.trim()}
                 onClick={() => {
-                  const terms = draft
-                    .split(/[,、，\n]+/)
-                    .map((s) => s.trim())
-                    .filter(Boolean)
-                  change({ wishlist: [...new Set([...s.wishlist, ...terms])] }, () => {
-                    edit('')
-                    notify('Wishlist updated')
-                  })
+                  let terms: string[]
+                  try {
+                    terms = parseLesson(draft)
+                    fail('')
+                  } catch (e) {
+                    fail(e instanceof Error ? e.message : 'Check lesson format.')
+                    return
+                  }
+                  change(
+                    (state) => ({ wishlist: [...new Set([...state.wishlist, ...terms])] }),
+                    () => {
+                      edit('')
+                      notify('Wishlist updated')
+                    },
+                  )
                 }}
               >
                 Add to wishlist

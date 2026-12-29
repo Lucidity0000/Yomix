@@ -1,3 +1,4 @@
+import { recallOpportunities, rememberRejection, wasRejected } from '../src/learning'
 import { rejectionKey, sample } from '../src/engine'
 import { initialState, type State, type Match } from '../src/types'
 import { allowed, read, key, change } from './shared'
@@ -140,10 +141,9 @@ function install() {
       battery: savings(),
       seed: String(block.id),
     })
-    if (state.reverse)
-      for (const m of block.matches) {
-        if (state.history[m.entry.id] && (m.start + block.id) % 3 === 0) block.originals.add(rejectionKey(m))
-      }
+    block.originals.clear()
+    const recall = recallOpportunities(block.matches, state, String(block.id))
+    for (const m of block.matches) if (recall.has(m.start)) block.originals.add(rejectionKey(m))
     return block
   }
   function message(text: string, action?: () => void, label = 'Undo') {
@@ -232,6 +232,7 @@ function install() {
   }
   function reject(token: Token) {
     token.block.rejected.add(rejectionKey(token.match))
+    rememberRejection(token.block.text, token.match, state.language)
     render()
     message('Original restored for this passage.')
   }
@@ -264,6 +265,7 @@ function install() {
         el('p', 'meaning', entry.meaning[lang]),
         el('p', '', entry.note[lang]),
         el('p', '', entry.example),
+        ...(entry.exampleCredit ? [el('small', '', entry.exampleCredit)] : []),
       )
     }
     if (mode !== 'explain') tools.append(control('Explain', () => show(token, 'explain', true)))
@@ -385,6 +387,7 @@ function install() {
     return (
       !block.hidden.has(match.entry.id) &&
       !block.rejected.has(rejectionKey(match)) &&
+      !wasRejected(block.text, match, state.language) &&
       (limit === null || count(block.unit) < limit || block.displayed.has(rejectionKey(match)))
     )
   }

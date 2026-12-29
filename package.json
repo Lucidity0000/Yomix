@@ -1,7 +1,7 @@
 {
   "name": "yomu-language-overlay",
   "private": true,
-  "version": "1.0.0",
+  "version": "2.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -9,15 +9,23 @@
     "extension": "npm run build",
     "test": "node --import tsx --test test/*.test.ts",
     "preview": "vite preview --strictPort --host 0.0.0.0 --port 3000",
-    "test:ui": "node --import tsx test/reader.mjs && node extension/smoke.mjs",
-    "benchmark": "node --import tsx scripts/benchmark.ts"
+    "test:ui": "node --import tsx test/reader.mjs && node extension/smoke.mjs && node test/features.mjs",
+    "test:model": "node test/local-model.mjs",
+    "benchmark": "node --import tsx scripts/benchmark.ts",
+    "prebuild": "node scripts/assets.mjs",
+    "predev": "node scripts/assets.mjs"
   },
   "dependencies": {
     "@fontsource-variable/dm-sans": "^6.0.1",
     "@fontsource/lora": "^6.0.1",
+    "@noble/hashes": "^2.2.0",
+    "@tesseract.js-data/chi_tra": "^1.0.0",
+    "@tesseract.js-data/eng": "^1.0.0",
+    "@wllama/wllama": "^4.1.0",
     "lucide-react": "^1.96.0",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "tesseract.js": "^7.0.0"
   },
   "devDependencies": {
     "@types/chrome": "^0.3.10",

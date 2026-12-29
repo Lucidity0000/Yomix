@@ -1,3 +1,5 @@
+import { resetCorrections } from './learning'
+import { clearResults } from './ai/service'
 import { useState, useRef, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BookOpen, Bookmark, Moon, Settings as Gear, Sun, X } from 'lucide-react'
@@ -90,6 +92,23 @@ function App() {
     window.scrollTo(0, 0)
     scroll.current = 0
   }
+  useEffect(() => {
+    if (location.hostname !== 'yomu.local') return
+    const receive = (ev: Event) => {
+      const text = (ev as CustomEvent).detail
+      if (typeof text !== 'string' || !text.trim()) return
+      load({
+        title: 'Selected text',
+        text,
+        lang: /[\u4e00-\u9fff]/.test(text) ? 'zh' : 'en',
+        category: 'Selection',
+        id: 'selection-' + Date.now(),
+      })
+      show('Reader')
+    }
+    window.addEventListener('yomu-selection', receive)
+    return () => window.removeEventListener('yomu-selection', receive)
+  }, [doc, s.language])
   function language(lang: Lang) {
     const story = doc.story
     if (lang !== story.lang) load(samples[lang].find((it) => it.id === story.id) ?? { ...story, lang })
@@ -98,6 +117,8 @@ function App() {
   function erase() {
     change({ history: {}, easy: {}, saved: {}, wishlist: [] }, () => {
       units.current.clear()
+      resetCorrections()
+      clearResults()
       open(makeDocument(doc.story))
       notify('Learning data erased')
     })
@@ -137,7 +158,7 @@ function App() {
             key={doc.story.id + doc.story.lang}
             doc={doc}
             load={load}
-            settings={() => go('Settings', 'Reading')}
+            settings={(t) => go('Settings', t ?? 'Reading')}
           />
         ) : page === 'Vocabulary' ? (
           <Library learning={() => go('Settings', 'Learning')} />

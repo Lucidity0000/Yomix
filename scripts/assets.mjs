@@ -1,0 +1,27 @@
+// Keep the application free of CDN dependencies, including the OCR worker.
+// Loading the core first makes it available without importScripts or remote code.
+import { mkdir, readFile, copyFile, writeFile } from 'node:fs/promises'
+const root = 'node_modules/'
+await mkdir('public/ocr', { recursive: true })
+await mkdir('public/wasm', { recursive: true })
+for (const language of ['eng', 'chi_tra']) {
+  await copyFile(
+    root + '@tesseract.js-data/' + language + '/4.0.0_best_int/' + language + '.traineddata.gz',
+    'public/ocr/' + language + '.bin',
+  )
+}
+const core = await readFile(root + 'tesseract.js-core/tesseract-core-lstm.wasm.js', 'utf8')
+const worker = await readFile(root + 'tesseract.js/dist/worker.min.js', 'utf8')
+// Tesseract.js 7.0 loads Lang.data correctly but initialize() passes those
+// bytes as filenames. Pass just the already loaded language codes to Init.
+const languageCodes = `
+self.addEventListener('message', ({data})=>{
+  if (data.action==='initialize' && Array.isArray(data.payload.langs))
+    data.payload.langs=data.payload.langs.map(l=>typeof l==='string'? l : l.code)
+})
+`
+await writeFile(
+  'public/ocr/read.js',
+  languageCodes + core + '\n;self.TesseractCore=TesseractCore;\n' + worker,
+)
+await copyFile(root + '@wllama/wllama/esm/wasm/wllama.wasm', 'public/wasm/wllama.wasm')

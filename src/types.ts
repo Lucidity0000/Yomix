@@ -9,12 +9,15 @@ export interface Entry {
   kana: string // inflected
   base: string
   reading: string // base
-  level: Level
+  level: Level | 'Unrated'
+  extended?: boolean
+  noun?: boolean
   kind: Kind
   source: Record<Lang, string[]> // exact source strings, en case insensitive
   meaning: Record<Lang, string>
   note: Record<Lang, string>
   example: string
+  exampleCredit?: string
   topic: string
   priority?: number // 1-10, default 1
   register?: Register
@@ -31,6 +34,7 @@ export interface Preferences {
 }
 export interface HistoryItem {
   count: number
+  reviews?: number
   posts: number
   last: number // unix ms
   due: number // unix ms

@@ -1,5 +1,7 @@
 import { cp, rm, readFile, writeFile } from 'node:fs/promises'
 const libraries = [
+  'fflate',
+  '@noble/hashes',
   'react',
   'react-dom',
   'scheduler',
@@ -7,7 +9,14 @@ const libraries = [
   '@fontsource-variable/dm-sans',
   '@fontsource/lora',
 ]
-const notices = []
+const notices = [
+  await readFile('lexicon/NOTICE.txt', 'utf8'),
+  `Tesseract.js + tesseract.js-core and Tesseract eng/chi_tra OCR traineddata (tessdata_best_int), Apache 2.0. https://github.com/tesseract-ocr/tessdata_fast
+` + (await readFile('node_modules/tesseract.js/LICENSE.md', 'utf8')),
+  `wllama / llama.cpp (MIT) https://github.com/ngxson/wllama · https://github.com/ggml-org/llama.cpp
+Copyright (c) 2023-2026 The llama.cpp Authors
+` + (await readFile('node_modules/@wllama/wllama/LICENCE', 'utf8')),
+]
 for (const lib of libraries) {
   const root = 'node_modules/' + lib + '/'
   const version = JSON.parse(await readFile(root + 'package.json', 'utf8')).version

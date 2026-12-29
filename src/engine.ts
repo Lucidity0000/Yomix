@@ -1,3 +1,4 @@
+import { nextStep, wasRejected } from './learning'
 import { dictionary } from './dictionary'
 import { levels } from './types'
 import type { Entry, Lang, Learning, Match, Preferences, Register } from './types'
@@ -64,6 +65,7 @@ function index(lang: Lang): Trie {
 function variant(entries: Entry[], register: Register): Entry | undefined {
   return (
     entries.find((e) => e.register === register) ??
+    (register === 'formal' ? entries.find((e) => e.register === 'polite') : undefined) ??
     entries.find((e) => !e.register || e.register === 'neutral')
   )
 }
@@ -96,6 +98,26 @@ function usableEnglish(source: string, before: string, after: string, capitalize
     return false
 
   switch (source) {
+    case 'bank':
+      return !/\b(?:river|canal|water|lake|snow|blood|food|data|cloud|power|sand|stream|fishing|pond)\b/.test(
+        inSentence(before, after),
+      )
+    case 'record':
+      return !/\b(?:vinyl|turntable|album|lp|player|song|music|label)\b/.test(inSentence(before, after))
+    case 'bat':
+      return /\b(?:mammal|cave|flew|flying|wings|nocturnal|fruit|bats|upside down)\b/.test(
+        inSentence(before, after),
+      )
+    case 'fan':
+      return (
+        /\b(?:huge|big|massive|of|sports|soccer|baseball|football|music|anime|movie|club)\b/.test(
+          inSentence(before, after),
+        ) && !/\b(?:ceiling|switch|electric|blade|motor|desk|air)\b/.test(inSentence(before, after))
+      )
+    case 'key':
+      return !/\b(?:success|keyboard|factors?|points?|role|music|major|minor|answer|issues?|feature|findings?)\b/.test(
+        inSentence(before, after),
+      )
     case 'train':
       return !/^\s+of\s+thought\b/.test(after)
     case 'station':
@@ -175,6 +197,19 @@ function safeContext(
   const before = text.slice(Math.max(0, start - 70), start)
   const after = text.slice(end, end + 70)
   const source = text.slice(start, end)
+  if (entry.extended && lang === 'en' && entry.noun) {
+    // Be conservative about English noun/verb homographs and proper names.
+    if (/\b(?:i|you|we|they|he|she|can|will|must|should|would|could|please|'ll)\s+$/.test(before))
+      return false
+    if (
+      /\bto\s+$/.test(before) &&
+      !/\b(?:go|went|walk|walked|come|came|return|returned|next)\s+to\s+$/.test(before)
+    )
+      return false
+    if (/^[A-Z]/.test(original[start]) && /[^.!?\n]\s+$/.test(original.slice(Math.max(0, start - 5), start)))
+      return false
+    if (/^\s+(?:me|him|her|us|them|a|an|your|our|their|my|the)\b/.test(after)) return false
+  }
   // A clause may be embedded in a sentence, but never translate a whole
   // sentence as a clause. Standalone lexical expressions such as 趕上了！ work.
   if (entry.kind === 'clause') {
@@ -250,12 +285,12 @@ export function candidates(
         words ??= segmenter.segment(text)
         if (words.containing(start)?.segment.length !== 1) continue
       }
-      const level = levels.indexOf(entry.level)
+      const level = entry.level === 'Unrated' ? -1 : levels.indexOf(entry.level)
       const match = { start, end, sentence, entry }
       if (
-        level >= min &&
-        level <= max &&
+        (level < 0 ? min === 0 && max === 4 : level >= min && level <= max) &&
         !options.rejected?.has(rejectionKey(match)) &&
+        !wasRejected(text, match, lang) &&
         safeContext(normalized, text, lang, start, end, entry)
       ) {
         matches.push(match)
@@ -307,6 +342,7 @@ export function sample(
     const history = learning.history[entry.id]
     let score = (entry.priority ?? 1) + fraction(seed + rejectionKey(match))
     if (prefs.topics.includes(entry.topic)) score += 10
+    if (nextStep(entry.id, learning)) score += 7
     if (wanted(entry, wishlist)) score += 15
     if (history && history.due <= now) score += 12 + Math.min(4, history.posts)
     if (seen.has(entry.id)) score -= 12

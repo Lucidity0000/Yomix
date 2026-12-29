@@ -20,11 +20,17 @@ import { change, extension, android, notify, useData } from './store'
 import { Density, Dialog, FontSize, Language, Limit, Switch, Theme } from './ui'
 import { WordCollection } from './Library'
 import { clearCache } from './engine'
+import { Engines } from './ai/Engines'
+import { useEngine, engineName, clearResults } from './ai/service'
+import { Brain } from 'lucide-react'
+import sources from '../lexicon/NOTICE.txt?raw'
 
-export type Tab = 'Reading' | 'Learning' | 'Apps & sites' | 'Appearance' | 'Data & privacy'
+export type Tab =
+  'Reading' | 'Learning' | 'Apps & sites' | 'Appearance' | 'Translation & tutor' | 'Data & privacy'
 const tabs = [
   ['Reading', BookOpen],
   ['Learning', GraduationCap],
+  ['Translation & tutor', Brain],
   ['Apps & sites', BringToFront],
   ['Appearance', Moon],
   ['Data & privacy', Database],
@@ -89,7 +95,10 @@ function PreferencesForm({ p, set }: { p: Preferences; set: (patch: Partial<Pref
   const opts = levels.map((l) => [l, l] as const)
   return (
     <>
-      <Row title="JLPT range" info="From beginner (N5) to advanced (N1)">
+      <Row
+        title="JLPT range"
+        info="Estimated levels from beginner (N5) to advanced (N1). Only the full range includes unrated entries."
+      >
         <div className="inline">
           <Options
             label="Minimum JLPT difficulty"
@@ -152,6 +161,27 @@ function Sources() {
       <Row title="Pause everywhere">
         <Switch label="Pause everywhere" value={s.paused} onChange={(paused) => change({ paused })} />
       </Row>
+      {android && (
+        <Row title="Floating overlay" info="Choose the reading apps you want to enable.">
+          <a className="outline" href="https://appassets.androidplatform.net/overlays">
+            Manage apps
+          </a>
+        </Row>
+      )}
+      {location.hostname === 'yomu.local' && (
+        <Row title="Windows overlay" info="Allow individual apps to show Japanese replacements.">
+          <button
+            className="outline"
+            onClick={() =>
+              (
+                window as unknown as { chrome: { webview: { postMessage: (data: object) => void } } }
+              ).chrome.webview.postMessage({ type: 'configure' })
+            }
+          >
+            Manage apps
+          </button>
+        </Row>
+      )}
       {!android && (
         <>
           {extension && (
@@ -302,6 +332,7 @@ export function Settings({
   setLang: (l: State['language']) => void
 }) {
   const s = useData()
+  const engine = useEngine()
   const [showEasy, show] = useState(true)
   const [confirm, ask] = useState(false)
   return (
@@ -356,7 +387,7 @@ export function Settings({
               <>
                 <Row
                   title="Reverse recall"
-                  info="Sometimes show a previously explained word in the original language first."
+                  info="Underline a few source phrases for recall. Words due for review come first."
                 >
                   <Switch
                     label="Reverse recall"
@@ -366,7 +397,7 @@ export function Settings({
                 </Row>
                 <Row
                   title="Adaptive suggestions"
-                  info="Suggest fewer replacements after repeated explanations."
+                  info="Offer lower density, simpler phrasing or a narrower level range after repeated lookups."
                 >
                   <Switch
                     label="Adaptive suggestions"
@@ -384,6 +415,7 @@ export function Settings({
                 </button>
               </>
             )}
+            {tab === 'Translation & tutor' && <Engines />}
             {tab === 'Appearance' && (
               <>
                 <Row title="Theme">
@@ -395,14 +427,16 @@ export function Settings({
             {tab === 'Apps & sites' && <Sources />}
             {tab === 'Data & privacy' && (
               <>
-                <Row
-                  title="Translation engine"
-                  info="Offline matching and explanations. No models or cloud service connected."
-                >
-                  <span className="label">Dictionary only</span>
+                <Row title="Translation engine" info={engineName(engine)}>
+                  <button className="outline" onClick={() => go('Translation & tutor')}>
+                    Manage engines
+                  </button>
                 </Row>
-                {extension && (
-                  <Row title="Battery saver" info="Reduce automatic sampling on enabled sites.">
+                {
+                  <Row
+                    title="Battery saver"
+                    info="Pause background model work and reduce automatic sampling on supported surfaces."
+                  >
                     <Options
                       label="Battery saver"
                       value={s.battery}
@@ -414,21 +448,26 @@ export function Settings({
                       ]}
                     />
                   </Row>
-                )}
+                }
                 <Row
                   title="Translation cache"
-                  info="Release the in-memory dictionary index without losing learning records."
+                  info="Clear temporary translations and the dictionary index without losing learning records."
                 >
                   <button
                     className="outline"
                     onClick={() => {
                       clearCache()
+                      clearResults()
                       notify('Translation cache cleared')
                     }}
                   >
                     Clear translation cache
                   </button>
                 </Row>
+                <details className="attribution">
+                  <summary>Dictionary sources and licenses</summary>
+                  <p>{sources}</p>
+                </details>
                 <Row
                   title="Learning data"
                   info="Saved locally in this installation. Erase bookmarks, lookups, review dates, wishlist and Too easy marks."

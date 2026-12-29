@@ -9,3 +9,6 @@ artifacts/
 *.p12
 *.keystore
 __pycache__/
+public/ocr/
+public/wasm/
+*.gguf

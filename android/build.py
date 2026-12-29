@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Build and verify a local debug-only APK from the production web bundle."""
 from hashlib import sha256
-from base64 import b64encode
 import re
 from pathlib import Path
 import shutil
@@ -35,25 +34,30 @@ def artifact(url, digest):
 
 def assets(target):
     target.mkdir()
-    # The portable reader embeds fonts, images, styles and the production bundle.
-    # Only its exact inline script can run. Shared text never enters the script.
-    index = (OUTPUT / 'Yomu.html').read_text(encoding='utf-8')
-    scripts = re.findall(r'<script type="module">(.*?)</script>', index, re.DOTALL)
-    if (len(scripts) != 1 or index.count('<head>') != 1 or index.count('<body>') != 1
-            or 'appassets.androidplatform.net' not in scripts[0]):
-        raise ValueError('Regenerate the portable reader before building the APK')
-    digest = b64encode(sha256(scripts[0].encode('utf-8')).digest()).decode('ascii')
-    policy = (f"default-src 'none'; script-src 'sha256-{digest}'; "
-              "img-src data:; font-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'")
+    for folder in ("assets", "ocr", "wasm"):
+        shutil.copytree(DIST / folder, target / folder)
+    for name in ("icon.svg", "icon-192.png", "icon-512.png", "kamakura.webp", "NOTICES.txt"):
+        shutil.copy(DIST / name, target / name)
+    index = (DIST / 'index.html').read_text(encoding='utf-8')
+    index = re.sub(r'<link rel="manifest"[^>]*>', '', index)
+    if index.count('<head>') != 1 or index.count('<body>') != 1:
+        raise ValueError('Regenerate dist with npm run build')
+    policy = ("default-src 'none'; script-src 'self' 'wasm-unsafe-eval' blob:; "
+              "img-src 'self' data: blob:; font-src 'self'; style-src 'self' 'unsafe-inline'; "
+              "connect-src 'self' blob: data:; worker-src 'self' blob:; base-uri 'none'; form-action 'none'")
     head = '<head><meta http-equiv="Content-Security-Policy" content="' + policy + '">'
     (target / 'index.html').write_text(index.replace('<head>', head), encoding='utf-8')
-    shutil.copy(DIST / 'NOTICES.txt', target / 'NOTICES.txt')
+    run('node', SOURCE / 'bundle.mjs', target / 'assets/overlay.js')
+    (target / 'overlay.html').write_text(
+        '<!doctype html><html><head><meta charset="utf-8">'
+        '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'self\'; base-uri \'none\'">'
+        '<script src="./assets/overlay.js"></script></head><body></body></html>', encoding='utf-8')
 
 
 def build(work):
     TOOLS.mkdir(parents=True, exist_ok=True)
-    platform = artifact(CENTRAL + 'com/google/android/android/4.1.1.4/android-4.1.1.4.jar',
-                        '84072541cbb711eff89f7277100ff854929a446dba7ceb1b195c340e0b4fd3cb')
+    platform = artifact(CENTRAL + 'org/robolectric/android-all/14-robolectric-10818077/android-all-14-robolectric-10818077.jar',
+                        '6be2218c6a53fe3c57bc22ebdc723edcb7270a8a6f187545708aa5c0ed813977')
     compiler = artifact(CENTRAL + 'org/eclipse/jdt/ecj/3.38.0/ecj-3.38.0.jar',
                         '97c566b120009c203a2fc8b291f4a9adbc171cf1ccb70f06f6b4e1828c00ce8e')
     linker = artifact(GOOGLE + 'com/android/tools/build/aapt2/8.6.1-11315950/aapt2-8.6.1-11315950-linux.jar',
@@ -67,6 +71,7 @@ def build(work):
         aapt = Path(tool.extract('aapt2', TOOLS))
     aapt.chmod(0o700)
     assets(work / 'web')
+    shutil.copytree(SOURCE / 'res', work / 'res')
     icon = work / 'res/drawable-xxxhdpi/yomu.png'
     icon.parent.mkdir(parents=True)
     shutil.copy(DIST / 'icon-192.png', icon)
@@ -75,8 +80,12 @@ def build(work):
     run(aapt, 'link', '-o', unsigned, '-I', platform, '--manifest', SOURCE / 'AndroidManifest.xml',
         '-A', work / 'web', work / 'res.zip')
 
+    checks = work / 'checks'
+    run('java', '-jar', compiler, '-proc:none', '-17', '-d', checks,
+        SOURCE / 'OverlayPolicy.java', SOURCE / 'test/PolicyTest.java')
+    run('java', '-ea', '-cp', checks, 'app.yomu.reader.debug.PolicyTest')
     classes = work / 'classes'
-    run('java', '-jar', compiler, '-proc:none', '-1.8', '-cp', platform, '-d', classes, SOURCE / 'ReaderActivity.java')
+    run('java', '-jar', compiler, '-proc:none', '-1.8', '-cp', platform, '-d', classes, *(x for x in SOURCE.glob('*.java') if x.name != 'SignDebug.java'))
     run('java', '-cp', r8, 'com.android.tools.r8.D8', '--debug', '--min-api', 26,
         '--lib', platform, '--output', work, *classes.rglob('*.class'))
     with ZipFile(unsigned, 'a') as apk:
@@ -93,7 +102,7 @@ def build(work):
     run('java', '-cp', f'{signer}:{apksig}', 'SignDebug', key, unsigned, target)
     with ZipFile(target) as apk:
         names = set(apk.namelist())
-        if not {'classes.dex','assets/index.html','assets/NOTICES.txt','resources.arsc'} <= names:
+        if not {'classes.dex','assets/overlay.html','assets/assets/overlay.js','assets/index.html','assets/NOTICES.txt','resources.arsc'} <= names:
             raise ValueError('Missing required APK contents')
         if any(name.endswith(('.zip','.p12','.apk','sw.js')) for name in names):
             raise ValueError('Unexpected archive, key or worker in APK')
@@ -109,10 +118,11 @@ def build(work):
         raise ValueError('Unexpected Android permissions')
     manifest = subprocess.check_output([aapt, 'dump', 'xmltree', target, '--file', 'AndroidManifest.xml'], text=True)
     required = ['.ReaderActivity', 'android.intent.action.MAIN', 'android.intent.action.SEND',
-                'android.intent.action.PROCESS_TEXT', 'text/plain']
+                'android.intent.action.PROCESS_TEXT', 'text/plain', '.ReadingService', '.OverlaySettingsActivity',
+                'android.permission.BIND_ACCESSIBILITY_SERVICE', 'android.accessibilityservice.AccessibilityService']
     if not all(value in manifest for value in required):
         raise ValueError('Missing launcher or Android share intent')
-    print(permissions.strip(), '· both share actions found · no permissions requested')
+    print(permissions.strip(), '· share and protected accessibility service found · no uses-permission grants')
 
 
 if __name__ == '__main__':

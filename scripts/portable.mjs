@@ -2,6 +2,17 @@
 // Embed the JS, fonts, style and illustrations so it works from first launch.
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { strToU8, zipSync } from 'fflate'
+import { gzipSync } from 'node:zlib'
+const packed = ['ocr/read.js', 'ocr/eng.bin', 'ocr/chi_tra.bin', 'wasm/wllama.wasm']
+  .map(
+    (path) =>
+      '<script type="application/octet-stream" id="pack-' +
+      path +
+      '">' +
+      gzipSync(readFileSync('dist/' + path)).toString('base64') +
+      '</script>',
+  )
+  .join('')
 
 const asset = (name, type) => 'data:' + type + ';base64,' + readFileSync('dist/' + name).toString('base64')
 const icon = asset('icon.svg', 'image/svg+xml')
@@ -23,6 +34,7 @@ const standalone = index
     return '<script type="module">const yomuCover="' + cover + '";\n' + code + '</script>'
   })
   .replaceAll('./icon.svg', icon)
+  .replace('</head>', () => packed + '</head>')
 if (standalone.includes('./assets/') || standalone.includes('./kamakura.webp'))
   throw new Error('External assets remain')
 mkdirSync('artifacts', { recursive: true })
@@ -34,6 +46,9 @@ const guide = `Yomu for Windows
 3. Choose New text to paste a passage. A Japanese dictionary, fonts and sample stories are included.
 4. Click a highlighted word to see the original. Choose Explain for a reading, meaning, note and example.
 5. Open Settings → Learning → Too easy to restore items.
+6. Use New text → Scan image for offline recognition. Review the result before inserting it.
+7. In Vocabulary, try the searchable dictionary and import UTF-8 lesson lists under Wishlist.
+8. See Translation guide.md for optional on-device models and opt-in tutoring.
 
 Optional browser extension
 
@@ -47,7 +62,10 @@ writeFileSync(
   'artifacts/Yomu-Windows.zip',
   zipSync({
     'Yomu.html': strToU8(standalone),
+    'tools/voxnexus.py': readFileSync('tools/voxnexus.py'),
+    'tools/VoxNexus.md': readFileSync('tools/VoxNexus.md'),
     'Read me.txt': strToU8(guide),
+    'Translation guide.md': readFileSync('MODELS.md'),
     'Extension guide.md': readFileSync('extension/README.md'),
     'NOTICES.txt': readFileSync('dist/NOTICES.txt'),
     'yomu-extension.zip': readFileSync('dist/yomu-extension.zip'),

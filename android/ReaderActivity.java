@@ -1,39 +1,30 @@
 package app.yomu.reader.debug;
 
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.net.Uri;
 import android.os.Bundle;
 import android.text.TextUtils;
-import android.webkit.WebSettings;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
-import android.webkit.WebViewClient;
 import android.widget.Toast;
-
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
 
-/** A user-initiated selection reader. No JavaScript interface or network permission. */
+/** Shared text and picker grants are only used following an explicit user action. */
 public final class ReaderActivity extends Activity {
-    private static final String BASE = "https://appassets.androidplatform.net/";
-    private static final String PROCESS_TEXT = "android.intent.action.PROCESS_TEXT";
-    private static final String EXTRA_PROCESS_TEXT = "android.intent.extra.PROCESS_TEXT";
+    private static final int OPEN_FILE = 4;
+    private ValueCallback<Uri[]> selectedFile;
+    private boolean imageOnly;
     private WebView reader;
     private boolean clearPrevious;
 
     @Override protected void onCreate(Bundle bundle) {
         super.onCreate(bundle);
-        reader = new WebView(this);
-        reader.setSaveEnabled(false);
-        WebSettings settings = reader.getSettings();
-        settings.setAllowFileAccess(false);
-        settings.setAllowContentAccess(false);
-        settings.setBlockNetworkLoads(true);
-        settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
-        settings.setSaveFormData(false);
-        settings.setDomStorageEnabled(true);
-        settings.setJavaScriptEnabled(true);
-        reader.setWebViewClient(new LocalClient());
+        reader = LocalPage.make(this, new LocalClient());
+        reader.setWebChromeClient(new FilePicker());
         setContentView(reader);
         display(getIntent());
     }
@@ -46,15 +37,14 @@ public final class ReaderActivity extends Activity {
     private String selection(Intent intent) {
         if (!"text/plain".equals(intent.getType())) return "";
         String action = intent.getAction();
-        if (!Intent.ACTION_SEND.equals(action) && !PROCESS_TEXT.equals(action)) return "";
+        if (!Intent.ACTION_SEND.equals(action) && !Intent.ACTION_PROCESS_TEXT.equals(action)) return "";
         try {
             CharSequence value = intent.getCharSequenceExtra(
-                PROCESS_TEXT.equals(action) ? EXTRA_PROCESS_TEXT : Intent.EXTRA_TEXT);
+                Intent.ACTION_PROCESS_TEXT.equals(action) ? Intent.EXTRA_PROCESS_TEXT : Intent.EXTRA_TEXT);
             if (value == null || value.length() == 0 || value.length() > 60000) {
-                Toast.makeText(this, "Select up to 60,000 characters of plain text.", Toast.LENGTH_LONG).show();
+                toast("Select up to 60,000 characters of plain text.");
                 return "";
             }
-            // Never accept HTML, URIs, attachments or ClipData as app content.
             return value.toString();
         } catch (RuntimeException invalid) {
             return "";
@@ -64,28 +54,26 @@ public final class ReaderActivity extends Activity {
     private void display(Intent intent) {
         String text = selection(intent);
         setIntent(new Intent(Intent.ACTION_MAIN));
-        try (InputStream input = getAssets().open("index.html")) {
-            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-            byte[] chunk = new byte[4096];
-            int n;
-            while ((n = input.read(chunk)) > 0) buffer.write(chunk, 0, n);
-            String html = buffer.toString("UTF-8");
+        finishFile(null);
+        try {
+            String html = LocalPage.html(this, "index.html");
             if (!text.isEmpty()) {
                 html = html.replace("<body>", "<body><template id=\"shared\">"
                     + TextUtils.htmlEncode(text) + "</template>");
             }
-            // This HTTPS origin scopes local storage. The complete document,
-            // including data-URL fonts and images, is already in memory.
             clearPrevious = true;
-            reader.loadDataWithBaseURL(BASE, html, "text/html", "UTF-8", BASE);
+            reader.loadDataWithBaseURL(LocalPage.BASE, html, "text/html", "UTF-8", LocalPage.BASE);
         } catch (IOException error) {
-            Toast.makeText(this, "Could not open the bundled reader.", Toast.LENGTH_LONG).show();
+            toast("Could not open the bundled reader.");
             finish();
         }
     }
 
-    private final class LocalClient extends WebViewClient {
-        @Override public boolean shouldOverrideUrlLoading(WebView view, String url) {
+    private final class LocalClient extends LocalPage {
+        @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+            if (request.isForMainFrame() && request.hasGesture() && (BASE + "overlays").equals(request.getUrl().toString())) {
+                startActivity(new Intent(ReaderActivity.this, OverlaySettingsActivity.class));
+            }
             return true;
         }
 
@@ -97,6 +85,53 @@ public final class ReaderActivity extends Activity {
         }
     }
 
+    private final class FilePicker extends WebChromeClient {
+        @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
+                                                    FileChooserParams params) {
+            if (selectedFile != null || params.getMode() != FileChooserParams.MODE_OPEN) return false;
+            String accept = TextUtils.join(",", params.getAcceptTypes()).toLowerCase(java.util.Locale.ROOT);
+            imageOnly = accept.contains("image/") || accept.contains(".png") || accept.contains(".jpg");
+            if (!imageOnly && !accept.contains("text/plain") && !accept.contains("text/csv") && !accept.contains(".txt") && !accept.contains(".gguf") && !accept.contains("octet-stream")) return false;
+            selectedFile = callback;
+            Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType(imageOnly ? "image/*" : "*/*")
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            try {
+                startActivityForResult(pick, OPEN_FILE);
+            } catch (ActivityNotFoundException unavailable) {
+                toast("No file picker is available.");
+                finishFile(null);
+            }
+            return true;
+        }
+    }
+
+    private void finishFile(Uri uri) {
+        ValueCallback<Uri[]> callback = selectedFile;
+        selectedFile = null;
+        if (callback != null) callback.onReceiveValue(uri == null ? null : new Uri[]{uri});
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != OPEN_FILE || selectedFile == null) return;
+        Uri uri = result == RESULT_OK && data != null ? data.getData() : null;
+        try {
+            if (uri != null && "content".equals(uri.getScheme())) {
+                String type = getContentResolver().getType(uri);
+                if (!imageOnly || type != null && type.startsWith("image/")) {
+                    finishFile(uri);
+                    return;
+                }
+            }
+        } catch (RuntimeException invalid) { toast("The selected file is unavailable."); }
+        finishFile(null);
+    }
+
+    private void toast(String text) { Toast.makeText(this, text, Toast.LENGTH_LONG).show(); }
+
+    @SuppressWarnings("deprecation")
     @Override public void onBackPressed() {
         if (reader.canGoBack()) reader.goBack();
         else super.onBackPressed();
@@ -113,6 +148,7 @@ public final class ReaderActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        finishFile(null);
         setContentView(new android.view.View(this));
         reader.destroy();
         super.onDestroy();

@@ -1,0 +1,58 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { dictionary, topics } from '../src/dictionary'
+import { candidates } from '../src/engine'
+import { initialState, levels } from '../src/types'
+
+const extended = dictionary.filter((e) => e.extended)
+
+test('the packaged dictionary provides 10,000 distinct offline bilingual senses with credited examples', () => {
+  assert.ok(extended.length >= 10_000)
+  const ids = new Set<string>()
+  const aliases = { en: new Set<string>(), zh: new Set<string>() }
+  for (const e of dictionary) {
+    if (e.extended) {
+      assert.ok(!ids.has(e.id))
+      assert.match(e.id, /^jm-\d+-\d+$/)
+      assert.ok(topics.includes(e.topic))
+      assert.ok(e.level === 'Unrated' || levels.includes(e.level))
+      assert.ok(e.ja && e.kana && e.example)
+      assert.match(e.exampleCredit ?? '', /^Tatoeba #\d+/)
+    }
+    ids.add(e.id)
+    for (const lang of ['en', 'zh'] as const) {
+      assert.ok(e.note[lang] && e.meaning[lang] && e.source[lang].length)
+      for (const phrase of e.source[lang]) {
+        const alias = phrase.toLowerCase()
+        if (e.extended) assert.ok(alias && !aliases[lang].has(alias), `Duplicate alias: ${alias}`)
+        aliases[lang].add(alias)
+      }
+    }
+  }
+})
+
+test('both languages find the same sense, pronunciation and learning history', () => {
+  for (const [en, zh, ja, kana] of [
+    ['hospital', '醫院', '病院', 'びょういん'],
+    ['library', '圖書館', '図書館', 'としょかん'],
+    ['umbrella', '雨傘', '傘', 'かさ'],
+    ['to swim', '游泳', '泳ぐ', 'およぐ'],
+  ]) {
+    const [a] = candidates(en, 'en', initialState.prefs, initialState)
+    const [b] = candidates(zh, 'zh', initialState.prefs, initialState)
+    assert.equal(a.entry, b.entry)
+    assert.equal(a.entry.ja, ja)
+    assert.equal(a.entry.kana, kana)
+    const known = { ...initialState, easy: { [a.entry.id]: { ja, date: 1 } } }
+    assert.deepEqual(candidates(zh, 'zh', initialState.prefs, known), [])
+    if (ja === '泳ぐ') assert.ok(a.entry.note.zh.includes('泳ぎます'))
+  }
+})
+
+test('unrated entries stay out of restricted JLPT ranges', () => {
+  const prefs = initialState.prefs
+  const word = 'supermarket'
+  const [match] = candidates(word, 'en', prefs, initialState)
+  assert.equal(match.entry.level, 'Unrated')
+  assert.deepEqual(candidates(word, 'en', { ...prefs, max: 'N2' }, initialState), [])
+})

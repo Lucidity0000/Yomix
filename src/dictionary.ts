@@ -1,3 +1,4 @@
+import { expandDictionary } from './lexicon'
 import type { Entry, Kind, Level, Register } from './types'
 
 // Original bilingual glosses, examples and usage notes. JLPT bands are estimates.
@@ -336,3 +337,43 @@ talk('nice-work','N4','お疲れさま','おつかれさま','nice work|good wor
 talk('nice-work','N4','お疲れさまです','おつかれさまです','nice work|good work','辛苦了|辛苦你了','Thank you for your hard work','辛苦了（禮貌）','A common workplace greeting and acknowledgment of effort.','工作場合常用的問候語，也表示慰勞。','皆さん、お疲れさまです。',3,'expression','お疲れさま','おつかれさま','polite')
 culture('learn-japanese','N5','日本語を勉強する','にほんごをべんきょうする','learn Japanese|study Japanese','學日文|學日語|學習日文|學習日語','To study Japanese','學日文','Mark the subject of study with を.','用 を 標示學習的科目。','毎日少しずつ日本語を勉強する。',3,'expression')
 culture('learn-japanese','N5','日本語を勉強している','にほんごをべんきょうしている','learning Japanese|studying Japanese','正在學日文|正在學日語|正在學習日文|正在學習日語','Studying Japanese','正在學日文','The ている form of 勉強する describes ongoing study.','勉強する 的ている形表示正在持續學習。','最近、家で日本語を勉強している。',3,'expression','日本語を勉強する','にほんごをべんきょうする')
+
+// Original graduated examples. Keep each step tied to a literal source phrase.
+travel('barely-in-time','N3','ぎりぎり間に合う','ぎりぎりまにあう','barely make it in time|just make it in time','勉強趕得上|剛好來得及','To make it with no time to spare','勉強趕得上','ぎりぎり adds the idea of being right at the limit.','ぎりぎり 表示剛好在時限內。','今出れば、ぎりぎり間に合う。',6,'expression')
+food('try-eating','N4','食べてみた','たべてみた','tried eating|tried tasting','試著吃了|試吃了','Tried eating','試著吃了','The て form plus みる means to try something and see.','て形加 みる 表示試試看。','初めて納豆を食べてみた。',5,'expression')
+food('too-much-food','N4','食べすぎた','たべすぎた','ate too much|overate','吃太多了|吃過量了','Ate too much','吃太多了','Attach すぎる to the verb stem to express excess.','動詞ます形去掉ます，加上 すぎる 表示過度。','夕食で少し食べすぎた。',5,'expression')
+food('shouldnt-have-eaten','N3','食べなければよかった','たべなければよかった','shouldn’t have eaten|should not have eaten','早知道就不吃了','Wish I had not eaten','早知道就不吃了','Negative conditional plus よかった expresses regret.','否定條件形加 よかった 表示後悔。','あのケーキを食べなければよかった。',5,'expression')
+daily('early-rise','N5','早く起きた','はやくおきた','woke up early|got up early','很早就起床了|一早就醒了','Got up early','很早就起床了','早い becomes 早く before the verb.','早い 修飾動詞時改成 早く。','今日は早く起きた。',4,'expression')
+daily('overslept','N4','寝坊してしまった','ねぼうしてしまった','accidentally overslept','不小心睡過頭了','Accidentally overslept','不小心睡過頭了','てしまった expresses an unfortunate outcome here.','てしまった 在這裡表示不小心發生的結果。','試験の日に寝坊してしまった。',4,'expression')
+daily('wish-early','N3','もっと早く起きればよかった','もっとはやくおきればよかった','wish I had got up earlier|wish I had woken up earlier','早知道就早點起床了','Wish I had got up earlier','早知道就早點起床了','The ば form plus よかった looks back at a missed chance.','ば形加 よかった 表示後悔沒做某事。','もっと早く起きればよかった。',4,'expression')
+daily('door-please','N5','ドアを開けてください','どあをあけてください','please open the door','請開門|請把門打開','Please open the door','請開門','Use a て form plus ください for a direct request.','て形加 ください 是直接的禮貌請求。','先にドアを開けてください。',5,'expression')
+daily('door-could','N4','ドアを開けてもらえますか','どあをあけてもらえますか','could you open the door|would you open the door','可以幫我開門嗎','Could you open the door?','可以幫我開門嗎','てもらえますか asks whether someone can help you.','てもらえますか 用來詢問對方能否幫忙。','すみません、ドアを開けてもらえますか。',6,'expression')
+daily('walk-while','N4','散歩しながら','さんぽしながら','while taking a walk|while going for a walk','一邊散步一邊|散步的同時','While taking a walk','一邊散步','Attach ながら to the stem to describe simultaneous actions.','動詞ます形去掉ます，加 ながら 表示同時做兩件事。','散歩しながら音楽を聴く。',4,'expression')
+daily('walk-habit','N3','散歩するようにしている','さんぽするようにしている','make a point of taking a walk','盡量養成散步的習慣','Make a point of taking a walk','盡量養成散步的習慣','ようにしている expresses an effort to maintain a habit.','ようにしている 表示努力維持習慣。','毎日少しでも散歩するようにしている。',5,'expression')
+work('decided-to-go','N4','行くことにした','いくことにした','decided to go','決定要去|決定去了','Decided to go','決定要去','The dictionary form plus ことにする expresses a personal decision.','動詞原形加 ことにする 表示自己做決定。','来月、大阪へ行くことにした。',5,'expression')
+work('decided-against','N4','行かないことにした','いかないことにした','decided not to go','決定不去了|決定不要去','Decided not to go','決定不去了','Negate the action before ことにした. The decision itself is affirmative.','把 ことにした 前面的動作改成否定形。','今回は行かないことにした。',5,'expression')
+
+// Politeness changes the surface form, with the same sense ID and tense.
+const politeForms=[
+ ['間に合った','間に合いました','まにあいました','会議に間に合いました。'],
+ ['間に合う','間に合います','まにあいます','今ならまだ間に合います。'],
+ ['間に合わなかった','間に合いませんでした','まにあいませんでした','最終電車に間に合いませんでした。'],
+ ['食べた','食べました','たべました','朝、パンを食べました。'],
+ ['飲んだ','飲みました','のみました','お茶を飲みました。'],
+ ['注文した','注文しました','ちゅうもんしました','うどんを注文しました。'],
+ ['起きた','起きました','おきました','朝六時に起きました。'],
+ ['散歩した','散歩しました','さんぽしました','公園を散歩しました。'],
+ ['運転した','運転しました','うんてんしました','昨日、車を運転しました。'],
+ ['ドアを開けた','ドアを開けました','どあをあけました','私がドアを開けました。'],
+ ['決めた','決めました','きめました','出発の日を決めました。'],
+ ['分からない','分かりません','わかりません','理由がよく分かりません。'],
+ ['おやすみ','おやすみなさい','おやすみなさい','では、おやすみなさい。'],
+ ['笑った','笑いました','わらいました','昨日はたくさん笑いました。'],
+]
+for(const [plain,ja,kana,example] of politeForms){
+ const word=dictionary.find(e=>e.ja===plain)!
+ dictionary.push({...word,ja,kana,example,register:'polite',note:{en:'A polite form of '+plain+'. Use it with people you do not know well.',zh:plain+' 的禮貌說法，可用於和不熟的人說話。'}})
+}
+
+// Keep hand-written entries first when looking up alternate senses.
+dictionary.push(...expandDictionary())

@@ -157,7 +157,16 @@ try {
   assert.notEqual(await mark.innerText(), source)
   await page.mouse.move(1, 1)
   await page.mouse.move(x, y)
-  await page.locator('.card').waitFor()
+  // Playwright's waitFor uses a growing polling interval which can add
+  // hundreds of ms to a 900 ms hover. Synchronize to the first painted frame.
+  await mark.evaluate(
+    (el) =>
+      new Promise((resolve) => {
+        const painted = () =>
+          el.getRootNode().querySelector('.card') ? resolve() : requestAnimationFrame(painted)
+        painted()
+      }),
+  )
   await page.waitForTimeout(900)
   await page.mouse.move(1, 1)
   await page.waitForTimeout(200)

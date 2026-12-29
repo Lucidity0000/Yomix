@@ -1,3 +1,4 @@
+import { recallOpportunities, rememberRejection, wasRejected } from './learning'
 import type { Match, Lang, State } from './types'
 import { lookup, rejectionKey, sample } from './engine'
 import { change, notify } from './store'
@@ -31,20 +32,19 @@ export class Unit {
         seed: this.id,
         rejected: this.rejected,
       })
-      this.recall.clear()
-      if (state.reverse) {
-        for (const match of this.matches) {
-          if (state.history[match.entry.id] && match.start % 3 === 0) this.recall.add(match.start)
-        }
-      }
+      this.recall = recallOpportunities(this.matches, state, this.id)
     }
     // A new override also wins against an already sampled result. Restoring
     // from Settings only affects later matches, never the current paragraph.
     return this.matches.filter((m) => {
       const key = rejectionKey(m)
       if (state.easy[m.entry.id]) this.hidden.add(key)
-      return !this.rejected.has(key) && !this.hidden.has(key)
+      return !wasRejected(this.text, m, this.lang) && !this.rejected.has(key) && !this.hidden.has(key)
     })
+  }
+  reject(m: Match) {
+    rememberRejection(this.text, m, this.lang)
+    this.rejected.add(rejectionKey(m))
   }
   explain(m: Match) {
     const id = m.entry.id

@@ -152,7 +152,10 @@ test('excluding a phrase does not suppress its component in other contexts', () 
 
 test('every dictionary entry supports offline explanation in both source languages', () => {
   for (const e of dictionary) {
-    assert.ok(levels.includes(e.level), e.id)
+    assert.ok(
+      (e.extended && e.level === 'Unrated') || (e.level !== 'Unrated' && levels.includes(e.level)),
+      e.id,
+    )
     for (const lang of ['en', 'zh'] as const) {
       assert.ok(e.source[lang].length > 0, e.id)
       const fields = [

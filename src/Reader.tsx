@@ -29,6 +29,11 @@ import { rejectionKey } from './engine'
 import { Unit } from './session'
 import { BookmarkButton, Density, Dialog, FontSize, Language, Levels, Limit, Menu, Switch, Theme } from './ui'
 
+import type { Tab } from './Settings'
+import { suggestion as adapt } from './learning'
+import { useChecks } from './ai/validate'
+import { Tutor } from './ai/Tutor'
+import { Ocr } from './Ocr'
 export interface Document {
   story: Story
   unit: Unit
@@ -94,6 +99,7 @@ export function Gloss({ entry, lang }: { entry: Entry; lang: Lang }) {
       <p>{entry.note[lang]}</p>
       <div className="caption">{lang === 'en' ? 'Example' : '例句'}</div>
       <p lang="ja">{entry.example}</p>
+      {entry.exampleCredit && <small>{entry.exampleCredit}</small>}
     </>
   )
 }
@@ -231,6 +237,7 @@ function NewText({
             }}
           />
         </div>
+        <Ocr lang={lang} append={(text) => update(value ? value + '\n' + text : text)} />
         <textarea
           autoFocus
           id="article"
@@ -381,22 +388,31 @@ export function Reader({
 }: {
   doc: Document
   load: (s: Story) => void
-  settings: () => void
+  settings: (tab?: Tab) => void
 }) {
   const { story, unit } = doc
   const s = useData()
   const [modal, show] = useState<'new' | 'edit' | 'prefs' | null>(null)
   const [, redraw] = useReducer((n) => n + 1, 0)
+  const [study, focusTerm] = useState<Match>()
   const [active, activate] = useState<Active>()
   const [reveal, hold] = useReveal(s.shortcut)
   const [selection, select] = useState('')
-  const [suggestion, suggest] = useState(false)
+  const [suggestion, suggest] = useState<Partial<Preferences>>()
   const body = useRef<HTMLDivElement>(null)
   const matches = unit.getMatches(s)
   const enabled = !s.paused && s.sites.reader.status === 'enabled'
   const lang = s.explainLang === 'source' ? story.lang : s.explainLang
-  const paused = useVisible(body, unit, matches, s.prefs.limit)
-  const available = matches.filter((m) => !paused || unit.appeared.has(m.start))
+  const { pending, busy } = useChecks(
+    body,
+    unit,
+    s,
+    matches,
+    s.prefs.limit !== null && unit.count >= s.prefs.limit,
+  )
+  const visibleMatches = matches.filter((m) => !pending(m))
+  const paused = useVisible(body, unit, visibleMatches, s.prefs.limit)
+  const available = visibleMatches.filter((m) => !paused || unit.appeared.has(m.start))
   const byId = new Map<string, Match>()
   for (const m of available) if (!byId.has(m.entry.id)) byId.set(m.entry.id, m)
   const list = [...byId.values()]
@@ -435,7 +451,7 @@ export function Reader({
   function explain(m: Match) {
     unit.explain(m)
     redraw()
-    if (s.adaptive && s.prefs.density > 5 && unit.count >= 3) suggest(true)
+    suggest(adapt(s, unit.count, m.entry.id))
   }
   useEffect(() => {
     if (live?.mode !== 'preview') return
@@ -497,6 +513,15 @@ export function Reader({
     const original = story.text.slice(start, end)
     originalRun(cursor, start)
     const shown = !paused || unit.appeared.has(start)
+    if (pending(m)) {
+      parts.push(
+        <span key={'pending-' + start} data-check={start}>
+          {original}
+        </span>,
+      )
+      cursor = end
+      continue
+    }
     const reverse = unit.recall.has(start)
     const flipped = unit.revealed.has(start) !== reverse
     const content = flipped || reveal ? original : entry.ja
@@ -506,6 +531,7 @@ export function Reader({
           className={
             'word' +
             (flipped ? ' flipped' : '') +
+            (reverse && flipped ? ' recall' : '') +
             (live?.m === m ? ' current' : '') +
             (reveal ? ' revealed' : '')
           }
@@ -514,7 +540,9 @@ export function Reader({
           data-source={original}
           lang={flipped || reveal ? story.lang : 'ja'}
           aria-expanded={live?.m === m}
-          onPointerEnter={(e) => preview(m, e)}
+          onPointerEnter={(e) => {
+            if (!reverse || !flipped) preview(m, e)
+          }}
           onPointerLeave={leave}
           onClick={(e) => {
             if (reveal || !window.getSelection()?.isCollapsed) return
@@ -698,6 +726,12 @@ export function Reader({
           >
             {parts}
           </div>
+          {busy && (
+            <div role="status" className="notice muted">
+              <Sparkles size={16} />
+              Checking visible phrases on this device…
+            </div>
+          )}
           {enabled && !matches.length && (
             <div className="notice muted">
               <CircleAlert size={18} />
@@ -707,19 +741,28 @@ export function Reader({
           {suggestion && s.adaptive && (
             <div className="notice wrap">
               <Sparkles size={18} />
-              Try fewer replacements?
+              {suggestion.density
+                ? 'Try fewer replacements?'
+                : suggestion.kinds
+                  ? 'Try shorter expressions?'
+                  : 'Try a narrower JLPT range?'}
               <button
                 onClick={() => {
-                  change({ prefs: { ...s.prefs, density: Math.max(5, s.prefs.density - 5) } })
-                  suggest(false)
+                  change({ prefs: { ...s.prefs, ...suggestion } })
+                  suggest(undefined)
                 }}
               >
-                Reduce density
+                {suggestion.density
+                  ? 'Reduce to ' + suggestion.density + '%'
+                  : suggestion.kinds
+                    ? 'Allow ' + suggestion.kinds.join(' + ')
+                    : 'Set ' + s.prefs.min + '–' + suggestion.max}
               </button>
+              <button onClick={() => suggest(undefined)}>Not now</button>
               <button
                 onClick={() => {
                   change({ adaptive: false })
-                  suggest(false)
+                  suggest(undefined)
                 }}
               >
                 Stop suggesting
@@ -730,7 +773,9 @@ export function Reader({
             {!!matches.length && (
               <span className="inline">
                 <MousePointerClick size={17} />
-                Tap a highlighted word to see the original.
+                {unit.recall.size
+                  ? 'Recall the Japanese for underlined phrases, then tap to check.'
+                  : 'Tap a highlighted word to see the original.'}
               </span>
             )}
             <button
@@ -751,7 +796,7 @@ export function Reader({
         </div>
       </article>
       <aside className="rail">
-        <QuickSettings open={settings} unit={unit} />
+        <QuickSettings open={() => settings()} unit={unit} />
         <section className="panel words-card">
           <div className="side-head">
             <h2>
@@ -765,23 +810,38 @@ export function Reader({
                 {enabled ? 'No matches for these preferences.' : 'Resume the overlay to see words here.'}
               </div>
             )}
-            {list.map((m) => (
-              <div className="vocab-line" key={m.entry.id}>
-                <button
-                  className="vocab"
-                  title={'Explain ' + m.entry.ja}
-                  aria-label={'Explain ' + m.entry.ja}
-                  onClick={(e) => pin(m, e.currentTarget)}
-                >
-                  <span className="jp-row">
-                    <b lang="ja">{m.entry.ja}</b>
-                    <span lang="ja">{m.entry.kana}</span>
-                  </span>
-                  <span>{m.entry.meaning[lang]}</span>
-                </button>
-                <BookmarkButton entry={m.entry} />
-              </div>
-            ))}
+            {list.map((m) =>
+              unit.recall.has(m.start) && !unit.revealed.has(m.start) ? (
+                <div className="vocab-line" key={m.entry.id}>
+                  <button
+                    className="vocab"
+                    onClick={() => {
+                      unit.revealed.add(m.start)
+                      redraw()
+                    }}
+                  >
+                    <b>{story.text.slice(m.start, m.end)}</b>
+                    <span>Recall Japanese · Reveal</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="vocab-line" key={m.entry.id}>
+                  <button
+                    className="vocab"
+                    title={'Explain ' + m.entry.ja}
+                    aria-label={'Explain ' + m.entry.ja}
+                    onClick={(e) => pin(m, e.currentTarget)}
+                  >
+                    <span className="jp-row">
+                      <b lang="ja">{m.entry.ja}</b>
+                      <span lang="ja">{m.entry.kana}</span>
+                    </span>
+                    <span>{m.entry.meaning[lang]}</span>
+                  </button>
+                  <BookmarkButton entry={m.entry} />
+                </div>
+              ),
+            )}
           </div>
         </section>
       </aside>
@@ -807,6 +867,18 @@ export function Reader({
           />
         </Dialog>
       )}
+      {study && available.includes(study) && (
+        <Tutor
+          unit={unit}
+          m={study}
+          lang={lang}
+          close={() => focusTerm(undefined)}
+          setup={() => {
+            focusTerm(undefined)
+            settings('Translation & tutor')
+          }}
+        />
+      )}
       {live && (
         <Popup
           anchor={live.el}
@@ -825,6 +897,18 @@ export function Reader({
                 </button>
               </div>
               <Gloss entry={live.m.entry} lang={lang} />
+              {live.mode === 'pinned' && (
+                <button
+                  className="link study"
+                  onClick={() => {
+                    close()
+                    focusTerm(live.m)
+                  }}
+                >
+                  <Sparkles size={15} />
+                  Study with tutor
+                </button>
+              )}
             </>
           )}
           <div className="popup-actions">
@@ -850,9 +934,9 @@ export function Reader({
                 title="Doesn’t fit here"
                 aria-label="Doesn’t fit here"
                 onClick={() => {
-                  unit.rejected.add(rejectionKey(live.m))
+                  unit.reject(live.m)
                   close()
-                  notify('Original restored for this occurrence.')
+                  notify('Original restored in this context for this session.')
                 }}
               >
                 <Flag size={15} />
