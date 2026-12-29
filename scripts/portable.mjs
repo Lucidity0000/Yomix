@@ -1,0 +1,55 @@
+// Reuse the exact production code for a reader that opens from a file URL.
+// Embed the JS, fonts, style and illustrations so it works from first launch.
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
+import { strToU8, zipSync } from 'fflate'
+
+const asset = (name, type) => 'data:' + type + ';base64,' + readFileSync('dist/' + name).toString('base64')
+const icon = asset('icon.svg', 'image/svg+xml')
+const cover = asset('kamakura.webp', 'image/webp')
+const index = readFileSync('dist/index.html', 'utf8')
+const standalone = index
+  .replace(/<link rel="manifest"[^>]*>/, '')
+  .replace(/<link rel="stylesheet"[^>]+href="([^"]+)">/, (_, file) => {
+    const css = readFileSync('dist/' + file, 'utf8').replace(
+      /url\(\.\/([^)]+.woff2)\)/g,
+      (_, font) => 'url(' + asset('assets/' + font, 'font/woff2') + ')',
+    )
+    return '<style>' + css + '</style>'
+  })
+  .replace(/<script type="module"[^>]+src="([^"]+)"><\/script>/, (_, file) => {
+    const code = readFileSync('dist/' + file, 'utf8')
+      .replace(/["'`]\.\/kamakura\.webp["'`]/g, 'yomuCover')
+      .replaceAll('</script', '<\\/script')
+    return '<script type="module">const yomuCover="' + cover + '";\n' + code + '</script>'
+  })
+  .replaceAll('./icon.svg', icon)
+if (standalone.includes('./assets/') || standalone.includes('./kamakura.webp'))
+  throw new Error('External assets remain')
+mkdirSync('artifacts', { recursive: true })
+writeFileSync('artifacts/Yomu.html', standalone)
+const guide = `Yomu for Windows
+
+1. Extract the ZIP to a folder you plan to keep.
+2. Open Yomu.html in a current version of Chrome or Edge.
+3. Choose New text to paste a passage. A Japanese dictionary, fonts and sample stories are included.
+4. Click a highlighted word to see the original. Choose Explain for a reading, meaning, note and example.
+5. Open Settings → Learning → Too easy to restore items.
+
+Optional browser extension
+
+Extract yomu-extension.zip to its own folder, then follow the steps in Extension guide.md.
+Use Open reader in the extension popup to share your learning history with enabled sites.
+
+History and preferences are saved locally. File storage depends on browser settings and the file location.
+Moving the HTML file may start a new history. The portable file and extension each have separate storage.
+`
+writeFileSync(
+  'artifacts/Yomu-Windows.zip',
+  zipSync({
+    'Yomu.html': strToU8(standalone),
+    'Read me.txt': strToU8(guide),
+    'Extension guide.md': readFileSync('extension/README.md'),
+    'NOTICES.txt': readFileSync('dist/NOTICES.txt'),
+    'yomu-extension.zip': readFileSync('dist/yomu-extension.zip'),
+  }),
+)

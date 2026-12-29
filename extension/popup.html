@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Yomu</title>
+    <link rel="stylesheet" href="popup.css" />
+    <script src="popup.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <img src="icon-192.png" width="32" height="32" alt="" />
+      <h1>Yomu</h1>
+      <button id="open">
+        Open reader
+        <svg
+          viewBox="0 0 16 16"
+          width="14"
+          height="14"
+          aria-hidden="true"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.7"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M4 12 12 4M4 4h8v8" />
+        </svg>
+      </button>
+    </header>
+    <main>
+      <div id="site">
+        <strong id="host"></strong>
+        <label
+          >Read from
+          <select id="language">
+            <option value="en">English → Japanese</option>
+            <option value="zh">繁體中文 → Japanese</option>
+          </select>
+        </label>
+        <button id="read">Read selection</button>
+        <p id="hint"></p>
+        <button id="auto">Enable automatic reading</button>
+        <div class="row">
+          <button id="pause"></button>
+          <button id="exclude"></button>
+        </div>
+      </div>
+      <p id="notice" role="status"></p>
+      <button id="everywhere"></button>
+    </main>
+  </body>
+</html>

@@ -1,0 +1,333 @@
+import { dictionary } from './dictionary'
+import { levels } from './types'
+import type { Entry, Lang, Learning, Match, Preferences, Register } from './types'
+
+export { lookup } from './lookup'
+
+export interface SampleOptions {
+  /** Stable for the lifetime of the reading unit. */
+  seed?: string
+  /** Local to one revision of one unit. */
+  rejected?: Set<string>
+  /** UTF-16 offsets into the original text, end exclusive. */
+  range?: [number, number]
+  now?: number
+  automatic?: boolean
+  battery?: boolean
+}
+
+export function validLimit(raw: string): number | null {
+  const value = Number(raw)
+  return /^\d+$/.test(raw.trim()) && Number.isSafeInteger(value) && value > 0 ? value : null
+}
+
+export function rejectionKey(match: Match): string {
+  return `${match.start}:${match.end}:${match.entry.id}`
+}
+
+// Only fold one-code-unit characters so offsets always refer to the original.
+function fold(text: string): string {
+  return text.replace(/[A-Z]/g, (c) => c.toLowerCase()).replace(/’/g, "'")
+}
+
+type Trie = { children: Map<string, Trie>; entries: Entry[] }
+const branch = (): Trie => ({ children: new Map(), entries: [] })
+const indexes: Partial<Record<Lang, Trie>> = {}
+let segmenter: Intl.Segmenter | undefined
+
+/** Discard only reusable matching data. No source text or learning state is cached here. */
+export function clearCache(): void {
+  delete indexes.en
+  delete indexes.zh
+  segmenter = undefined
+}
+
+function index(lang: Lang): Trie {
+  const existing = indexes[lang]
+  if (existing) return existing
+  const root = branch()
+  for (const entry of dictionary) {
+    for (const source of entry.source[lang]) {
+      let node = root
+      const key = fold(source)
+      for (let i = 0; i < key.length; i++) {
+        if (!node.children.has(key[i])) node.children.set(key[i], branch())
+        node = node.children.get(key[i])!
+      }
+      node.entries.push(entry)
+    }
+  }
+  indexes[lang] = root
+  return root
+}
+
+function variant(entries: Entry[], register: Register): Entry | undefined {
+  return (
+    entries.find((e) => e.register === register) ??
+    entries.find((e) => !e.register || e.register === 'neutral')
+  )
+}
+
+const wordChar = /[\p{Script=Latin}\p{Mark}\d_]/u
+const terminal = /[。！？!?….\r\n]/
+const abbreviation = /\b(?:mr|ms|mrs|dr|prof|st|e\.g|i\.e|[a-z])$/i
+const verbContext = /\b(?:to|i|you|we|they|he|she|can|will|must|should|would|could|please|'ll)\s+$/
+const nounSense =
+  /^(?:train|book|park|shop|spot|place|fish|wind|work|plan|report|e-?mail|project|schedule|team)$/
+const nonRailStation =
+  /\b(?:gas|petrol|filling|police|radio|bus|space|power|weather|charging|television|tv)\s+$/
+
+function sentenceBreak(text: string, at: number): boolean {
+  if (text[at] !== '.') return true
+  if (wordChar.test(text[at + 1] ?? '')) return false
+  return !abbreviation.test(text.slice(Math.max(0, at - 6), at))
+}
+
+// Narrow checks for frequent ambiguous senses in this dictionary. If the
+// context is weak, skip it even if we fall short of the density target.
+function usableEnglish(source: string, before: string, after: string, capitalized: boolean): boolean {
+  if (capitalized && /\b(?:(?:dr|mr|mrs|ms|prof)\.?|miss|sir|uncle|aunt|called|named|met)\s+$/.test(before))
+    return false
+  if (/(?:\b(?:no|never|not)|n't)\s+(?:(?:really|very|quite)\s+)?$/.test(before)) return false
+  if (
+    nounSense.test(source) &&
+    (verbContext.test(before) || /^\s+(?:me|him|her|us|them|a|an|your|our|their|my|the)\b/.test(after))
+  )
+    return false
+
+  switch (source) {
+    case 'train':
+      return !/^\s+of\s+thought\b/.test(after)
+    case 'station':
+    case 'stations':
+      return !nonRailStation.test(before)
+    case 'platform':
+      return /\b(?:train|railway|rail|tracks|subway|metro)\b/.test(inSentence(before, after))
+    case 'local':
+      return !/^\s+(?:train|storage|time|disk|network)\b/.test(after)
+    case 'old':
+      return (
+        !/\b(?:years?|months?|days?|weeks?|hours?)\s+$/.test(before) &&
+        !/^\s+(?:man|woman|people|friend|friends|lady|person|boy|girl)\b/.test(after)
+      )
+    case 'quiet':
+    case 'peaceful':
+      return !/\b(?:is|was|be|were|are|feel|felt|seemed|keep)\s+(?:very\s+)?$/.test(before)
+    case 'little':
+      return !/^\s+(?:bit|less|more|time|money|sand|salt|sugar|rice|water|food|rain|later|earlier)\b/.test(
+        after,
+      )
+    case 'wooden':
+      return /^\s+(?:houses?|buildings?|cabins?|temples?|shrines?|bridges?|shops?|homes?)\b/.test(after)
+    case 'owner':
+      return /\b(?:shop|store|restaurant|cafe|café|bar|bakery)(?!\w)/.test(before + ' ' + after)
+    case 'cool':
+      return /\b(?:weather|air|breeze|day|night|morning|evening|temperature|wind)\b/.test(
+        inSentence(before, after),
+      )
+    case 'clear':
+    case 'crystal clear':
+      return (
+        !verbContext.test(before) &&
+        /\b(?:sky|air|water|light|blue|voice|river|sea)\b/.test(inSentence(before, after))
+      )
+    case 'apple':
+      return !capitalized && !/^\s+(?:watch|store|music|inc|silicon|tv|pay)\b/.test(after)
+    case 'ordered':
+      return !/^(?:\s+\w+)?\s+to\b/.test(after)
+    case 'hot':
+      return /\b(?:coffee|tea|food|drink|water|soup|broth|ramen|rice|milk|sandwich|meal|noodles|chocolate)\b/.test(
+        inSentence(before, after),
+      )
+    case 'meeting':
+      return !/\b(?:am|was|are|were|is|'m|'re|'s)\s+$/.test(before)
+    case 'company':
+      return !/\b(?:some|enjoy|keep|kept|him|her|me|us|them|your|good)\s+$/.test(before)
+    case 'repair':
+      return !/\b(?:a|the|my|your|our)\s+$/.test(before)
+    default:
+      return true
+  }
+}
+
+function inSentence(before: string, after: string) {
+  return before.split(terminal).pop() + ' ' + after.split(terminal)[0]
+}
+
+function usableChinese(source: string, before: string, after: string): boolean {
+  if (/(?:不|沒|沒有|別|無|未|並非)\s*$/.test(before)) return false
+  if (/[ぁ-ヿ]$/.test(before) || /^[ぁ-ヿ]/.test(after)) return false
+  if (source === '朋友' && /[小男女]$/.test(before)) return false
+  if (source === '蘋果' && /^(?:公司|電腦|手機|商店|專賣店|日報|手錶)/.test(after)) return false
+  if (source === '點了' && /^(?:頭|點頭|讚|個讚|火|燈|開|進|選|連結|按鈕)/.test(after)) return false
+  if (source === '開門' && after.startsWith('見山')) return false
+  return true
+}
+
+function safeContext(
+  text: string,
+  original: string,
+  lang: Lang,
+  start: number,
+  end: number,
+  entry: Entry,
+): boolean {
+  const before = text.slice(Math.max(0, start - 70), start)
+  const after = text.slice(end, end + 70)
+  const source = text.slice(start, end)
+  // A clause may be embedded in a sentence, but never translate a whole
+  // sentence as a clause. Standalone lexical expressions such as 趕上了！ work.
+  if (entry.kind === 'clause') {
+    const left = text.slice(0, start).trimEnd()
+    const right = text.slice(end).trimStart()
+    if ((!left || terminal.test(left[left.length - 1])) && (!right || terminal.test(right[0]))) return false
+  }
+  return lang === 'zh'
+    ? usableChinese(source, before, after)
+    : usableEnglish(source, before, after, /[A-Z]/.test(original[start]))
+}
+
+/** Greedy longest matches, before sampling. No input text is retained. */
+export function candidates(
+  text: string,
+  lang: Lang,
+  prefs: Preferences,
+  learning: Learning,
+  options: SampleOptions = {},
+): Match[] {
+  const min = levels.indexOf(prefs.min)
+  const max = levels.indexOf(prefs.max)
+  if (min < 0 || max < min || !prefs.kinds.length) return []
+
+  const [from, to] = options.range ?? [0, text.length]
+  const normalized = fold(text)
+  const root = index(lang)
+  const matches: Match[] = []
+  let words: Intl.Segments | undefined
+  // Avoid turning names in links, emails and handles into dictionary words.
+  const excluded = /\b(?:https?:\/\/|www\.)[^\s<>"。！？]+|[\w.+-]{1,64}@[\w.-]+|[@#][\p{L}\p{N}_]+/gu
+  let skip = excluded.exec(normalized)
+  let sentence = 0
+  let pendingBreak = false
+  for (let start = 0; start < Math.min(to, text.length); start++) {
+    if (skip && start === skip.index) {
+      start += skip[0].length - 1
+      skip = excluded.exec(normalized)
+      continue
+    }
+    const char = normalized[start]
+    if (terminal.test(char)) {
+      if (sentenceBreak(normalized, start)) pendingBreak = true
+      continue
+    }
+    if (/\s/.test(char)) continue
+    if (pendingBreak) {
+      sentence++
+      pendingBreak = false
+    }
+    if (start < from || (lang === 'en' && wordChar.test(normalized[start - 1] ?? ''))) continue
+
+    let node = root.children.get(char)
+    let end = start
+    let entries: Entry[] = []
+    for (let i = start + 1; node && i <= to && i <= (skip?.index ?? text.length); i++) {
+      if (node.entries.length && (lang === 'zh' || !wordChar.test(normalized[i] ?? ''))) {
+        entries = node.entries
+        end = i
+      }
+      node = node.children.get(normalized[i])
+    }
+    if (!entries.length) continue
+    const entry = variant(entries, prefs.register)
+    // Do not split a recognized phrase into weaker, possibly misleading,
+    // individual pieces when the phrase itself has been excluded.
+    if (entry && !learning.easy[entry.id] && prefs.kinds.includes(entry.kind)) {
+      // One-character words carry a high risk of splitting unrelated words,
+      // e.g. 熊貓 (panda) or 熱狗 (hot dog). Skip them without a word segmenter.
+      if (lang === 'zh' && end === start + 1) {
+        if (typeof Intl.Segmenter !== 'function') continue
+        segmenter ??= new Intl.Segmenter('zh-TW', { granularity: 'word' })
+        words ??= segmenter.segment(text)
+        if (words.containing(start)?.segment.length !== 1) continue
+      }
+      const level = levels.indexOf(entry.level)
+      const match = { start, end, sentence, entry }
+      if (
+        level >= min &&
+        level <= max &&
+        !options.rejected?.has(rejectionKey(match)) &&
+        safeContext(normalized, text, lang, start, end, entry)
+      ) {
+        matches.push(match)
+      }
+    }
+    start = end - 1
+  }
+  return matches
+}
+
+// Deterministic jitter for sampling and breaking ties, never persisted.
+function fraction(value: string): number {
+  let n = 2166136261
+  for (let i = 0; i < value.length; i++) n = Math.imul(n ^ value.charCodeAt(i), 16777619)
+  return (n >>> 0) / 4294967296
+}
+
+function wanted(entry: Entry, wishlist: Set<string>): boolean {
+  return (
+    wishlist.size > 0 &&
+    [entry.id, entry.ja, entry.base, entry.kana, entry.reading, ...entry.source.en, ...entry.source.zh].some(
+      (word) => wishlist.has(fold(word)),
+    )
+  )
+}
+
+export function sample(
+  text: string,
+  lang: Lang,
+  prefs: Preferences,
+  learning: Learning,
+  options: SampleOptions = {},
+): Match[] {
+  const eligible = candidates(text, lang, prefs, learning, options)
+  if (!eligible.length) return []
+  const seed = String(fraction((options.seed ?? '') + text))
+  const density = Math.min(30, Math.max(5, prefs.density))
+  const target = ((eligible.length * density) / 100) * (options.automatic && options.battery ? 0.5 : 1)
+  // A short manual selection should still be useful. Automatic mode instead
+  // rounds stochastically across posts to maintain the session-wide target.
+  const count = options.automatic ? Math.floor(target + fraction(seed)) : Math.max(1, Math.round(target))
+  const now = options.now ?? Date.now()
+  const wishlist = new Set(learning.wishlist.map((s) => fold(s.trim().replace(/^[~〜～]\s*/, ''))))
+  const selected: Match[] = []
+  const seen = new Set<string>()
+
+  function rank(match: Match) {
+    const { entry } = match
+    const history = learning.history[entry.id]
+    let score = (entry.priority ?? 1) + fraction(seed + rejectionKey(match))
+    if (prefs.topics.includes(entry.topic)) score += 10
+    if (wanted(entry, wishlist)) score += 15
+    if (history && history.due <= now) score += 12 + Math.min(4, history.posts)
+    if (seen.has(entry.id)) score -= 12
+    return score
+  }
+
+  // Spread the opportunities over the post rather than front-loading it.
+  for (let i = 0; i < count; i++) {
+    const from = Math.floor((i * eligible.length) / count)
+    const to = Math.floor(((i + 1) * eligible.length) / count)
+    let best = eligible[from]
+    let score = rank(best)
+    for (let j = from + 1; j < to; j++) {
+      const candidate = rank(eligible[j])
+      if (candidate > score) {
+        best = eligible[j]
+        score = candidate
+      }
+    }
+    selected.push(best)
+    seen.add(best.entry.id)
+  }
+  return selected
+}

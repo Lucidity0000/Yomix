@@ -1,0 +1,164 @@
+import { useState, useRef, useEffect } from 'react'
+import { createRoot } from 'react-dom/client'
+import { BookOpen, Bookmark, Moon, Settings as Gear, Sun, X } from 'lucide-react'
+import { change, dismiss, extension, android, init, notify, useData, useToast } from './store'
+import { Reader, makeDocument, type Document } from './Reader'
+import { LanguageMenu } from './ui'
+import { samples, type Story } from './stories'
+import { Library } from './Library'
+import { Settings, type Tab } from './Settings'
+import type { Lang } from './types'
+import '@fontsource-variable/dm-sans'
+import '@fontsource/lora/latin-600.css'
+import '@fontsource/lora/latin-400.css'
+import './style.css'
+
+const share = document.querySelector<HTMLTemplateElement>('#shared')
+const received = share?.content.textContent
+if (share) {
+  share.remove()
+  if (!android) history.replaceState(null, '', './')
+}
+const nav = [
+  ['Reader', BookOpen],
+  ['Vocabulary', Bookmark],
+  ['Settings', Gear],
+] as const
+type Page = (typeof nav)[number][0]
+const prefersDark = window.matchMedia('(prefers-color-scheme: dark)')
+function Toast() {
+  const t = useToast()
+  if (!t) return null
+  return (
+    <div className="toast" role="status">
+      {t.message}
+      {t.action && (
+        <button
+          onClick={() => {
+            dismiss()
+            t.action?.()
+          }}
+        >
+          {t.label}
+        </button>
+      )}
+      <button className="icon" aria-label="Dismiss" onClick={dismiss}>
+        <X size={16} />
+      </button>
+    </div>
+  )
+}
+function App() {
+  const s = useData()
+  const [system, setSystem] = useState(prefersDark.matches)
+  const [page, show] = useState<Page>('Reader')
+  const [tab, set] = useState<Tab>('Reading')
+  const [doc, open] = useState<Document>(() =>
+    makeDocument(
+      received
+        ? {
+            title: 'Shared text',
+            text: received,
+            lang: /[\u4e00-\u9fff]/.test(received) ? 'zh' : 'en',
+            category: 'Shared',
+            id: 'custom-share',
+          }
+        : samples[s.language][0],
+    ),
+  )
+  const units = useRef(new Map<string, Document>())
+  const scroll = useRef(0)
+  const dark = s.theme === 'system' ? system : s.theme === 'dark'
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+  useEffect(() => {
+    const update = () => setSystem(prefersDark.matches)
+    prefersDark.addEventListener('change', update)
+    return () => prefersDark.removeEventListener('change', update)
+  }, [])
+  function go(next: Page, t?: Tab) {
+    if (page === 'Reader' && next !== page) scroll.current = window.scrollY
+    if (t) set(t)
+    show(next)
+    requestAnimationFrame(() => window.scrollTo(0, next === 'Reader' && next !== page ? scroll.current : 0))
+  }
+  function load(story: Story) {
+    if (samples[doc.story.lang].includes(doc.story)) units.current.set(doc.story.lang + doc.story.id, doc)
+    const key = story.lang + story.id
+    const next = units.current.get(key) ?? makeDocument(story)
+    open(next)
+    if (story.lang !== s.language) change({ language: story.lang })
+    window.scrollTo(0, 0)
+    scroll.current = 0
+  }
+  function language(lang: Lang) {
+    const story = doc.story
+    if (lang !== story.lang) load(samples[lang].find((it) => it.id === story.id) ?? { ...story, lang })
+    else if (lang !== s.language) change({ language: lang })
+  }
+  function erase() {
+    change({ history: {}, easy: {}, saved: {}, wishlist: [] }, () => {
+      units.current.clear()
+      open(makeDocument(doc.story))
+      notify('Learning data erased')
+    })
+  }
+  return (
+    <>
+      <header className="header">
+        <div className="frame header-inner">
+          <button className="brand" onClick={() => go('Reader')}>
+            <img src="./icon.svg" alt="" />
+            Yomu
+          </button>
+          <nav>
+            {nav.map(([name, Icon]) => (
+              <button key={name} aria-current={name === page ? 'page' : undefined} onClick={() => go(name)}>
+                <Icon size={19} />
+                {name}
+              </button>
+            ))}
+          </nav>
+          <div className="inline utilities">
+            <LanguageMenu lang={doc.story.lang} setLang={language} />
+            <span className="divider" />
+            <button
+              className="icon theme"
+              aria-label={dark ? 'Light mode' : 'Dark mode'}
+              onClick={() => change({ theme: dark ? 'light' : 'dark' })}
+            >
+              {dark ? <Sun size={20} /> : <Moon size={20} />}
+            </button>
+          </div>
+        </div>
+      </header>
+      <div className="frame">
+        {page === 'Reader' ? (
+          <Reader
+            key={doc.story.id + doc.story.lang}
+            doc={doc}
+            load={load}
+            settings={() => go('Settings', 'Reading')}
+          />
+        ) : page === 'Vocabulary' ? (
+          <Library learning={() => go('Settings', 'Learning')} />
+        ) : (
+          <Settings tab={tab} go={set} erase={erase} setLang={language} />
+        )}
+      </div>
+      <Toast />
+    </>
+  )
+}
+
+void init().then(() => createRoot(document.getElementById('root')!).render(<App />))
+if (
+  document.querySelector('link[rel=manifest]') &&
+  location.protocol !== 'file:' &&
+  !extension &&
+  !android &&
+  import.meta.env.PROD &&
+  'serviceWorker' in navigator
+)
+  navigator.serviceWorker
+    .register('./sw.js')
+    .catch(() => notify('Offline installation unavailable in this browser.'))

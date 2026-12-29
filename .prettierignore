@@ -1,0 +1,5 @@
+artifacts
+dist
+dist-extension
+src/dictionary.ts
+SPEC.md

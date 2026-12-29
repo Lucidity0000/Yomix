@@ -1,0 +1,91 @@
+import type { State } from '../src/types'
+import { key, read, allowed, type Action } from './shared'
+import { lookup } from '../src/lookup'
+
+const scriptId = 'yomu-auto'
+// Register only origins for which the browser grant and the current profile agree.
+async function sync() {
+  await navigator.locks.request('yomu:origins', async () => {
+    const [state, { origins = [] }, current] = await Promise.all([
+      read(),
+      chrome.permissions.getAll(),
+      chrome.scripting.getRegisteredContentScripts({ ids: [scriptId] }),
+    ])
+    const matches = origins.filter(
+      (pattern) => /^https?:\/\/[^/*]+\/\*$/.test(pattern) && allowed(state, new URL(pattern), false),
+    )
+    if (matches.length) {
+      const definition = { id: scriptId, matches, js: ['content.js'], runAt: 'document_idle' as const }
+      if (current.length) await chrome.scripting.updateContentScripts([definition])
+      else await chrome.scripting.registerContentScripts([definition])
+    } else if (current.length) await chrome.scripting.unregisterContentScripts({ ids: [scriptId] })
+  })
+}
+
+async function save(action: Action, sender: chrome.runtime.MessageSender) {
+  return navigator.locks.request(key, async () => {
+    const state = await read()
+    if (sender.id !== chrome.runtime.id || !sender.url) throw new Error()
+    const url = new URL(sender.url)
+    if (url.protocol !== 'chrome-extension:') {
+      if (!['lookup', 'easy', 'undo'].includes(action.type) || !allowed(state, url, true)) throw new Error()
+    }
+    switch (action.type) {
+      case 'easy':
+        state.easy[action.id] ??= { date: Date.now(), ja: action.ja }
+        break
+      case 'undo':
+        if (state.easy[action.id]?.date === action.date) delete state.easy[action.id]
+        break
+      case 'lookup':
+        if (!state.easy[action.id])
+          state.history[action.id] = lookup(state.history[action.id], action.newPost)
+        break
+      case 'site':
+        state.sites[action.host] = { ...state.sites[action.host], status: action.status }
+        if (action.auto) state.mode = 'automatic'
+        break
+      case 'pause':
+        state.paused = action.paused
+        break
+      case 'language':
+        state.language = action.lang
+        break
+    }
+    await chrome.storage.local.set({ [key]: state })
+    return { state }
+  })
+}
+
+chrome.runtime.onMessage.addListener((action: Action | { type: 'grant' }, sender, reply) => {
+  if (action.type === 'grant') {
+    if (!sender.url) return false
+    const url = new URL(sender.url)
+    const pattern = url.protocol + '//' + url.hostname + '/*'
+    chrome.permissions.getAll().then(
+      (p) => reply(p.origins?.includes(pattern) ?? false),
+      () => reply(false),
+    )
+    return true
+  }
+  save(action, sender).then(reply, () => reply({ error: true }))
+  return true
+})
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local' || !changes[key]) return
+  const { oldValue: before, newValue: after } = changes[key] as { oldValue?: State; newValue?: State }
+  if (
+    before?.mode !== after?.mode ||
+    before?.paused !== after?.paused ||
+    JSON.stringify(before?.sites) !== JSON.stringify(after?.sites)
+  )
+    void sync()
+})
+chrome.runtime.onInstalled.addListener(sync)
+chrome.runtime.onStartup.addListener(sync)
+async function permissionsChanged() {
+  await chrome.storage.local.set({ grantChanged: Date.now() })
+  await sync()
+}
+chrome.permissions.onAdded.addListener(permissionsChanged)
+chrome.permissions.onRemoved.addListener(permissionsChanged)

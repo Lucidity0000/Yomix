@@ -1,0 +1,11 @@
+node_modules/
+dist/
+dist-extension/
+*.zip
+*.log
+.env*
+artifacts/
+*.apk
+*.p12
+*.keystore
+__pycache__/
