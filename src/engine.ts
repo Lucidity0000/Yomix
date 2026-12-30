@@ -114,7 +114,23 @@ function usableEnglish(
           before,
         )
       )
+    case 'a cold':
+      return !/^\s+[\p{L}]/u.test(after)
+    case 'running':
+      return (
+        /\b(?:motor|engine|machinery|operation|plant|vehicle)\b/.test(inSentence(before, after)) &&
+        !/\s+(?:late|out|away|water|shoes|time|costs?)\b/.test(after)
+      )
+    case 'please':
+      return /^(?:\s*[,!.?]|\s*$)/.test(after)
+    case 'green':
+      return /^\s+(?:tea|apple|trees?|plants?|leaves|garden|grass|light|fields?|hills?|mountains?|onions?|vegetables?)\b/.test(
+        after,
+      )
+    case 'park':
+      return !capitalized || !/\w\s+$/.test(before)
     case 'bank':
+      if (/^\s+of\s+(?:clouds?|snow|fog|lights?|switches|computers?|monitors?)\b/.test(after)) return false
       return !/\b(?:river|canal|water|lake|snow|blood|food|data|cloud|power|sand|stream|fishing|pond)\b/.test(
         inSentence(before, after),
       )
@@ -193,7 +209,24 @@ function inSentence(before: string, after: string) {
 }
 
 function usableChinese(source: string, before: string, after: string): boolean {
-  if (/(?:不|沒|沒有|別|無|未|並非)\s*$/.test(before)) return false
+  if (
+    /(?:不|沒|沒有|別|無|未|並非|不要|不能|不會|不想|不用|不太|不是很|不怎麼|沒辦法|沒在|沒有在|不可以|不敢|沒能|還沒|不應該)\s*$/.test(
+      before,
+    )
+  )
+    return false
+  if (source === '麻煩' && (!before || /^(?:你|您|幫|請|給|讓|一下|各位|大家|了)/.test(after))) return false
+  if (
+    /^(?:好熱|很熱)$/.test(source) &&
+    /(?:飯|湯|茶|水|麵|咖啡|食物|鍋|菜|牛奶)(?:還是|真的|還)?$/.test(before)
+  )
+    return false
+  if (source === '很熱' && /^(?:情|鬧|門|心|愛|衷)/.test(after)) return false
+  if (source === '便宜' && /^(?:行事|之計)/.test(after)) return false
+  if (source === '關門' && /^(?:大吉|時間|了)/.test(after)) return false
+  if (source === '下雨' && (/^(?:了|過)/.test(after) || /(?:昨晚|昨天|前天|上週|那天)$/.test(before)))
+    return false
+  if ((source === '去上班' || source === '搭火車') && /^了/.test(after)) return false
   if (/[ぁ-ヿ]$/.test(before) || /^[ぁ-ヿ]/.test(after)) return false
   if (
     /^(?:吃飯|吃過飯|吃了飯)/.test(source) &&
@@ -205,7 +238,7 @@ function usableChinese(source: string, before: string, after: string): boolean {
   if (source === '朋友' && /[小男女]$/.test(before)) return false
   if (source === '蘋果' && /^(?:公司|電腦|手機|商店|專賣店|日報|手錶)/.test(after)) return false
   if (source === '點了' && /^(?:頭|點頭|讚|個讚|火|燈|開|進|選|連結|按鈕)/.test(after)) return false
-  if (source === '開門' && after.startsWith('見山')) return false
+  if (source === '開門' && /^(?:見山|做生意|時間|營業)/.test(after)) return false
   return true
 }
 

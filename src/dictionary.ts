@@ -359,8 +359,44 @@ talk('not-bad','N5','悪くない','わるくない','not bad','不錯|還不錯
 talk('really','N5','本当に','ほんとうに','really','真的','Really, truly','真的、確實','Use 本当に before an adjective or verb to add emphasis.','放在形容詞或動詞前面，表示強調。','本当においしいね。',2)
 daily('dull','N5','つまらない','つまらない','uninteresting|dull and boring','無聊|無趣','Boring, uninteresting','無聊、無趣','An い-adjective describing something that fails to hold your interest.','い 形容詞，表示事情缺乏趣味。','この話はつまらない。',2)
 
+// Everyday Taiwanese phrases. Prefer complete lexical units over incidental
+// pieces such as 珍珠, 便利, or 市場. Keep tense variants together by sense.
+food('milk-tea','N4','ミルクティー','みるくてぃー','milk tea','奶茶','Milk tea','奶茶','A loanword written in katakana. Both long vowel marks are pronounced.','用片假名書寫的外來語。兩個長音都要唸出來。','温かいミルクティーをください。',3)
+food('bubble-tea','N4','タピオカミルクティー','たぴおかみるくてぃー','bubble tea|boba milk tea|pearl milk tea|tapioca milk tea','珍珠奶茶|珍奶|波霸奶茶','Tapioca milk tea','珍珠奶茶','タピオカ refers to tapioca pearls in this drink.','這種飲料中的 タピオカ 指粉圓。','台湾でタピオカミルクティーを飲んだ。',7)
+food('hot-pot','N4','鍋料理','なべりょうり','hot pot|hotpot','火鍋','A hot pot dish','火鍋料理','鍋 alone can refer to either the pot or the meal.','鍋 可以指鍋具，也可以指整道火鍋料理。','冬は鍋料理がおいしい。',4)
+food('beef-noodles','N3','牛肉麺','ぎゅうにくめん','beef noodle soup|beef noodles','牛肉麵','Beef noodles','牛肉麵','This reading describes the dish in Japanese. Taiwanese menus may also use ニュウロウメン.','這是日語的讀法。介紹台灣料理時也會用 ニュウロウメン。','台北で牛肉麺を食べた。',4)
+food('fried-rice','N4','チャーハン','ちゃーはん','fried rice','炒飯','Fried rice','炒飯','Also written with the characters 炒飯.','也可以寫成漢字「炒飯」。','チャーハンを一つお願いします。',3)
+travel('night-market','N3','夜市','よいち','night market|night markets','夜市','Night market','夜市','Here 市 is read いち and means a market.','這裡的 市 讀作 いち，意思是市集。','夜市で食べ歩きをした。',4)
+travel('high-speed-rail','N3','高速鉄道','こうそくてつどう','high-speed rail|high speed rail|high-speed railway','高鐵|高速鐵路','High-speed railway','高速鐵路','Use 台湾高速鉄道 for the high-speed rail system in Taiwan.','台灣高鐵的日文是 台湾高速鉄道。','高速鉄道で台南へ行きます。',5)
+travel('metro-stop','N4','地下鉄の駅','ちかてつのえき','metro station|subway station','捷運站|地鐵站','Metro station','捷運站','の links the transit system to its station.','用 の 連接交通系統和車站。','地下鉄の駅はどこですか。',4,'expression')
+travel('take-train','N5','電車に乗る','でんしゃにのる','take a train|take the train|ride the train','搭火車|坐火車|搭電車|坐電車','Take a train','搭火車、搭電車','Use に with 乗る for the vehicle you board.','搭乘的交通工具用助詞 に 表示。','毎朝七時に電車に乗る。',4,'expression')
+travel('wrong-train','N4','電車を乗り間違えた','でんしゃをのりまちがえた','took the wrong train|got on the wrong train','搭錯火車了|坐錯火車了','Got on the wrong train','搭錯火車了','A verb stem followed by 間違える expresses doing something by mistake.','動詞連用形加 間違える 表示做錯某件事。','急いでいて、電車を乗り間違えた。',4,'expression','電車を乗り間違える','でんしゃをのりまちがえる')
+daily('post-office','N5','郵便局','ゆうびんきょく','post office','郵局','Post office','郵局','Use 郵便局で when an action takes place at the post office.','在郵局做某件事時用 郵便局で。','郵便局で切手を買いました。',4)
+daily('close-door','N5','ドアを閉める','どあをしめる','close the door|shut the door','關門|關上門','Close the door','把門關上','閉める means someone closes something. 閉まる describes the door closing.','閉める 表示有人把門關上。閉まる 是門關起來。','出る前にドアを閉める。',4,'expression')
+daily('close-request','N5','ドアを閉めてください','どあをしめてください','please close the door|please shut the door','請關門|請把門關上','Please close the door','請把門關上','Use the て-form plus ください to make a request.','用動詞て形加 ください 表示請求。','寒いので、ドアを閉めてください。',5,'expression')
+daily('catch-cold','N5','風邪をひいた','かぜをひいた','caught a cold|have a cold|has a cold','感冒了','Caught a cold','感冒了','The usual expression for catching a cold is 風邪をひく.','表示感冒常用 風邪をひく。','昨日から風邪をひいている。',4,'expression','風邪をひく','かぜをひく')
+daily('catch-cold','N5','風邪','かぜ','a cold','感冒','A cold, the illness','感冒','Distinguish 風邪, a cold, from 風, wind. Both are read かぜ.','風邪 是感冒，風 是風。兩者都讀 かぜ。','風邪が早く治るといいね。',3,'word','風邪をひく','かぜをひく')
+daily('running-late','N4','遅れそうだ','おくれそうだ','I’m running late|I am running late','我快遲到了|我要遲到了|我快要遲到了','I am likely to be late','我快遲到了','Attach そうだ to the verb stem to describe what appears likely.','動詞連用形加 そうだ 表示看來可能發生的事。','電車が止まっていて、遅れそうだ。',4,'expression')
+daily('jm-1207240-1','N5','楽しい','たのしい','enjoyable','有意思','Enjoyable, fun','有意思、開心','Use 楽しい to describe an enjoyable activity. The plain past is 楽しかった.','楽しい 表示活動很有趣、令人開心。普通體的過去式是 楽しかった。','友達と話すのは楽しい。')
+daily('jm-1207240-1','N5','楽しかった','たのしかった','had a great time|had a good time','玩得很開心','Had a great time','玩得很開心','The past of 楽しい replaces the final い with かった.','楽しい 的過去式是把最後的 い 換成 かった。','昨日は本当に楽しかった。',3,'expression','楽しい','たのしい')
+nature('rain-falls','N5','雨が降る','あめがふる','it rains|it will rain','下雨','It rains','下雨','Use が to mark the rain as the subject of 降る.','用 が 標示 雨 是 降る 的主語。','午後は雨が降るかもしれない。',3,'expression')
+nature('rain-start','N4','雨が降ってきた','あめがふってきた','it started raining|it started to rain','開始下雨了|下起雨來了','It started raining','開始下雨了','てきた expresses a change that has just become noticeable.','てきた 表示剛剛察覺到的變化。','急に雨が降ってきた。',4,'expression')
+work('go-to-work','N4','仕事に行く','しごとにいく','go to work|go to my job','去上班|上班去','Go to work','去上班','に marks the purpose of going somewhere.','用 に 表示出門的目的。','明日も仕事に行く。',3,'expression')
+talk('wait-please','N5','少し待ってください','すこしまってください','please wait a moment|please wait a minute|please wait a second','請稍等|請等一下|麻煩等一下','Please wait a moment','請稍等','待つ becomes 待って before ください.','待つ 接 ください 時先變成 待って。','ここで少し待ってください。',5,'expression')
+talk('how-much','N5','いくらですか','いくらですか','how much is it|how much does it cost','多少錢|多少錢呢','How much is it?','多少錢？','いくら asks about a price.','いくら 可以用來詢問價格。','この切符はいくらですか。',5,'expression')
+talk('no-problem','N5','大丈夫です','だいじょうぶです','no worries','沒關係','That’s fine, no problem','沒問題、沒關係','大丈夫です can reassure someone after a small mistake.','別人犯了小錯時可以用 大丈夫です 安慰對方。','大丈夫です。気にしないでください。',3,'expression')
+
 // Politeness changes the surface form, with the same sense ID and tense.
 const politeForms=[
+ ['雨が降る','雨が降ります','あめがふります','明日は雨が降ります。'],
+ ['雨が降ってきた','雨が降ってきました','あめがふってきました','雨が降ってきましたね。'],
+ ['風邪をひいた','風邪をひきました','かぜをひきました','先週、風邪をひきました。'],
+ ['電車に乗る','電車に乗ります','でんしゃにのります','ここで電車に乗ります。'],
+ ['電車を乗り間違えた','電車を乗り間違えました','でんしゃをのりまちがえました','電車を乗り間違えました。'],
+ ['ドアを閉める','ドアを閉めます','どあをしめます','ドアを閉めますね。'],
+ ['仕事に行く','仕事に行きます','しごとにいきます','明日も仕事に行きます。'],
+ ['楽しかった','楽しかったです','たのしかったです','旅行は楽しかったです。'],
+ ['遅れそうだ','遅れそうです','おくれそうです','すみません、少し遅れそうです。'],
  ['間に合った','間に合いました','まにあいました','会議に間に合いました。'],
  ['間に合う','間に合います','まにあいます','今ならまだ間に合います。'],
  ['間に合わなかった','間に合いませんでした','まにあいませんでした','最終電車に間に合いませんでした。'],

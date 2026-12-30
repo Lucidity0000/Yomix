@@ -5,9 +5,16 @@ import { cp, readFile, writeFile, mkdir, readdir } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { homedir } from 'node:os'
 import { existsSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
 
 const root = 'artifacts/windows'
+const version = '3.0.0'
+const hash = (bytes) => createHash('sha256').update(bytes).digest('hex')
+const dependencies = JSON.parse(await readFile(join(root, 'Yomu.deps.json'), 'utf8'))
+const targets = dependencies.targets[dependencies.runtimeTarget.name]
+assert(targets['Yomu/' + version], 'Publish the current Windows desktop shell first')
+assert(dependencies.runtimeTarget.name.endsWith('/win-x64'))
 const nuget =
   process.env.NUGET_PACKAGES ||
   (existsSync('artifacts/dotnet-packages')
@@ -41,14 +48,14 @@ await mkdir(reader, { recursive: true })
 await cp('dist/yomu-extension.zip', join(reader, 'yomu-extension.zip'))
 const index = await readFile('artifacts/Yomu.html', 'utf8')
 assert(
-  index.includes('yomu-selection') && index.includes('yomu.local'),
+  index.includes('yomu-selection') && index.includes('yomu.local') && index.includes('yomuLocalCheck'),
   'Run npm run build to refresh the desktop reader integration',
 )
 await writeFile(
   join(reader, 'index.html'),
   index.replace('</body>', '<script defer src="./bridge.js"></script></body>'),
 )
-await build({
+const bridge = await build({
   entryPoints: ['windows/bridge.ts'],
   outfile: join(reader, 'bridge.js'),
   target: 'chrome111',
@@ -56,15 +63,51 @@ await build({
   format: 'iife',
   minify: true,
   legalComments: 'eof',
+  metafile: true,
 })
+// The bridge delegates on-device execution to the reader. A second model
+// runtime here would duplicate the worker and could route text incorrectly.
+assert(
+  !Object.keys(bridge.metafile.inputs).some((path) =>
+    /src\/ai\/(models|local|service)\.ts$|@wllama/.test(path),
+  ),
+)
+const files = ['index.html', 'bridge.js', 'yomu-extension.zip']
+const manifest = { version, files: {} }
+for (const file of files) manifest.files[file] = hash(await readFile(join(reader, file)))
+await writeFile(join(root, 'reader.sha256.json'), JSON.stringify(manifest, null, 2) + '\n')
 if (process.argv.includes('--reader-only')) process.exit(0)
+// Only package the published runtime and the explicit assets above. Never
+// scoop up model weights, WebView profiles or stray files from an older run.
+const expected = new Set([
+  'Yomu.exe',
+  'Yomu.deps.json',
+  'Yomu.runtimeconfig.json',
+  'reader.sha256.json',
+  'Read me.txt',
+  'Translation guide.md',
+  'tools/voxnexus.py',
+  'tools/VoxNexus.md',
+  'licenses/reader.txt',
+  ...files.map((file) => 'reader/' + file),
+  ...licenses.flatMap(([name, , ...names]) => names.map((file) => 'licenses/' + name + '-' + file)),
+])
+for (const target of Object.values(targets)) {
+  for (const file of [...Object.keys(target.runtime || {}), ...Object.keys(target.native || {})]) {
+    expected.add(file)
+    expected.add(file.split('/').at(-1))
+  }
+}
 const contents = {}
 for (const f of await readdir(root, { recursive: true, withFileTypes: true })) {
   if (!f.isFile()) continue
   const path = join(f.parentPath, f.name)
   const name = relative(root, path).replaceAll('\\', '/')
-  assert(!/\.(p12|pem|key|pfx|log|db|pdb|env)$/i.test(name))
   if (name.endsWith('.xml')) continue
+  assert(
+    expected.has(name) || /^[a-z]{2}(?:-[A-Za-z]+)?\/[\w.]+\.resources\.dll$/.test(name),
+    'Unexpected file in publish directory: ' + name,
+  )
   contents[name] = await readFile(path)
 }
 for (const file of [
@@ -76,10 +119,16 @@ for (const file of [
   'UIAutomationClient.dll',
   'reader/index.html',
   'reader/bridge.js',
+  'reader.sha256.json',
 ])
   assert(file in contents, file)
 assert.equal(contents['Yomu.exe'].subarray(0, 2).toString(), 'MZ')
+if (process.argv.includes('--verify')) {
+  console.log('Verified desktop package', version, Object.keys(contents).length, 'files')
+  process.exit(0)
+}
 const archive = zipSync(contents, { level: 5 })
 const output = 'artifacts/Yomu-Desktop-x64.zip'
 await writeFile(output, archive)
+await writeFile(output + '.sha256', hash(archive) + '  Yomu-Desktop-x64.zip\n')
 console.log(output, (archive.length / 1048576).toFixed(1), 'MiB', Object.keys(contents).length, 'files')

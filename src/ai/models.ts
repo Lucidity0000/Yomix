@@ -3,42 +3,8 @@ import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex } from '@noble/hashes/utils.js'
 import { assetURL } from '../assets'
 
-export const models = {
-  plamo: {
-    name: 'PLaMo 3 Translate 0.8B',
-    role: 'Translation with sentence context and Japanese register',
-    repo: 'pfnet/plamo-3-translate-0.8b-GGUF',
-    revision: '437115d67f543bcf630eac1cdc0735f8cdee4b2e',
-    file: 'plamo-3-translate-0.8b-Q4_0.gguf',
-    size: 547543232,
-    sha: '33deed2822f799de4d15bb03bea1ac40efa7d663d9239ee54cc7f65f5ab92917',
-    license:
-      'PFN model license. Commercial use requires prior registration and eligibility or a separate license.',
-  },
-  plamo2: {
-    name: 'PLaMo 3 Translate 2B',
-    role: 'Larger translator for complex phrasing · allow 6 GB free memory',
-    repo: 'pfnet/plamo-3-translate-2b-GGUF',
-    revision: '784723518cc5a92bdca184a79b4b9934c9543b2d',
-    file: 'plamo-3-translate-2b-Q4_0.gguf',
-    size: 1698577120,
-    sha: '429b7934c88332262b4cca9fd5de36eb02e00f42dcd08ceb511a23e7ee4abafb',
-    license:
-      'PFN model license. Commercial use requires prior registration and eligibility or a separate license. Use a high-memory 64-bit desktop browser.',
-  },
-  qwen: {
-    name: 'Qwen 2.5 0.5B Instruct',
-    role: 'Tutor, grammar questions and short translations',
-    repo: 'Qwen/Qwen2.5-0.5B-Instruct-GGUF',
-    revision: '9217f5db79a29953eb74d5343926648285ec7e67',
-    file: 'qwen2.5-0.5b-instruct-q4_0.gguf',
-    size: 428730208,
-    sha: '7671c0c304e6ce5a7fc577bcb12aba01e2c155cc2efd29b2213c95b18edaf6ed',
-    license: 'Apache 2.0 · Qwen team',
-  },
-} as const
-export type ModelId = keyof typeof models
-export const modelIds = Object.keys(models) as ModelId[]
+import { models, modelIds, type ModelId } from './registry'
+export { models, modelIds, type ModelId }
 export function modelSize(n: number) {
   return Math.round(n / 1048576) + ' MiB'
 }
@@ -141,6 +107,10 @@ export async function install(
     ))
   if (!stream) throw new Error('No model data available.')
   const reader = stream.getReader()
+  const cancel = () => {
+    void reader.cancel().catch(() => {})
+  }
+  signal.addEventListener('abort', cancel, { once: true })
   const writer = await openWriter(id)
   const hash = sha256.create()
   let received = 0
@@ -172,6 +142,7 @@ export async function install(
       }
       report(Math.floor((received / m.size) * 100))
     }
+    signal.throwIfAborted()
     if (received !== m.size || bytesToHex(hash.digest()) !== m.sha)
       throw new Error('File verification failed. No model was saved.')
     signal.throwIfAborted()
@@ -187,8 +158,19 @@ export async function install(
     }
   } catch (error) {
     await writer?.abort().catch(() => {})
+    signal.throwIfAborted()
+    if (
+      error instanceof Error &&
+      (error.name === 'QuotaExceededError' || /write data to data pipe|out of space/i.test(error.message))
+    ) {
+      throw new Error(
+        'Could not save the model. Try a regular browser window, free some disk space or choose a smaller model.',
+        { cause: error },
+      )
+    }
     throw error
   } finally {
+    signal.removeEventListener('abort', cancel)
     await reader.cancel().catch(() => {})
   }
 }
@@ -234,6 +216,7 @@ export function infer(id: ModelId, input: string | Message[], signal: AbortSigna
         await unload()
         signal.throwIfAborted()
         const blob = await readModel(id)
+        signal.throwIfAborted()
         if (!blob) throw new Error('Install or import this model under Settings → Translation & tutor.')
         const url = assetURL('wasm/wllama.wasm', 'application/wasm')
         const quiet = () => {}
@@ -245,6 +228,10 @@ export function infer(id: ModelId, input: string | Message[], signal: AbortSigna
         // browsers. Never fetch code from a CDN when the user selects local.
         instance.setCompat(null)
         active = { id, instance, url }
+        const stop = () => {
+          void instance.exit().catch(() => {})
+        }
+        signal.addEventListener('abort', stop, { once: true })
         try {
           await instance.loadModel([blob], {
             n_ctx: 1536,
@@ -254,12 +241,16 @@ export function infer(id: ModelId, input: string | Message[], signal: AbortSigna
             n_batch: 128,
             warmup: false,
           })
+          signal.throwIfAborted()
         } catch (err) {
           await unload()
+          signal.throwIfAborted()
           throw new Error(
             'Could not start the model. Try closing other tabs or using a recent Chromium browser.',
             { cause: err },
           )
+        } finally {
+          signal.removeEventListener('abort', stop)
         }
       }
       signal.throwIfAborted()

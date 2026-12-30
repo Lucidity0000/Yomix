@@ -2,6 +2,7 @@
 // Native intent dispatch, window placement and service grants require a device.
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { strFromU8, unzipSync } from 'fflate'
 import { chromium } from 'playwright'
 
@@ -22,14 +23,23 @@ const mime = {
   '.bin': 'application/octet-stream',
 }
 async function fixture(network) {
-  const apk = network ? 'artifacts/Yomu-network-debug.apk' : 'artifacts/Yomu-debug.apk'
+  const flavor = process.argv.includes('--release') ? 'release' : 'debug'
+  const apk = join(
+    process.env.YOMU_ANDROID_OUTPUT ?? 'artifacts',
+    (network ? 'Yomu-network-' : 'Yomu-') + flavor + '.apk',
+  )
+  const modelFile = !network && process.env.YOMU_ANDROID_TEST_QWEN
+  let wasmRequests = 0
   const files = unzipSync(readFileSync(apk))
   const html = strFromU8(files['assets/index.html'])
   const offline = strFromU8(files['assets/overlay.html'])
   assert.equal(html.includes('<meta name="yomu-network" content="opt-in">'), network)
   assert.equal(html.includes("connect-src 'self' blob: data: https:;"), network)
   assert.match(offline, /default-src 'none'; script-src 'self'/)
-  assert.doesNotMatch(offline, /yomu-network|connect-src|https:/)
+  assert.match(offline, /worker-src 'self' blob:; connect-src 'self' blob:;/)
+  assert.match(offline, /'wasm-unsafe-eval'/)
+  assert.doesNotMatch(offline, /yomu-network|https?:/)
+  assert.ok(files['assets/wasm/wllama.wasm'].length > 100000)
   console.log('Testing ' + apk)
   const context = await browser.newContext({
     viewport: { width: 390, height: 860 },
@@ -52,6 +62,7 @@ async function fixture(network) {
     const url = request.request().url()
     if (url === origin) return request.fulfill({ contentType: 'text/html; charset=utf-8', body: document })
     const path = url.slice(origin.length).split('?')[0]
+    if (path === 'wasm/wllama.wasm') wasmRequests++
     const entry = files['assets/' + path]
     if (
       !url.startsWith(origin) ||
@@ -98,10 +109,29 @@ async function fixture(network) {
   await page.getByRole('button', { name: 'Translation & tutor', exact: true }).click()
   const downloads = page.getByRole('button', { name: 'Download', exact: true })
   const setup = page.getByRole('button', { name: 'Set up', exact: true })
-  assert.equal(await downloads.count(), network ? 3 : 0)
+  const supported = [
+    'PLaMo 3 Translate 0.8B',
+    'PLaMo 3 Translate 2B',
+    'Hy-MT3 1.8B',
+    'Qwen 2.5 0.5B Instruct',
+  ]
+  assert.deepEqual(await page.locator('.model b').allTextContents(), supported)
+  assert.equal(await downloads.count(), network ? supported.length : 0)
   assert.equal(await setup.count(), network ? 1 : 0)
-  assert.equal(await page.getByRole('button', { name: 'Import GGUF' }).count(), 3)
+  assert.equal(await page.getByRole('button', { name: 'Import GGUF' }).count(), supported.length)
   assert.equal(await page.getByText('Local server', { exact: true }).count(), 0)
+  const dictionary = page.getByRole('button', { name: 'Dictionary only', exact: true })
+  assert.equal(await dictionary.getAttribute('aria-pressed'), 'true')
+  if (modelFile) {
+    await page.locator('.model').filter({ hasText: 'Qwen' }).getByText('Import GGUF').click()
+    await page.getByRole('checkbox').check()
+    await page.getByLabel('Local GGUF file').setInputFiles(modelFile)
+    const select = page.getByRole('button', { name: /^Qwen 2.5/ })
+    await select.waitFor({ timeout: 120000 })
+    assert.equal(await select.getAttribute('aria-pressed'), 'false')
+    await select.click()
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('yomu-v1'))?.overlayModel === 'qwen')
+  }
   if (network) {
     await downloads.first().click()
     const agree = page.getByRole('checkbox')
@@ -332,6 +362,85 @@ async function fixture(network) {
   assert.equal((await run('plan', { rows: [{ ...rows[0], id: 'another' }] })).matches.length, 0)
   assert.equal((await run('plan', { rows: [{ ...rows[0], id: 'due' }] })).matches.length, 0)
   assert.ok(!JSON.stringify(await state()).includes(rows[0].text))
+  // The first pass requests native geometry only. The host may refuse every span.
+  if (modelFile) assert.equal((await state()).overlayModel, 'qwen')
+  await change({ overlayModel: 'qwen', battery: 'auto', reverse: false, history: {}, easy: {} })
+  const batch = {
+    rows: Array.from({ length: 24 }, (_, n) => ({ id: 'hospital-' + n, text: 'The hospital.' })),
+    auto: true,
+    profile: { min: 'N5', max: 'N5', density: '30%', kinds: 'Words' },
+  }
+  const probes = await run('plan', batch)
+  assert.ok(probes.probes.length > 0)
+  assert.equal(probes.matches.length, 0)
+  assert.equal(probes.pending, 0)
+  const measured = { ...batch, confirmed: [probes.probes[0].scope] }
+  assert.equal((await run('plan', { ...batch, confirmed: [] })).pending, 0)
+  assert.equal((await run('plan', { ...batch, auto: false })).probes, undefined)
+  assert.equal((await run('plan', { ...batch, low: true })).probes, undefined)
+  const cancel = await engine.evaluate((batch) => {
+    const run = (op, options = {}) => window.yomuOverlay({ app: 'org.wikipedia', op, ...options })
+    const stale = { ...batch, rows: batch.rows.map((row) => ({ ...row, text: 'The train!' })) }
+    return [
+      run('plan', batch).pending,
+      run('plan', stale).pending,
+      run('plan', batch).pending,
+      run('clear', { purge: false }).pending,
+      run('plan', batch).pending,
+      run('clear').pending,
+      run('plan', batch).pending,
+      run('plan', { ...batch, app: 'org.readera' }).pending,
+    ]
+  }, measured)
+  assert.deepEqual(cancel, [1, 0, 1, 0, 1, 0, 1, 0])
+  assert.equal((await run('plan', measured)).pending, 1)
+  await change({ overlayCacheRevision: 9, battery: 'off' })
+  assert.equal((await run('sync')).pending, 0)
+  const hot = await run('plan', { ...batch, hot: true })
+  assert.equal(hot.probes, undefined)
+  assert.equal(hot.battery, true)
+  assert.equal(hot.pending, 0)
+  assert.equal((await run('plan', measured)).pending, 1)
+  await change({ paused: true })
+  assert.equal((await run('sync')).pending, 0)
+  assert.equal((await run('plan', batch)).ok, false)
+  await change({ paused: false, battery: 'auto' })
+  await engine.waitForFunction(() => !JSON.parse(localStorage.getItem('yomu-v1')).paused)
+  assert.equal((await run('plan', measured)).pending, 1)
+  await change({ eraseRevision: 2, history: {} })
+  assert.equal((await run('sync')).pending, 0)
+  assert.equal(wasmRequests, 0)
+  const pending = await run('plan', measured)
+  assert.equal(pending.pending, 1)
+  assert.equal(pending.matches.length, 0)
+  await engine.waitForFunction(
+    () => {
+      const s = window.yomuOverlay({ op: 'sync', app: 'org.wikipedia' })
+      return s.modelReady && s.pending === 0
+    },
+    undefined,
+    { timeout: 100000 },
+  )
+  const checked = await run('plan', measured)
+  assert.equal(checked.pending, 0)
+  if (modelFile) {
+    assert.ok(wasmRequests > 0)
+    assert.deepEqual(
+      checked.matches.map((m) => m.ja),
+      ['病院'],
+    )
+    assert.equal(checked.matches[0].index, probes.probes[0].index)
+    console.log(
+      'PASS — verified Qwen GGUF import, restart, offline worker, N5 context confirmation and cached result',
+    )
+  } else {
+    assert.equal(wasmRequests, 0)
+    assert.deepEqual(checked.matches, [])
+  }
+  assert.deepEqual((await state()).history, {})
+  console.log(
+    'PASS — measured spans only, app switch, revision, pause, cache clear, scrolling, erase and thermal fallback',
+  )
   assert.equal((await run('pause')).ok, true)
   await page.waitForFunction(() => JSON.parse(localStorage.getItem('yomu-v1'))?.paused)
   assert.equal((await run('status')).ok, false)

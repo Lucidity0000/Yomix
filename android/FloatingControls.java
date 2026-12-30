@@ -206,11 +206,13 @@ final class FloatingControls {
     int count() { return markers.size(); }
     boolean hasCard() { return card != null; }
 
-    boolean render(VisibleText.Row row, JSONObject data) {
+    boolean interacting() { return holding || hasCard(); }
+
+    private Marker measure(VisibleText.Row row, JSONObject data) {
         int start = data.optInt("start"), end = data.optInt("end");
         Rect box = row.span(start, end);
-        if (box == null || box.width() < dp(20) || box.height() < dp(13)) return false;
-        for (Marker m : markers) if (Rect.intersects(box, m.rect)) return false;
+        if (box == null || box.width() < dp(20) || box.height() < dp(13)) return null;
+        for (Marker m : markers) if (Rect.intersects(box, m.rect)) return null;
         String ja = data.optString("ja");
         TextView t = text(ja, 16, blue);
         t.setPadding(0, 0, 0, 0);
@@ -225,8 +227,23 @@ final class FloatingControls {
         t.setTextSize(TypedValue.COMPLEX_UNIT_PX, Math.min(preferred, box.height() * .77f));
         float width = t.getPaint().measureText(ja);
         if (width > box.width()) t.setTextSize(TypedValue.COMPLEX_UNIT_PX, t.getTextSize() * (box.width()-1) / width);
-        if (t.getTextSize() < Math.max(dp(10), preferred * .66f) || t.getPaint().getFontMetricsInt(null) > box.height()) return false;
-        Marker m = new Marker(row, data, box, t);
+        if (t.getTextSize() < Math.max(dp(10), preferred * .66f) || t.getPaint().getFontMetricsInt(null) > box.height()) return null;
+        return new Marker(row, data, box, t);
+    }
+
+    boolean canPlace(VisibleText.Row row, JSONObject data, List<Rect> occupied) {
+        Marker mark = measure(row, data);
+        if (mark == null || !safeArea().contains(mark.rect)) return false;
+        for (Rect other : occupied) if (Rect.intersects(other, mark.rect)) return false;
+        occupied.add(mark.rect);
+        return true;
+    }
+
+    boolean render(VisibleText.Row row, JSONObject data) {
+        Marker m = measure(row, data);
+        if (m == null) return false;
+        TextView t = m.label;
+        Rect box = m.rect;
         t.setOnClickListener(v -> owner.action(m, "toggle"));
         t.setFocusable(true);
         WindowManager.LayoutParams layout = positioned(box.width(), box.height(), box.left, box.top, false);
@@ -239,7 +256,7 @@ final class FloatingControls {
                 int[] location = new int[2];
                 t.getLocationOnScreen(location);
                 if (location[0]!=box.left || location[1]!=box.top || t.getWidth()!=box.width() ||
-                    t.getHeight()!=box.height() || !m.current()) {
+                    t.getHeight()!=box.height() || !owner.foreground() || !m.current()) {
                     markers.remove(m);
                     remove(t);
                     if (markers.isEmpty()) tools(false);
@@ -274,7 +291,8 @@ final class FloatingControls {
         LinearLayout tools = row();
         style(tools);
         if (manual) action(tools, "Yomu", owner::readNow);
-        else if (markers.isEmpty()) action(tools, "Open in Yomu", owner::openReader);
+        else if (markers.isEmpty()) action(tools,
+            owner.checking() ? "Checking · Open in Yomu" : "Open in Yomu", owner::openReader);
         else {
             TextView hold = action(tools, "Hold originals", () -> {
                 // Accessibility click and keyboard activation have no touch-up event.

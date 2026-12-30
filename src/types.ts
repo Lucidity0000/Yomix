@@ -1,3 +1,4 @@
+import { isModel, type ModelId } from './ai/registry'
 export type Lang = 'en' | 'zh'
 export type Level = 'N5' | 'N4' | 'N3' | 'N2' | 'N1'
 export const levels: Level[] = ['N5', 'N4', 'N3', 'N2', 'N1']
@@ -58,6 +59,8 @@ export interface Site {
   profile?: Partial<Preferences>
 }
 export interface State extends Learning {
+  overlayModel?: ModelId | null
+  overlayCacheRevision?: number
   eraseRevision?: number
   prefs: Preferences
   language: Lang
@@ -135,6 +138,8 @@ function preferences(value: Partial<Preferences> | undefined, defaults: Preferen
 // inverted range left by an earlier adaptive suggestion.
 export function normalizeState(value?: Partial<State> | null): State {
   const s = { ...initialState, ...value }
+  if (s.overlayModel && !isModel(s.overlayModel)) s.overlayModel = null
+  s.overlayCacheRevision = positive(s.overlayCacheRevision) ? s.overlayCacheRevision : 0
   s.eraseRevision = positive(s.eraseRevision) ? s.eraseRevision : 0
   s.prefs = preferences(s.prefs, initialState.prefs)
   s.sites = { ...initialState.sites }

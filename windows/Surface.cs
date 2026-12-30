@@ -59,11 +59,13 @@ internal sealed record Grant(int Pid, long Started, string Path)
     }
 }
 
-internal sealed record Slice(TextPatternRange Range, string Unit, string Text, Rect Box);
-internal sealed record Page(nint Window, Grant App, string Tag, List<Slice> Slices);
+internal sealed record Slice(TextPatternRange Range, string Unit, string Text, Rect[] Lines);
+internal sealed record Page(nint Window, Grant App, string Tag, List<Slice> Slices, Rect Visible);
 internal sealed record Anchor(string Unit, Word Word, Rect Bounds, string Original, string Paragraph);
 internal sealed record Word(string Key, int Start, int End, string Ja, string Kana, string Level, string Meaning, string Note, string Example, bool Original, string? Credit);
-internal sealed record Response(int Request, Word[]? Words = null, string? Notice = null, bool Undo = false, string? Error = null);
+internal sealed record Placement(string Unit, int Analysis, string[] Keys);
+internal sealed record Approval(string Unit, string Key);
+internal sealed record Response(int Request, Word[]? Words = null, string? Notice = null, bool Undo = false, string? Error = null, int Pending = 0, Word[]? Candidates = null, Approval[]? Approved = null);
 
 // Only a user-confirmed process instance is ever inspected. There is no
 // clipboard access, keyboard injection, OCR, focus change or app text mutation.
@@ -187,7 +189,7 @@ internal static class Surface
                             {
                                 tag.Add(unit);
                                 foreach (var rect in area) tag.Add(rect);
-                                items.Add(new Slice(paragraph.Clone(), unit, text, box));
+                                items.Add(new Slice(paragraph.Clone(), unit, text, area));
                                 remaining -= text.Length;
                             }
                         }
@@ -198,7 +200,7 @@ internal static class Surface
                 ordinal++;
             }
         }
-        return items.Count > 0 && Safe(grant, hwnd) ? new Page(hwnd, grant, tag.ToHashCode().ToString(), items) : null;
+        return items.Count > 0 && Safe(grant, hwnd) ? new Page(hwnd, grant, tag.ToHashCode().ToString(), items, visible) : null;
     }
 
     internal static List<Anchor> Place(Page page, List<(Slice Slice, Word[] Words)> candidates, Func<bool> stale)
@@ -209,7 +211,7 @@ internal static class Surface
         foreach (var (slice, words) in candidates)
         {
             if (stale() || !page.App.Current(page.Window)) return [];
-            if (slice.Range.GetText(slice.Text.Length + 1) != slice.Text || slice.Range.GetBoundingRectangles().FirstOrDefault() != slice.Box) continue;
+            if (slice.Range.GetText(slice.Text.Length + 1) != slice.Text || !slice.Range.GetBoundingRectangles().SequenceEqual(slice.Lines)) continue;
             foreach (var word in words)
             {
                 if (stale() || !page.App.Current(page.Window)) return [];
@@ -224,7 +226,7 @@ internal static class Surface
                 var rects = range.GetBoundingRectangles();
                 if (rects.Length != 1) continue;
                 var rect = rects[0];
-                if (rect.Width < word.Ja.Length * 11 || rect.Height < 15 || rect.Height > 72 || rect.Width > 900) continue;
+                if (rect.IsEmpty || !page.Visible.Contains(rect) || rect.Width < word.Ja.Length * 11 || rect.Height < 15 || rect.Height > 72 || rect.Width > 900) continue;
                 var hit = AutomationElement.FromPoint(new Point(rect.Left + rect.Width / 2, rect.Top + rect.Height / 2));
                 if (hit.Current.ProcessId != page.App.Pid || hit.Current.IsPassword ||
                     (hit.Current.ControlType != ControlType.Text && hit.Current.ControlType != ControlType.Document)) continue;

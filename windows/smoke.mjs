@@ -3,7 +3,9 @@
 import { chromium } from 'playwright'
 import { readFileSync, existsSync } from 'node:fs'
 import assert from 'node:assert/strict'
+import { verifyAssets, verifyJobs, verifyQwen } from './checks.mjs'
 
+verifyAssets()
 const browser = await chromium.launch({
   executablePath:
     process.env.CHROMIUM_PATH ?? (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined),
@@ -11,7 +13,7 @@ const browser = await chromium.launch({
 const origin = 'https://yomu.local/'
 const errors = []
 try {
-  const page = await browser.newPage()
+  const page = await browser.newPage({ offline: true, serviceWorkers: 'block' })
   page.setDefaultTimeout(5000)
   page.on('pageerror', (e) => errors.push(e.message))
   page.on('console', (e) => {
@@ -179,6 +181,8 @@ try {
   await change({ paused: false })
   assert((await words()).length > 0)
   assert.ok(!JSON.stringify(await state()).includes('My friend took'))
+  await verifyQwen(page, ask, button)
+  await verifyJobs(page, ask, change, acknowledge)
   assert.deepEqual(errors, [])
   console.log(
     'PASS — desktop bridge, app picker, Chinese selection, profiles, stale placements, per-paragraph caps, undo, correction, erasure, revocation, pause, resume and offline behavior',

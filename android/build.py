@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""Build and verify offline and opt-in network debug APKs from the production web bundle."""
+"""Build and verify offline and opt-in network APKs from the production web bundle."""
 from hashlib import sha256
+import argparse
+import os
 import re
 from pathlib import Path
 import shutil
@@ -50,11 +52,13 @@ def assets(target):
     run('node', SOURCE / 'bundle.mjs', target / 'assets/overlay.js')
     (target / 'overlay.html').write_text(
         '<!doctype html><html><head><meta charset="utf-8">'
-        '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'self\'; base-uri \'none\'">'
+        '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; '
+        "script-src 'self' 'wasm-unsafe-eval' blob:; worker-src 'self' blob:; "
+        "connect-src 'self' blob:; base-uri 'none'; form-action 'none'\">"
         '<script src="./assets/overlay.js"></script></head><body></body></html>', encoding='utf-8')
 
 
-def build(work):
+def build(work, options, signing):
     TOOLS.mkdir(parents=True, exist_ok=True)
     platform = artifact(CENTRAL + 'org/robolectric/android-all/14-robolectric-10818077/android-all-14-robolectric-10818077.jar',
                         '6be2218c6a53fe3c57bc22ebdc723edcb7270a8a6f187545708aa5c0ed813977')
@@ -68,7 +72,7 @@ def build(work):
                   '9007144728d47b5f11338c9292d5b74899b6579ad9ddc6942d419e3600c3d6d7')
 
     with ZipFile(linker) as tool:
-        aapt = Path(tool.extract('aapt2', TOOLS))
+        aapt = Path(tool.extract('aapt2', work))
     aapt.chmod(0o700)
     assets(work / 'web')
     shutil.copytree(SOURCE / 'res', work / 'res')
@@ -81,46 +85,55 @@ def build(work):
         SOURCE / 'OverlayPolicy.java', SOURCE / 'test/PolicyTest.java')
     run('java', '-ea', '-cp', checks, 'app.yomu.reader.debug.PolicyTest')
     classes = work / 'classes'
-    run('java', '-jar', compiler, '-proc:none', '-1.8', '-cp', platform, '-d', classes, *(x for x in SOURCE.glob('*.java') if x.name != 'SignDebug.java'))
-    run('java', '-cp', r8, 'com.android.tools.r8.D8', '--debug', '--min-api', 26,
+    run('java', '-jar', compiler, '-proc:none', '-1.8', '-cp', platform, '-d', classes, *(x for x in SOURCE.glob('*.java') if x.name != 'SignApk.java'))
+    run('java', '-cp', r8, 'com.android.tools.r8.D8', '--release' if options.release else '--debug', '--min-api', 26,
         '--lib', platform, '--output', work, *classes.rglob('*.class'))
-    key = OUTPUT / 'yomu-debug.p12'
-    if not key.exists():
+    key = Path(signing['YOMU_ANDROID_KEYSTORE']) if options.release else options.output / 'yomu-debug.p12'
+    if not options.release and not key.exists():
         run('keytool', '-genkeypair', '-keystore', key, '-storetype', 'PKCS12', '-storepass', 'android',
             '-alias', 'androiddebugkey', '-keyalg', 'RSA', '-keysize', 2048, '-validity', 3650,
             '-dname', 'CN=Android Debug,O=Android,C=US')
         key.chmod(0o600)
     signer = work / 'signer'
-    run('java', '-jar', compiler, '-proc:none', '-17', '-cp', apksig, '-d', signer, SOURCE / 'SignDebug.java')
+    run('java', '-jar', compiler, '-proc:none', '-17', '-cp', apksig, '-d', signer, SOURCE / 'SignApk.java')
+    flavor = 'release' if options.release else 'debug'
+
+    def sign(unsigned, target):
+        # The key password is never passed on the command line or inherited by build tools.
+        subprocess.run(['java', '-cp', f'{signer}:{apksig}', 'SignApk', key, unsigned, target, flavor],
+                       check=True, env={**os.environ, **signing})
+
     for network in (False, True):
-        package(work, aapt, platform, key, signer, apksig, network)
+        package(work, aapt, platform, sign, options.output, flavor, network)
+    if options.device_fixture:
+        device_fixture(work, aapt, platform, compiler, r8, sign, options.output)
 
 
-def package(work, aapt, platform, key, signer, apksig, network):
-    target = OUTPUT / ('Yomu-network-debug.apk' if network else 'Yomu-debug.apk')
-    source = SOURCE / 'AndroidManifest.xml'
+def package(work, aapt, platform, sign, output, flavor, network):
+    target = output / (('Yomu-network-' if network else 'Yomu-') + flavor + '.apk')
+    app_id = 'app.yomu.reader' + ('.network' if network else '') + ('.debug' if flavor == 'debug' else '')
+    source = work / 'AndroidManifest.xml'
+    xml = (SOURCE / 'AndroidManifest.xml').read_text(encoding='utf-8')
+    xml = xml.replace('package="app.yomu.reader.debug"', f'package="{app_id}"')
+    xml = xml.replace('android:name=".', 'android:name="app.yomu.reader.debug.')
     if network:
-        xml = source.read_text(encoding='utf-8')
-        xml = xml.replace('package="app.yomu.reader.debug"', 'package="app.yomu.reader.network.debug"')
-        xml = xml.replace('android:name=".', 'android:name="app.yomu.reader.debug.')
         xml = xml.replace('android:label="Yomu', 'android:label="Yomu online')
         xml = xml.replace('<application ', '<uses-permission android:name="android.permission.INTERNET" />\n    <application ')
-        source = work / 'AndroidManifest.xml'
-        source.write_text(xml, encoding='utf-8')
         index = work / 'web/index.html'
         html = index.read_text(encoding='utf-8')
         html = html.replace('<head>', '<head><meta name="yomu-network" content="opt-in">')
         html = html.replace("connect-src 'self' blob: data:;", "connect-src 'self' blob: data: https:;")
         index.write_text(html, encoding='utf-8')
+    source.write_text(xml, encoding='utf-8')
     unsigned = work / target.name
     run(aapt, 'link', '-o', unsigned, '-I', platform, '--manifest', source,
         '-A', work / 'web', work / 'res.zip')
     with ZipFile(unsigned, 'a') as apk:
         apk.write(work / 'classes.dex', 'classes.dex', compress_type=ZIP_DEFLATED)
-    run('java', '-cp', f'{signer}:{apksig}', 'SignDebug', key, unsigned, target)
+    sign(unsigned, target)
     with ZipFile(target) as apk:
         names = set(apk.namelist())
-        if not {'classes.dex','assets/overlay.html','assets/assets/overlay.js','assets/index.html','assets/NOTICES.txt','resources.arsc'} <= names:
+        if not {'classes.dex','assets/overlay.html','assets/assets/overlay.js','assets/index.html','assets/wasm/wllama.wasm','assets/NOTICES.txt','resources.arsc'} <= names:
             raise ValueError('Missing required APK contents')
         if any(name.endswith(('.zip','.p12','.apk','sw.js')) for name in names):
             raise ValueError('Unexpected archive, key or worker in APK')
@@ -141,13 +154,53 @@ def package(work, aapt, platform, key, signer, apksig, network):
                 'android.permission.BIND_ACCESSIBILITY_SERVICE', 'android.accessibilityservice.AccessibilityService']
     if not all(value in manifest for value in required):
         raise ValueError('Missing launcher or Android share intent')
-    app_id = 'app.yomu.reader.network.debug' if network else 'app.yomu.reader.debug'
-    if app_id not in manifest or '2.1-debug' not in manifest:
-        raise ValueError('Unexpected app package or version')
+    metadata = subprocess.check_output([aapt, 'dump', 'badging', target], text=True)
+    expected = f"package: name='{app_id}' versionCode='4' versionName='3.0.0'"
+    if not metadata.startswith(expected) or 'application-debuggable' in metadata:
+        raise ValueError('Unexpected app package, version or debug flag')
     print(target.name, permissions.strip(), '· share and protected accessibility service found')
 
 
+def device_fixture(work, aapt, platform, compiler, r8, sign, output):
+    """An independent, permission-free app with deterministic article geometry."""
+    source = SOURCE / 'test/device'
+    classes = work / 'test-reader'
+    dex = work / 'test-dex'
+    dex.mkdir()
+    run('java', '-jar', compiler, '-proc:none', '-1.8', '-cp', platform, '-d', classes, source / 'TestArticles.java')
+    run('java', '-cp', r8, 'com.android.tools.r8.D8', '--debug', '--min-api', 26,
+        '--lib', platform, '--output', dex, *classes.rglob('*.class'))
+    unsigned = work / 'fixture.apk'
+    run(aapt, 'link', '-o', unsigned, '-I', platform, '--manifest', source / 'AndroidManifest.xml')
+    with ZipFile(unsigned, 'a') as apk:
+        apk.write(dex / 'classes.dex', 'classes.dex', compress_type=ZIP_DEFLATED)
+    target = output / 'Yomu-test-articles.apk'
+    sign(unsigned, target)
+    permissions = subprocess.check_output([aapt, 'dump', 'permissions', target], text=True)
+    if 'uses-permission' in permissions or 'org.yomu.fixture.news' not in permissions:
+        raise ValueError('Unexpected device fixture manifest')
+
+
+def arguments():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output', type=Path, default=OUTPUT, help='Destination for APKs and debug test key')
+    parser.add_argument('--release', action='store_true', help='Use operator-provided PKCS#12 signing credentials')
+    parser.add_argument('--device-fixture', action='store_true', help='Include the separate debug-only test reading app')
+    options = parser.parse_args()
+    names = ('YOMU_ANDROID_KEYSTORE', 'YOMU_ANDROID_KEY_ALIAS', 'YOMU_ANDROID_STORE_PASSWORD', 'YOMU_ANDROID_KEY_PASSWORD')
+    signing = {key: os.environ.pop(key) for key in names if key in os.environ}
+    if options.release:
+        if options.device_fixture:
+            parser.error('Device fixtures must be built separately in debug mode')
+        if not all(signing.get(key) for key in names[:3]):
+            parser.error('Release signing requires ' + ', '.join(names[:3]))
+        if not Path(signing['YOMU_ANDROID_KEYSTORE']).is_file():
+            parser.error('The release keystore file is unavailable')
+    return options, signing if options.release else {}
+
+
 if __name__ == '__main__':
-    OUTPUT.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=OUTPUT) as directory:
-        build(Path(directory))
+    options, signing = arguments()
+    options.output.mkdir(exist_ok=True, parents=True)
+    with tempfile.TemporaryDirectory(dir=options.output) as directory:
+        build(Path(directory), options, signing)

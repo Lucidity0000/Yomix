@@ -8,6 +8,20 @@ Use this protocol alongside [SPEC.md](../SPEC.md#acceptance-checklist). [devices
 2. Install the same build following the [Android](../android/README.md) and [extension](../extension/README.md) instructions. Exercise the installed app, the browser overlay and each available desktop reader separately. Record unavailable surfaces as **unsupported**. Start offline with no model.
 3. Use the same ordered, versioned corpus and replay schedule across devices. Include both source languages, short phrases, paragraphs and long scrolling articles. Use synthetic fields for privacy checks. Keep only anonymous case IDs and aggregate results in the CSV. Never attach private pages, recordings or learner records.
 
+## Built-in measurements
+
+In **Settings → Data & privacy → Check device**, compare **Originals**, **Dictionary** and each installed model selected under **Translation & tutor**. Select the 100-sample option for the full model run. The first pass starts with an empty result cache and unloaded model. The second reuses decisions for the same expressions, including rejections. This measures local matching through two animation frames in a sample display. It excludes native capture, placement, OCR and power. The optional startup field is the reader’s navigation-to-ready time. Copy the anonymous JSON under **Measurement data**.
+
+For automation on a development computer, run these commands after `npm run build`. The scripts write per-trial timing and verdict files in `artifacts/Yomu-check-*.json`. Model files must be authorized local copies. Each browser profile is temporary and has networking disabled.
+
+```sh
+node test/device-check.mjs
+MODEL_FILE=/models/qwen2.5-0.5b-instruct-q4_0.gguf node test/device-check.mjs --model --full
+HY_MT3_FILE=/models/Hy-MT3-1.8B-Q4_K_M.gguf node test/device-check.mjs --hymt3 --full
+```
+
+Use the [Android fixture and measurement tool](../android/README.md) and [Windows process sampler](../windows/README.md) alongside the app when appropriate. Verify memory and energy independently with platform tools. Neither helper reports measured Wh.
+
 ## Functional checks
 
 Repeat in both languages. Record failing check IDs and reproduction steps in the notes. Use **untested** when a check cannot be exercised.
@@ -23,6 +37,8 @@ Repeat in both languages. Record failing check IDs and reproduction steps in the
 | F7  | Verify capture stays off on excluded, paused, private, editable and protected test surfaces. Inspect network activity for offline requests and storage for retained source data. Change text or suppress a term during a pending result. Check that stale replacements disappear and late responses stay hidden. |
 
 ## Language review
+
+For practice, generate the offline review form with `npm run review`. Open `artifacts/Yomu-language-review.html` and choose the interface and source language. Rate each mixed passage, then export the anonymous JSON before closing the file. It contains 100 reference samples, 24 ambiguity checks and the specification example. The form does not save reviews between sessions.
 
 Ask fluent Japanese readers who understand each source language to review real, public or consented English and Taiwanese Traditional Chinese posts. Include slang, negation, names, mixed scripts, ambiguous words, inflections and examples where skipping is appropriate. Hide the engine name. Record whether each displayed replacement preserves meaning, polarity, numbers and names, has an accurate reading, and fits its context. Count a replacement as useful only if all pass. Separately count correct skips, missed opportunities and false insertions. Resolve disagreements with a second reader. Keep reviewer identities and raw passages out of results.
 

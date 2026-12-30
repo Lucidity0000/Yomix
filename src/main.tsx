@@ -1,4 +1,6 @@
 import { resetCorrections } from './learning'
+import { markReady } from './bench'
+import { runOverlay } from './ai/local'
 import { clearResults } from './ai/service'
 import { useState, useRef, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -15,6 +17,7 @@ import '@fontsource/lora/latin-600.css'
 import '@fontsource/lora/latin-400.css'
 import './style.css'
 
+if (location.hostname === 'yomu.local') Object.defineProperty(window, 'yomuLocalCheck', { value: runOverlay })
 const share = document.querySelector<HTMLTemplateElement>('#shared')
 const received = share?.content.textContent
 if (share) {
@@ -52,6 +55,9 @@ function Toast() {
 }
 function App() {
   const s = useData()
+  useEffect(() => {
+    requestAnimationFrame(() => requestAnimationFrame(markReady))
+  }, [])
   const [system, setSystem] = useState(prefersDark.matches)
   const [page, show] = useState<Page>('Reader')
   const [tab, set] = useState<Tab>('Reading')
@@ -114,6 +120,9 @@ function App() {
     if (lang !== story.lang) load(samples[lang].find((it) => it.id === story.id) ?? { ...story, lang })
     else if (lang !== s.language) change({ language: lang })
   }
+  useEffect(() => {
+    clearResults()
+  }, [s.overlayCacheRevision])
   const previousErase = useRef(s.eraseRevision)
   useEffect(() => {
     if (previousErase.current === s.eraseRevision) return

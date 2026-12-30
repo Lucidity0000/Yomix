@@ -53,6 +53,20 @@ export function plamoPrompt(c: Context) {
     '<|plamo:msg|>'
   )
 }
+// Hy-MT3 uses a user turn without a system prompt. Do not include the
+// dictionary answer. A translated fragment still has to pass alignment.
+export function hyPrompt(c: Context) {
+  const clean = (text: string) => text.replaceAll('<', '＜').replaceAll('>', '＞')
+  const style = c.register === 'neutral' ? 'plain' : c.register
+  return (
+    '[Background Information]\n' +
+    clean(c.sentence) +
+    '\n\nPlease translate the following text into Japanese, taking the provided background information into consideration. Use ' +
+    style +
+    ' Japanese. Output only the translated fragment.\n\n[Source Text]\n' +
+    clean(c.source)
+  )
+}
 export function endpointUrl(value: string, cloud: boolean) {
   const url = new URL(value)
   if (url.username || url.password || url.search || url.hash)

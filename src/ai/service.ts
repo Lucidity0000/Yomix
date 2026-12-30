@@ -1,8 +1,10 @@
+import { isModel } from './registry'
 import { examples, repetition, glossExample, mentionsTerm } from './examples'
 import { grammarReference, kanjiReference, memoryAid } from './grammar'
 import { readingQuestion } from '../learning'
 import { infer, release, type ModelId, type Message } from './models'
-import { plamoPrompt, endpointUrl, type Context } from './context'
+import { runOverlay } from './local'
+import { endpointUrl, type Context } from './context'
 import type { Lang } from '../types'
 import { useSyncExternalStore } from 'react'
 export type Source = 'dictionary' | ModelId | 'local' | 'cloud' | 'vox'
@@ -49,6 +51,7 @@ export function engineName(c: Config) {
     plamo: 'PLaMo 3 Translate 0.8B',
     plamo2: 'PLaMo 3 Translate 2B',
     qwen: 'Qwen 2.5',
+    hymt3: 'Hy-MT3 1.8B',
     local: c.model,
     cloud: c.model,
     vox: 'VoxNexus MT',
@@ -133,29 +136,21 @@ export async function translate(ctx: Context, abort: AbortSignal) {
 async function perform(ctx: Context, abort: AbortSignal, key: string) {
   const c = current
   const signal = withTimeout(abort, 90000)
+  const result = isModel(c.mode)
+    ? await runOverlay(c.mode, ctx, signal)
+    : await externalTranslation(c, ctx, signal)
+  signal.throwIfAborted()
+  if (cache.size >= 64) cache.delete(cache.keys().next().value!)
+  cache.set(key, result)
+  return result
+}
+async function externalTranslation(
+  c: Config,
+  ctx: Pick<Context, 'lang' | 'source' | 'sentence' | 'register'>,
+  signal: AbortSignal,
+) {
   let result: string
-  if (c.mode === 'plamo' || c.mode === 'plamo2') result = await infer(c.mode, plamoPrompt(ctx), signal, 36)
-  else if (c.mode === 'qwen') {
-    const style = ctx.register === 'neutral' ? '' : ctx.register + ' '
-    result = await infer(
-      'qwen',
-      [
-        {
-          role: 'system',
-          content:
-            ctx.target.kind === 'word'
-              ? 'You are a Japanese translator. Give only one Japanese word, without any extra text.'
-              : 'Translate only the marked phrase into Japanese. Keep its tense and polarity. Return only the translation.',
-        },
-        {
-          role: 'user',
-          content: 'Context: ' + ctx.sentence + '\nTranslate into ' + style + 'Japanese: ' + ctx.source,
-        },
-      ],
-      signal,
-      36,
-    )
-  } else if (c.mode === 'vox') {
+  if (c.mode === 'vox') {
     const r = await fetch('http://127.0.0.1:17439/translate', {
       method: 'POST',
       credentials: 'omit',
@@ -167,7 +162,7 @@ async function perform(ctx: Context, abort: AbortSignal, key: string) {
       body: JSON.stringify({ source: ctx.lang === 'zh' ? 'zh-TW' : 'en', text: ctx.source }),
     })
     if (!r.ok) throw new Error('VoxNexus is unavailable. Check the local connector.')
-    result = (await r.json()).translation
+    result = (await r.json())?.translation
   } else {
     result = await query(
       c,
@@ -187,9 +182,19 @@ async function perform(ctx: Context, abort: AbortSignal, key: string) {
   }
   signal.throwIfAborted()
   if (typeof result !== 'string' || !result.trim()) throw new Error('Translation unavailable.')
-  if (cache.size >= 64) cache.delete(cache.keys().next().value!)
-  cache.set(key, result)
   return result
+}
+
+// Never use the open article or cache for a connectivity check.
+export async function probeConnection(abort: AbortSignal) {
+  const c = current
+  if (c.mode !== 'cloud' && c.mode !== 'local' && c.mode !== 'vox') throw Error('Select a service first.')
+  const response = await externalTranslation(
+    c,
+    { source: 'hospital', sentence: 'The hospital', lang: 'en', register: 'neutral' },
+    withTimeout(abort, 30000),
+  )
+  return response.trim().replace(/。$/u, '') === '病院'
 }
 export async function tutor(ctx: Context, lang: Lang, history: Message[], abort: AbortSignal) {
   const signal = withTimeout(abort, 120000)

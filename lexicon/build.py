@@ -269,8 +269,8 @@ def ranked_candidates(curated):
     reserved_zh = {alias for item in curated for alias in item['source']['zh']}
     reserved_ja = {item['base'] for item in curated} | {item['ja'] for item in curated}
     # Additional aliases of stable, curated JMdict senses in src/lexicon.ts.
-    reserved_en.update(['like','likes','to like','to help','to change'])
-    reserved_zh.update(['喜歡','喜愛','幫忙','改變'])
+    reserved_en.update(['like','likes','to like','to help','to change','metro','cheap'])
+    reserved_zh.update(['喜歡','喜愛','幫忙','改變','便利商店','超商','捷運','便宜','很貴','很熱','好熱'])
     overrides = {}
     for line in (HERE / 'preferred.tsv').read_text(encoding='utf8').splitlines():
         if line.startswith('#') or not line:

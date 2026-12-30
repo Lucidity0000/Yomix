@@ -1959,3 +1959,30 @@ button.danger.primary {
     gap: 14px;
   }
 }
+.bench-table {
+  border-spacing: 0;
+  width: 100%;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.bench-table :is(th, td) {
+  text-align: right;
+  padding: 7px 3px;
+  border-bottom: 1px solid var(--rule);
+}
+.bench-table :is(th, td):first-child {
+  text-align: left;
+}
+.bench-progress progress {
+  width: 100%;
+  accent-color: var(--accent);
+}
+.bench-progress b {
+  font:
+    500 19px/1.5 'Lora',
+    serif;
+}
+dialog .outline[aria-pressed='true'] {
+  color: var(--accent);
+  border-color: currentColor;
+}

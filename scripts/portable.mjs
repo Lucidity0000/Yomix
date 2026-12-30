@@ -56,6 +56,7 @@ Extract yomu-extension.zip to its own folder, then follow the steps in Extension
 Use Open reader in the extension popup to share your learning history with enabled sites.
 
 History and preferences are saved locally. File storage depends on browser settings and the file location.
+Use Settings → Data & privacy → Back up to save vocabulary before moving the file.
 Moving the HTML file may start a new history. The portable file and extension each have separate storage.
 `
 writeFileSync(

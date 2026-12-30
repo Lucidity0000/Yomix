@@ -1,3 +1,4 @@
+import { check, cancelChecks, type CheckRequest } from './relay'
 import type { State } from '../src/types'
 import { key, read, allowed, type Action } from './shared'
 import { lookup } from '../src/lookup'
@@ -57,7 +58,12 @@ async function save(action: Action, sender: chrome.runtime.MessageSender) {
   })
 }
 
-chrome.runtime.onMessage.addListener((action: Action | { type: 'grant' }, sender, reply) => {
+chrome.runtime.onMessage.addListener((action: Action | CheckRequest | { type: 'grant' }, sender, reply) => {
+  if (sender.id !== chrome.runtime.id) return false
+  if (action.type === 'check' || action.type === 'cancel') {
+    check(action, sender).then(reply, () => reply(null))
+    return true
+  }
   if (action.type === 'grant') {
     if (!sender.url) return false
     const url = new URL(sender.url)
@@ -75,15 +81,23 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local' || !changes[key]) return
   const { oldValue: before, newValue: after } = changes[key] as { oldValue?: State; newValue?: State }
   if (
+    before?.overlayModel !== after?.overlayModel ||
+    before?.overlayCacheRevision !== after?.overlayCacheRevision ||
+    before?.eraseRevision !== after?.eraseRevision ||
+    before?.battery !== after?.battery ||
+    before?.language !== after?.language ||
     before?.mode !== after?.mode ||
     before?.paused !== after?.paused ||
     JSON.stringify(before?.sites) !== JSON.stringify(after?.sites)
-  )
+  ) {
+    cancelChecks()
     void sync()
+  }
 })
 chrome.runtime.onInstalled.addListener(sync)
 chrome.runtime.onStartup.addListener(sync)
 async function permissionsChanged() {
+  cancelChecks()
   await chrome.storage.local.set({ grantChanged: Date.now() })
   await sync()
 }

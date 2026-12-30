@@ -20,6 +20,8 @@ import { change, extension, android, notify, useData } from './store'
 import { Density, Dialog, FontSize, Language, Limit, Switch, Theme } from './ui'
 import { WordCollection } from './Library'
 import { clearCache } from './engine'
+import { Transfer } from './Transfer'
+import { DeviceCheck } from './DeviceCheck'
 import { Engines } from './ai/Engines'
 import { useEngine, engineName, clearResults } from './ai/service'
 import { Brain } from 'lucide-react'
@@ -432,23 +434,21 @@ export function Settings({
                     Manage engines
                   </button>
                 </Row>
-                {
-                  <Row
-                    title="Battery saver"
-                    info="Pause background model work and reduce automatic sampling on supported surfaces."
-                  >
-                    <Options
-                      label="Battery saver"
-                      value={s.battery}
-                      set={(battery) => change({ battery })}
-                      options={[
-                        ['auto', 'Follow device'],
-                        ['on', 'On'],
-                        ['off', 'Off'],
-                      ]}
-                    />
-                  </Row>
-                }
+                <Row
+                  title="Battery saver"
+                  info="Pause background model work and reduce automatic sampling on supported surfaces."
+                >
+                  <Options
+                    label="Battery saver"
+                    value={s.battery}
+                    set={(battery) => change({ battery })}
+                    options={[
+                      ['auto', 'Follow device'],
+                      ['on', 'On'],
+                      ['off', 'Off'],
+                    ]}
+                  />
+                </Row>
                 <Row
                   title="Translation cache"
                   info="Clear temporary translations and the dictionary index without losing learning records."
@@ -458,12 +458,17 @@ export function Settings({
                     onClick={() => {
                       clearCache()
                       clearResults()
-                      notify('Translation cache cleared')
+                      void change(
+                        (old) => ({ overlayCacheRevision: (old.overlayCacheRevision ?? 0) + 1 }),
+                        () => notify('Translation cache cleared'),
+                      )
                     }}
                   >
                     Clear translation cache
                   </button>
                 </Row>
+                <Transfer key={s.eraseRevision} />
+                <DeviceCheck />
                 <details className="attribution">
                   <summary>Dictionary sources and licenses</summary>
                   <p>{sources}</p>

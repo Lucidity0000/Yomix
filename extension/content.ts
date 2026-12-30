@@ -1,3 +1,5 @@
+import { OverlayChecks, overlayModel } from '../src/ai/overlay'
+import type { CheckRequest } from './relay'
 import { recallOpportunities, rememberRejection, wasRejected, resetCorrections } from '../src/learning'
 import { candidates, rejectionKey, sample } from '../src/engine'
 import { normalizeState, type State, type Match } from '../src/types'
@@ -112,6 +114,60 @@ function install() {
       !chrome.extension.inIncognitoContext &&
       !protectedPage()
     )
+  }
+  let requestId = 0
+  let checkTimer: number
+  let waitingToPaint = false
+  const checks = new OverlayChecks(async (model, ctx, signal) => {
+    signal.throwIfAborted()
+    if (manual || !eligible(false) || overlayModel(state, batteryLow) !== model)
+      throw new Error('Unavailable')
+    const id = ++requestId
+    const cancel = () => {
+      if (chrome.runtime?.id)
+        void chrome.runtime.sendMessage({ type: 'cancel', id } satisfies CheckRequest).catch(() => {})
+    }
+    signal.addEventListener('abort', cancel, { once: true })
+    try {
+      const text = await chrome.runtime.sendMessage({
+        type: 'check',
+        id,
+        model,
+        ctx,
+        erase: state.eraseRevision ?? 0,
+        revision: state.overlayCacheRevision ?? 0,
+      } satisfies CheckRequest)
+      signal.throwIfAborted()
+      if (typeof text !== 'string') throw new Error('Unavailable')
+      return text
+    } finally {
+      signal.removeEventListener('abort', cancel)
+    }
+  }, updateChecks)
+  // A completion can only trigger a fresh scan. Never replace an explanation,
+  // interrupt a keyboard interaction or paint geometry from an earlier frame.
+  function updateChecks() {
+    clearTimeout(checkTimer)
+    checkTimer = window.setTimeout(() => {
+      if (manual || !eligible(false)) return
+      if (active || pending || reveal || root.activeElement) {
+        waitingToPaint = true
+        return
+      }
+      render()
+    }, 160)
+  }
+  function resumeChecks() {
+    if (!waitingToPaint) return
+    waitingToPaint = false
+    updateChecks()
+  }
+  root.addEventListener('focusout', resumeChecks)
+  function cancelChecks(clear = false) {
+    waitingToPaint = false
+    clearTimeout(checkTimer)
+    if (clear) checks.clear()
+    else checks.retain(new Set())
   }
   function prefs() {
     return { ...state.prefs, ...state.sites[location.hostname]?.profile }
@@ -269,6 +325,7 @@ function install() {
     pinned = previewLogged = false
     active = pending = undefined
     card.remove()
+    resumeChecks()
   }
   function updateCount() {
     if (!manual) return
@@ -431,6 +488,7 @@ function install() {
     clearTimeout(lookupTimer)
     lookupTimer = 0
     pending = undefined
+    resumeChecks()
     if (active) {
       clearTimeout(leaveTimer)
       leaveTimer = window.setTimeout(dismiss, 150)
@@ -567,6 +625,9 @@ function install() {
     if (!tokens.length && !upcoming.size) counter.textContent = 'No eligible expressions for these settings.'
   }
   function overlay() {
+    const model = overlayModel(state, batteryLow)
+    const scopes = new Set<string>()
+    const preferences = prefs()
     for (const paragraph of visibleParagraphs()) {
       const { block, chosen } = automaticBlock(paragraph)
       for (const { match, piece } of chosen) {
@@ -575,6 +636,11 @@ function install() {
         const offset = piece.offset + match.start - start
         const pos = placement(node, offset, offset + match.end - match.start, match.entry.ja)
         if (!pos) continue
+        if (model) {
+          const scope = block.id + '/' + occurrence(block, match)
+          scopes.add(scope)
+          if (!checks.check(scope, model, block.text, match, state.language, preferences)) continue
+        }
         const { rect, font } = pos
         const button = makeToken(block, match, { node, offset })
         button.classList.add('marker')
@@ -591,10 +657,15 @@ function install() {
         content.append(button)
       }
     }
+    checks.retain(scopes)
     if (tokens.length) {
       const button = revealControl()
       button.classList.add('floating')
       content.append(button)
+    } else if (checks.pending) {
+      const status = el('div', 'box checking', 'Checking on device…')
+      status.setAttribute('role', 'status')
+      content.append(status)
     }
   }
   function reset() {
@@ -603,6 +674,7 @@ function install() {
     content.replaceChildren()
   }
   function forget() {
+    cancelChecks(true)
     clearTimeout(debounce)
     clearTimeout(toastTimer)
     reset()
@@ -620,6 +692,7 @@ function install() {
   function render() {
     reset()
     if (!eligible()) {
+      cancelChecks(true)
       if (!document.hidden) manual = null
       host.remove()
       return
@@ -638,6 +711,7 @@ function install() {
       return
     }
     if (manual && eligible() && content.firstChild) return
+    cancelChecks()
     if (document.hidden) {
       clearTimeout(debounce)
       reset()
@@ -806,9 +880,15 @@ function install() {
     const ticket = ++generation
     const origin = location.href
     ready = false
+    cancelChecks()
     clearTimeout(debounce)
     const [next, grant] = await Promise.all([read(), chrome.runtime.sendMessage({ type: 'grant' })])
     if (ticket !== generation) return { error: 'Settings changed. Please try again.' }
+    if (
+      state &&
+      (state.overlayCacheRevision !== next.overlayCacheRevision || state.overlayModel !== next.overlayModel)
+    )
+      cancelChecks(true)
     const erased = state && state.eraseRevision !== next.eraseRevision
     const selectionText = erased && currentUrl === origin ? manual?.text : undefined
     if (

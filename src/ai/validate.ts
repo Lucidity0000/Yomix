@@ -1,3 +1,4 @@
+import { isModel } from './registry'
 import { useEffect, useReducer, useState, type RefObject } from 'react'
 import type { Match, State } from '../types'
 import type { Unit } from '../session'
@@ -40,7 +41,7 @@ function useSavings(choice: State['battery']) {
 export function useAutomaticChecks(s: State) {
   const c = useEngine()
   const save = useSavings(s.battery)
-  return c.automatic && (c.mode === 'plamo' || c.mode === 'plamo2' || c.mode === 'qwen') && !save
+  return c.automatic && isModel(c.mode) && !save
 }
 
 // Observe only the original text of eligible spans. Never enqueue an entire

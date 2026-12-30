@@ -45,11 +45,15 @@ try {
     const local = {}
     const noop = { addListener() {} }
     window.granted = true
+    window.modelRequests = []
+    window.stopped = []
+    window.modelHost = null
     window.supply = Object.assign(new EventTarget(), { charging: true, level: 0.1 })
     Object.defineProperty(navigator, 'getBattery', { value: async () => supply })
     Object.assign(window.chrome, {
       runtime: {
         id: 'test',
+        getURL: (path) => 'chrome-extension://test/' + path,
         onMessage: {
           addListener(listener) {
             messages.push(listener)
@@ -57,8 +61,34 @@ try {
         },
         onInstalled: noop,
         onStartup: noop,
-        sendMessage: async (data) =>
-          new Promise((resolve) => messages[0](data, { id: 'test', url: location.href }, resolve)),
+        sendMessage: async (data) => {
+          if (data.type === 'local') return new Promise((resolve) => modelRequests.push({ data, resolve }))
+          if (data.type === 'stop') {
+            stopped.push(data.id)
+            return
+          }
+          if (data.type === 'release') return
+          return new Promise((resolve) =>
+            messages[0](
+              data,
+              {
+                id: 'test',
+                url: location.href,
+                frameId: 0,
+                documentId: 'document-1',
+                tab: { id: 1, incognito: false },
+              },
+              resolve,
+            ),
+          )
+        },
+      },
+      offscreen: {
+        hasDocument: async () => !!modelHost,
+        createDocument: async (config) => {
+          if (modelHost) throw new Error('Offscreen document already exists')
+          window.modelHost = config
+        },
       },
       extension: { inIncognitoContext: false },
       permissions: {
@@ -485,6 +515,119 @@ try {
     await scroll(900)
     assert.equal((await dump()).length === 0, sectioned)
   }
+  // The offscreen relay is opt-in. It receives one sentence at most, shares
+  // identical requests, and cannot apply an old result to a changed screen.
+  assert.equal(await page.evaluate(() => modelRequests.length), 0)
+  await page.evaluate(async () => {
+    scrollTo(0, 0)
+    const p = document.createElement('p')
+    p.textContent = 'I have a cat. '.repeat(24)
+    document.querySelector('article').replaceChildren(p)
+    window.clearCache = () =>
+      update((s) => {
+        s.overlayCacheRevision = (s.overlayCacheRevision || 0) + 1
+      })
+    await update((s) => {
+      s.overlayModel = 'qwen'
+      s.prefs.limit = null
+    })
+  })
+  const request = async (n) => {
+    await page.waitForFunction((n) => modelRequests.length === n, n)
+    assert.equal(await markers.count(), 0)
+  }
+  const cancelled = async (i) => {
+    await page.waitForFunction((i) => stopped.includes(modelRequests[i].data.id), i)
+    await page.evaluate((i) => modelRequests[i].resolve('猫'), i) // maliciously late completion
+  }
+  await request(1)
+  const sent = await page.evaluate(() => modelRequests[0].data)
+  assert.equal(await page.evaluate(() => modelHost.url), 'offscreen.html')
+  assert.equal(sent.ctx.source, 'cat')
+  assert.equal(sent.ctx.sentence, 'I have a cat')
+  assert.equal(sent.model, 'qwen')
+  assert.equal(JSON.stringify(sent).includes('localhost'), false)
+  await page.evaluate(() => modelRequests[0].resolve('猫'))
+  await mark.waitFor()
+  assert.ok((await markers.count()) > 1)
+  assert.equal(await page.evaluate(() => modelRequests.length), 1)
+  await page.evaluate(() => {
+    chrome.offscreen.hasDocument = undefined
+    chrome.runtime.getContexts = async ({ contextTypes, documentUrls }) => {
+      if (
+        contextTypes.includes('OFFSCREEN_DOCUMENT') &&
+        documentUrls.includes(chrome.runtime.getURL(modelHost.url))
+      )
+        return [{}]
+      return []
+    }
+    return clearCache()
+  })
+  await request(2)
+  await page.evaluate(() => modelRequests[1].resolve('犬'))
+  await page.waitForTimeout(450)
+  assert.equal(await markers.count(), 0)
+  await page.evaluate(() => {
+    chrome.runtime.getContexts = undefined
+    window.clients = {
+      matchAll: async () => [
+        { url: chrome.runtime.getURL('index.html') },
+        { url: chrome.runtime.getURL(modelHost.url) },
+      ],
+    }
+    return clearCache()
+  })
+  await request(3)
+  await scroll(900)
+  await cancelled(2)
+  assert.equal(await markers.count(), 0)
+  await scroll(0)
+  await request(4)
+  await page.evaluate(() => erase())
+  await cancelled(3)
+  await request(5)
+  await page.evaluate(() => settings({ type: 'pause', paused: true }))
+  await cancelled(4)
+  assert.equal(await markers.count(), 0)
+  await page.evaluate(() => settings({ type: 'pause', paused: false }))
+  await request(6)
+  await page.evaluate(() =>
+    update((s) => {
+      s.battery = 'on'
+    }),
+  )
+  await cancelled(5)
+  await mark.waitFor()
+  assert.equal(await page.evaluate(() => modelRequests.length), 6)
+  await page.evaluate(() =>
+    update((s) => {
+      s.battery = 'off'
+    }),
+  )
+  await request(7)
+  await page.evaluate(async () => {
+    granted = false
+    await chrome.storage.local.set({ grantChanged: 3 })
+  })
+  await cancelled(6)
+  await page.waitForTimeout(350)
+  assert.equal(await markers.count(), 0)
+  assert.deepEqual(await page.evaluate(() => state().history), {})
+  assert.equal(await page.evaluate(() => JSON.stringify(state()).includes('I have a cat')), false)
+  await page.evaluate(async () => {
+    granted = true
+    await chrome.storage.local.set({ grantChanged: 4 })
+  })
+  await request(8)
+  await page.evaluate(() => (document.querySelector('article p').textContent = 'No matches.'))
+  await cancelled(7)
+  await page.waitForTimeout(350)
+  assert.equal(await markers.count(), 0)
+  await page.evaluate(() =>
+    update((s) => {
+      s.overlayModel = null
+    }),
+  )
   await page.evaluate(() => settings({ type: 'site', host: 'localhost', status: 'excluded' }))
   assert.ok((await page.evaluate(() => readSelection('#zh'))).error)
   assert.deepEqual(await page.evaluate(() => scripts), [])
@@ -530,7 +673,7 @@ try {
   assert.equal(await page.evaluate(() => state().sites['example.com'].status), 'excluded')
   assert.deepEqual(errors, [])
   console.log(
-    'PASS — extension manual reading, automatic overlays, timing, undo, stable scrolling, visibility, limits, reverse prompts, correction, erase, battery, lifecycle, grants and site exclusions',
+    'PASS — extension manual reading, automatic overlays, timing, undo, stable scrolling, visibility, limits, reverse prompts, correction, erase, battery, lifecycle, local model relay, cancellation, grants and site exclusions',
   )
 } finally {
   await browser.close()

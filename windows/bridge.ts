@@ -13,9 +13,12 @@ import {
 } from '../src/types'
 import { sample, lookup, rejectionKey } from '../src/engine'
 import { recallOpportunities, rememberRejection, resetCorrections, wasRejected } from '../src/learning'
+import { OverlayChecks, overlayModel, type OverlayRunner } from '../src/ai/overlay'
 
 type Request = {
-  type: 'analyze' | 'action' | 'selection' | 'discard' | 'shown'
+  type: 'analyze' | 'action' | 'selection' | 'discard' | 'shown' | 'viewport' | 'placeable'
+  page?: number
+  units?: string[]
   request: number
   profile?: {
     language?: Lang
@@ -28,6 +31,7 @@ type Request = {
     limit?: number
   }
   visible?: { unit: string; key: string; analysis: number }[]
+  placements?: { unit: string; analysis: number; keys: string[] }[]
   revoked?: string[]
   unit: string
   text: string
@@ -36,6 +40,8 @@ type Request = {
   command: 'explain' | 'master' | 'undo' | 'reject'
 }
 type Session = {
+  revision: number
+  limit: number | null
   analysis: number
   eligible: Set<string>
   displayed: Set<string>
@@ -59,9 +65,73 @@ const desktop = (
     }
   }
 ).chrome.webview
+// Only the packaged reader supplies this local runner. Never pass automatic
+// overlay text to a tutor, network provider, connector or download path.
+const checks = new OverlayChecks(
+  async (model, ctx, signal) => {
+    const run = (window as Window & { yomuLocalCheck?: OverlayRunner }).yomuLocalCheck
+    if (!run) throw new Error('Local inference unavailable')
+    return run(model, ctx, signal)
+  },
+  () => {
+    // Completion is a hint to re-inspect the source. Native code never paints
+    // from this message and never receives model output.
+    if (units.size) desktop.postMessage({ type: 'checks', page, pending: checks.pending })
+  },
+)
+let page = 0,
+  revision = 0
+let units = new Set<string>()
+const scopes = new Map<string, Set<string>>()
+// A single in-flight UIA scan owns these candidates. Keep the paragraph only
+// until native hit testing returns, or cancel it on the next viewport change.
+const proposals = new Map<
+  string,
+  {
+    text: string
+    keys: Set<string>
+    model: NonNullable<State['overlayModel']>
+    prefs: Preferences
+    battery: boolean
+  }
+>()
+function retain() {
+  const active = new Set<string>()
+  for (const [unit, keys] of scopes) {
+    if (!units.has(unit)) scopes.delete(unit)
+    else for (const key of keys) active.add(key)
+  }
+  checks.retain(active)
+}
+function stop(clear = false) {
+  proposals.clear()
+  scopes.clear()
+  if (clear) checks.clear()
+  else checks.retain(new Set())
+}
+function viewport(q: Request) {
+  if (q.page === undefined || !Number.isSafeInteger(q.page) || q.page < page) return
+  if (q.page !== page) stop()
+  proposals.clear()
+  page = q.page
+  units = new Set(q.units)
+  retain()
+}
 const store = 'yomu-v1'
+let lifecycle = ''
 function read(): State {
   const s = normalizeState(JSON.parse(localStorage.getItem(store) || 'null'))
+  const lifecycleKey = JSON.stringify([
+    s.eraseRevision,
+    s.overlayCacheRevision,
+    s.overlayModel,
+    s.paused,
+    s.battery,
+  ])
+  if (lifecycleKey !== lifecycle) {
+    stop(true)
+    lifecycle = lifecycleKey
+  }
   if (epoch !== s.eraseRevision) {
     epoch = s.eraseRevision
     sessions.clear()
@@ -85,6 +155,8 @@ function config(s: State) {
     s.battery,
     s.size,
     s.eraseRevision,
+    s.overlayModel,
+    s.overlayCacheRevision,
   ])
 }
 function status() {
@@ -94,10 +166,12 @@ function status() {
       s.theme === 'dark' || (s.theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches)
     const next = config(s) + JSON.stringify([s.paused, s.easy, s.shortcut, dark])
     if (next === signature) return
+    stop()
     signature = next
     desktop.postMessage({
       type: 'status',
       paused: s.paused,
+      model: s.overlayModel ?? null,
       size: s.size,
       epoch: s.eraseRevision ?? 0,
       shortcut: s.shortcut,
@@ -107,6 +181,7 @@ function status() {
     })
   } catch {
     signature = ''
+    stop(true)
     desktop.postMessage({
       type: 'status',
       paused: true,
@@ -115,10 +190,21 @@ function status() {
   }
 }
 function analyze(q: Request, s: State) {
-  if (!q.text || q.text.length > 8192 || s.paused) return { words: [] }
+  if (
+    !q.text ||
+    q.text.length > 8192 ||
+    s.paused ||
+    (q.page !== undefined && (page !== q.page || !units.has(q.unit)))
+  )
+    return { words: [] }
+  const model = overlayModel(s, q.battery)
+  // Only a live, explicitly declared viewport may initiate a local check.
+  if (model && q.page === undefined) return { words: [] }
   const source = q.profile?.language ?? s.language
   const lang = s.explainLang === 'source' ? source : s.explainLang
   const u: Session = sessions.get(q.unit) ?? {
+    revision: 0,
+    limit: null,
     analysis: q.request,
     eligible: new Set(),
     displayed: new Set(),
@@ -169,6 +255,7 @@ function analyze(q: Request, s: State) {
     q.battery,
   ])
   if (u.tag !== tag) {
+    u.revision = ++revision
     u.matches.clear()
     u.source = source
     const selected = sample(q.text, source, prefs, s, {
@@ -181,6 +268,7 @@ function analyze(q: Request, s: State) {
     for (const m of selected) u.matches.set(rejectionKey(m), m)
     u.tag = tag
   }
+  u.limit = prefs.limit
   const reached =
     prefs.limit !== null && [...u.sentences.values()].filter((v) => v.size > 0).length >= prefs.limit
   const words = []
@@ -189,7 +277,7 @@ function analyze(q: Request, s: State) {
     if (s.easy[e.id]) u.hidden.add(key)
     if (wasRejected(q.text, m, source)) u.rejected.add(key)
     if (u.rejected.has(key) || u.hidden.has(key) || (reached && !u.shown.has(key))) continue
-    u.eligible.add(key)
+    if (!model) u.eligible.add(key)
     words.push({
       key,
       start: m.start,
@@ -203,15 +291,69 @@ function analyze(q: Request, s: State) {
       credit: e.exampleCredit,
       original: u.originals.has(m.start),
     })
-    if (words.length >= 16) break
+    if (words.length >= (model ? 32 : 16)) break
   }
-  return { words }
+  if (model) {
+    proposals.set(q.unit, {
+      text: q.text,
+      keys: new Set(words.map((w) => w.key)),
+      model,
+      prefs,
+      battery: q.battery,
+    })
+    return { words: [], candidates: words, pending: checks.pending }
+  }
+  proposals.delete(q.unit)
+  scopes.delete(q.unit)
+  retain()
+  return { words, pending: checks.pending }
+}
+// Submit only exact ranges that passed UIA clipping, width, overlap, offset
+// and hit-testing checks. A proposal by itself never schedules inference.
+function placeable(q: Request, s: State) {
+  const approved: { unit: string; key: string }[] = []
+  if (q.page !== page || s.paused) return { approved, pending: checks.pending }
+  const ready: Array<() => void> = []
+  for (const { unit, analysis, keys } of q.placements ?? []) {
+    const u = sessions.get(unit)
+    const plan = proposals.get(unit)
+    if (!units.has(unit) || !plan || !u || analysis !== u.analysis) continue
+    proposals.delete(unit)
+    const active = new Set<string>()
+    scopes.set(unit, active)
+    if (plan.model !== overlayModel(s, plan.battery)) continue
+    const reached = u.limit !== null && [...u.sentences.values()].filter((v) => v.size).length >= u.limit
+    for (const key of new Set(keys)) {
+      const m = u.matches.get(key)
+      if (
+        !m ||
+        !plan.keys.has(key) ||
+        s.easy[m.entry.id] ||
+        u.hidden.has(key) ||
+        u.rejected.has(key) ||
+        (reached && !u.shown.has(key)) ||
+        wasRejected(plan.text, m, u.source)
+      )
+        continue
+      const scope = [page, u.revision, key].join('/')
+      active.add(scope)
+      ready.push(() => {
+        if (!checks.check(scope, plan.model, plan.text, m, u.source, plan.prefs)) return
+        u.eligible.add(key)
+        approved.push({ unit, key })
+      })
+    }
+  }
+  // Release formerly placeable terms before allocating the bounded queue.
+  retain()
+  for (const run of ready) run()
+  return { approved, pending: checks.pending }
 }
 // A match can be rejected by UIA, clipped or outside the allowed screen area.
 // Count only successful WPF placements from the same analysis revision.
 function acknowledge(q: Request) {
   const s = read()
-  if (s.paused) return
+  if (s.paused || (q.page !== undefined && q.page !== page)) return
   for (const item of q.visible ?? []) {
     const u = sessions.get(item.unit)
     const m = u?.matches.get(item.key)
@@ -229,7 +371,13 @@ async function action(q: Request) {
   const { id, ja, base } = m.entry
   const task = () => {
     const s = read()
-    if (s.paused || sessions.get(q.unit) !== u || u.matches.get(q.key) !== m || !u.shown.has(q.key))
+    if (
+      s.paused ||
+      (q.page !== undefined && q.page !== page) ||
+      sessions.get(q.unit) !== u ||
+      u.matches.get(q.key) !== m ||
+      !u.shown.has(q.key)
+    )
       return { error: 'This passage has changed.' }
     const save = () => {
       localStorage.setItem(store, JSON.stringify(s))
@@ -254,7 +402,11 @@ async function action(q: Request) {
       u.lookedUp.add(id)
       if (!u.sentences.has(m.sentence)) u.sentences.set(m.sentence, new Set())
       u.sentences.get(m.sentence)!.add(id)
-      return {}
+      if (u.limit !== null && [...u.sentences.values()].filter((v) => v.size).length >= u.limit) {
+        scopes.delete(q.unit)
+        retain()
+      }
+      return { pending: checks.pending }
     }
     if (q.command === 'reject') {
       if (q.text && q.text.length <= 8192) rememberRejection(q.text, m, u.source)
@@ -282,6 +434,10 @@ async function action(q: Request) {
 }
 desktop.addEventListener('message', async ({ data: q }) => {
   try {
+    if (q.type === 'viewport') {
+      viewport(q)
+      return
+    }
     if (q.type === 'shown') {
       acknowledge(q)
       return
@@ -289,9 +445,15 @@ desktop.addEventListener('message', async ({ data: q }) => {
     if (q.type === 'discard') {
       if (q.revoked) {
         const expired = (unit: string) => q.revoked!.some((prefix) => unit.startsWith(prefix))
+        for (const unit of proposals.keys()) if (expired(unit)) proposals.delete(unit)
+        for (const unit of units) if (expired(unit)) units.delete(unit)
+        if (!units.size) stop(true)
+        else retain()
         for (const unit of sessions.keys()) if (expired(unit)) sessions.delete(unit)
         if (undo && expired(undo.unit)) undo = undefined
       } else {
+        units.clear()
+        stop(true)
         sessions.clear()
         resetCorrections()
         undo = undefined
@@ -303,7 +465,12 @@ desktop.addEventListener('message', async ({ data: q }) => {
         window.dispatchEvent(new CustomEvent('yomu-selection', { detail: q.text }))
       return
     }
-    const result = q.type === 'analyze' ? analyze(q, read()) : await action(q)
+    const result =
+      q.type === 'analyze'
+        ? analyze(q, read())
+        : q.type === 'placeable'
+          ? placeable(q, read())
+          : await action(q)
     desktop.postMessage({ type: 'response', request: q.request, ...result })
     status()
   } catch {
@@ -311,4 +478,8 @@ desktop.addEventListener('message', async ({ data: q }) => {
   }
 })
 status()
+window.addEventListener('storage', (e) => {
+  if (e.key === null || e.key === store) status()
+})
+window.addEventListener('pagehide', () => stop(true))
 setInterval(status, 400)

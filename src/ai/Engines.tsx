@@ -1,3 +1,4 @@
+import { isModel } from './registry'
 import { useEffect, useRef, useState } from 'react'
 import {
   Brain,
@@ -12,11 +13,61 @@ import {
   WifiOff,
 } from 'lucide-react'
 import { Dialog, Switch } from '../ui'
-import { android, notify, useData } from '../store'
+import { android, extension, change, notify, useData } from '../store'
 import { models, modelIds, install, installed, modelSize, remove, type ModelId } from './models'
-import { useEngine, selectEngine, basic, engineName, type Source } from './service'
+import { useEngine, selectEngine, basic, engineName, probeConnection, type Source } from './service'
 
+const externalOverlay = extension || android || location.hostname === 'yomu.local'
 const network = !android || !!document.querySelector('meta[name="yomu-network"][content="opt-in"]')
+function ConnectionCheck({ cloud }: { cloud: boolean }) {
+  const request = useRef<AbortController | undefined>(undefined)
+  const [testing, setTesting] = useState(false)
+  const [status, setStatus] = useState('')
+  useEffect(() => () => request.current?.abort(), [])
+  async function test() {
+    if (request.current) {
+      request.current.abort()
+      return
+    }
+    const job = new AbortController()
+    request.current = job
+    setTesting(true)
+    setStatus('')
+    try {
+      const matches = await probeConnection(job.signal)
+      setStatus(
+        matches
+          ? 'Connected. The service translated “hospital” as 病院.'
+          : 'Connected. The answer did not match the expected translation 病院.',
+      )
+    } catch (e) {
+      setStatus(
+        job.signal.aborted || (e instanceof DOMException && e.name === 'AbortError')
+          ? 'Check cancelled.'
+          : e instanceof DOMException && e.name === 'TimeoutError'
+            ? 'The service did not respond within 30 seconds.'
+            : e instanceof Error && e.message.startsWith('The configured service returned HTTP ')
+              ? e.message
+              : 'Connection failed. Check the address, model, credentials and browser access permissions.',
+      )
+    } finally {
+      request.current = undefined
+      setTesting(false)
+    }
+  }
+  return (
+    <div className="row vertical">
+      <small>
+        Send a sample request for “hospital” to the selected service. Your reading and learning history stay
+        private.{cloud && ' Your provider may charge for this request.'}
+      </small>
+      <button className="outline" onClick={() => void test()}>
+        {testing ? 'Cancel check' : 'Test connection'}
+      </button>
+      {status && <small role="status">{status}</small>}
+    </div>
+  )
+}
 export function Engines() {
   const c = useEngine()
   const [files, setFiles] = useState<ModelId[]>([])
@@ -86,7 +137,10 @@ export function Engines() {
       notify('Model verified and installed')
       refresh()
     } catch (e) {
-      if (!job.signal.aborted) fail(e instanceof Error ? e.message : 'Could not install model.')
+      if (!job.signal.aborted) {
+        fail(e instanceof Error ? e.message : 'Could not install model.')
+        notify('Could not install ' + models[id].name + '. See the model settings for details.')
+      }
     } finally {
       progress(undefined)
     }
@@ -94,6 +148,11 @@ export function Engines() {
   async function uninstall(id: ModelId) {
     show(undefined)
     try {
+      if (
+        externalOverlay &&
+        !(await change((old) => (old.overlayModel === id ? { overlayModel: null } : {})))
+      )
+        return
       if (c.mode === id) selectEngine(basic)
       await remove(id)
       refresh()
@@ -102,7 +161,7 @@ export function Engines() {
       fail('Could not remove model. Please retry.')
     }
   }
-  const localId = dialog === 'plamo' || dialog === 'plamo2' || dialog === 'qwen' ? dialog : null
+  const localId = isModel(dialog) ? dialog : null
   return (
     <>
       <div className="engine-current row">
@@ -118,6 +177,9 @@ export function Engines() {
           </button>
         )}
       </div>
+      {(c.mode === 'local' || c.mode === 'vox' || c.mode === 'cloud') && (
+        <ConnectionCheck key={[c.mode, c.url, c.model].join('|')} cloud={c.mode === 'cloud'} />
+      )}
       <div className="row vertical">
         <b>On-device models</b>
         <small>
@@ -129,6 +191,7 @@ export function Engines() {
           {disk !== undefined && ' · ' + modelSize(disk) + ' available'}
         </small>
       </div>
+      {err && !dialog && <p role="alert">{err}</p>}
       {modelIds.map((id) => {
         const m = models[id]
         return (
@@ -138,7 +201,7 @@ export function Engines() {
               <b>{m.name}</b>
             </div>
             <p>
-              {m.role} · {modelSize(m.size)} · Q4_0
+              {m.role} · {modelSize(m.size)} · {id === 'hymt3' ? 'Q4_K_M' : 'Q4_0'}
             </p>
             {busy?.id === id ? (
               <div className="inline">
@@ -190,7 +253,44 @@ export function Engines() {
           </div>
         )
       })}
-      {(c.mode === 'plamo' || c.mode === 'plamo2' || c.mode === 'qwen') && (
+      {externalOverlay && (
+        <div className="row vertical">
+          <b>Automatic overlays</b>
+          <small>
+            Choose an installed model to check visible phrases in permitted {extension ? 'sites' : 'apps'} on
+            this device. This preference survives a restart. Unverified phrases stay in the original language.
+            Battery saver switches to the dictionary. No text goes to a server.
+          </small>
+          <div className="inline wrap">
+            <button
+              type="button"
+              className="outline"
+              aria-pressed={!s.overlayModel}
+              onClick={() => void change({ overlayModel: null })}
+            >
+              {!s.overlayModel && <Check size={16} />}Dictionary only
+            </button>
+            {files.map((id) => (
+              <button
+                key={id}
+                type="button"
+                className="outline"
+                aria-pressed={s.overlayModel === id}
+                onClick={() => void change({ overlayModel: id })}
+              >
+                {s.overlayModel === id && <Check size={16} />}
+                {models[id].name}
+              </button>
+            ))}
+          </div>
+          {s.overlayModel && !files.includes(s.overlayModel) && (
+            <small role="status">
+              The selected model is unavailable. Choose Dictionary only or reinstall it.
+            </small>
+          )}
+        </div>
+      )}
+      {isModel(c.mode) && (
         <div className="row">
           <div>
             <b>Check context while reading</b>
@@ -247,7 +347,6 @@ export function Engines() {
         </>
       )}
       {s.battery === 'on' && <small>Battery saver is on. Manual requests remain available.</small>}
-      {err && !dialog && <p role="alert">{err}</p>}
       {dialog && (
         <Dialog
           close={() => show(undefined)}

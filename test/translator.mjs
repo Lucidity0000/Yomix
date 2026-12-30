@@ -1,4 +1,4 @@
-// Optional, local-only PLaMo integration. See TRANSLATORS.md before use.
+// Optional, local-only translator integration. See TRANSLATORS.md before use.
 import assert from 'node:assert/strict'
 import { existsSync, statSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -6,6 +6,7 @@ import { resolve } from 'node:path'
 const inputs = [
   ['plamo', 'PLAMO_08B_FILE'],
   ['plamo2', 'PLAMO_2B_FILE'],
+  ['hymt3', 'HY_MT3_FILE'],
 ]
 const preflight = process.argv.includes('--preflight')
 const selected = inputs.filter(([, name]) => {
@@ -31,7 +32,7 @@ const bundle = await build({
     contents: `
       export { models, install, installed, release } from './src/ai/models'
       export { basic, selectEngine, translate } from './src/ai/service'
-      export { plamoPrompt, contextFor, align } from './src/ai/context'
+      export { hyPrompt, plamoPrompt, contextFor, align } from './src/ai/context'
       export { candidates } from './src/engine'
       export { initialState } from './src/types'
     `,
@@ -43,12 +44,18 @@ const bundle = await build({
   minify: true,
   target: 'chrome111',
 })
-const browser = await chromium.launch({
+const browserOptions = {
   executablePath:
     process.env.CHROMIUM_PATH || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined),
-})
+}
+// A disposable, disk-backed profile avoids the lower in-memory storage
+// limits imposed on large models in Chromium incognito sessions.
 async function run(id, env) {
-  const context = await browser.newContext({ offline: true, serviceWorkers: 'block' })
+  const context = await chromium.launchPersistentContext('', {
+    ...browserOptions,
+    offline: true,
+    serviceWorkers: 'block',
+  })
   const blocked = [],
     errors = []
   try {
@@ -135,7 +142,7 @@ async function run(id, env) {
       assert.match(result.error, /Choose the exact/)
       assert.deepEqual(result.installed, [])
     } else {
-      assert.equal(result.error, undefined)
+      assert.equal(result.error, undefined, result.error && result.progress + '% imported. ' + result.error)
       assert.equal(result.progress, 100)
       assert.deepEqual(result.installed, [id])
       console.log(model.name, 'verified and imported in', Math.round(performance.now() - start), 'ms')
@@ -152,7 +159,7 @@ async function run(id, env) {
             const matches = api.candidates(text, lang, prefs, api.initialState)
             if (matches.length !== 1) throw new Error('Expected one N4 fixture expression')
             const ctx = api.contextFor(text, matches[0], lang, register)
-            const prompt = api.plamoPrompt(ctx)
+            const prompt = id === 'hymt3' ? api.hyPrompt(ctx) : api.plamoPrompt(ctx)
             const data = { prompt, source: ctx.source, expected: ctx.target.ja }
             if (preflight) return data
             api.selectEngine({ ...api.basic, mode: id })
@@ -167,12 +174,18 @@ async function run(id, env) {
         const style = register === 'neutral' ? 'plain' : 'polite'
         assert.equal(check.source, passage.phrase)
         assert.equal(check.expected, style === 'plain' ? '間に合った' : '間に合いました')
-        assert(
-          check.prompt.includes(
-            '<|plamo:val|>' + (passage.lang === 'zh' ? 'zh-hant' : 'en') + '<|plamo:msg|>' + passage.phrase,
-          ),
-        )
-        assert(check.prompt.endsWith('<|plamo:val|>' + style + '<|plamo:msg|>'))
+        if (id === 'hymt3') {
+          assert(check.prompt.endsWith('[Source Text]\n' + passage.phrase))
+          assert(check.prompt.includes('Use ' + style + ' Japanese'))
+          assert(!check.prompt.includes(check.expected))
+        } else {
+          assert(
+            check.prompt.includes(
+              '<|plamo:val|>' + (passage.lang === 'zh' ? 'zh-hant' : 'en') + '<|plamo:msg|>' + passage.phrase,
+            ),
+          )
+          assert(check.prompt.endsWith('<|plamo:val|>' + style + '<|plamo:msg|>'))
+        }
         if (preflight) continue
         console.log(
           model.name,
@@ -209,7 +222,7 @@ async function run(id, env) {
       await btn('Check wording').click()
       await p
         .locator('.tutor')
-        .getByText(/Working with PLaMo/)
+        .getByText(/Working with (PLaMo|Hy-MT3)/)
         .waitFor()
       await btn('Cancel').click()
       assert.equal(await p.locator('.tutor [role=status]').count(), 0)
@@ -263,15 +276,11 @@ async function run(id, env) {
   }
 }
 const failed = []
-try {
-  for (const [id, env] of selected) {
-    try {
-      await run(id, env)
-    } catch (cause) {
-      failed.push(new Error(env + ' test failed', { cause }))
-    }
+for (const [id, env] of selected) {
+  try {
+    await run(id, env)
+  } catch (cause) {
+    failed.push(new Error(env + ' test failed', { cause }))
   }
-} finally {
-  await browser.close()
 }
-if (failed.length) throw new AggregateError(failed, 'PLaMo verification failed')
+if (failed.length) throw new AggregateError(failed, 'Translator verification failed')

@@ -85,10 +85,11 @@ internal sealed partial class Layer(Func<Anchor, string, Task<Response>> act, Ac
     Float? card, notice;
     bool pinned, held, counted, initialized;
     internal bool Dark;
-    internal int Size=19;
+    internal int Size = 19;
     internal bool Held => held;
-    internal void Forget(string prefix) => flipped.RemoveWhere(v=>v.StartsWith(prefix, StringComparison.Ordinal));
+    internal void Forget(string prefix) => flipped.RemoveWhere(v => v.StartsWith(prefix, StringComparison.Ordinal));
     internal bool HasMarkers => markers.Count > 0;
+    internal bool Interacting => active != null || held || KeyboardOpen || markers.Any(m => m.Window.IsMouseOver);
     internal bool Open => card != null;
     Brush Paper => Dark ? Ui.Night : Ui.Paper;
     Brush Ink => Dark ? Ui.Paper : Ui.Ink;
@@ -199,8 +200,8 @@ internal sealed partial class Layer(Func<Anchor, string, Task<Response>> act, Ac
             window.Place(item.Bounds, true);
             var box = item.Bounds;
             if (held || !window.IsVisible || !Native.GetWindowRect(new WindowInteropHelper(window).Handle, out var placed)
-                || Math.Abs(placed.Left-box.Left)>1 || Math.Abs(placed.Top-box.Top)>1
-                || Math.Abs(placed.Right-box.Right)>1.5 || Math.Abs(placed.Bottom-box.Bottom)>1.5)
+                || Math.Abs(placed.Left - box.Left) > 1 || Math.Abs(placed.Top - box.Top) > 1
+                || Math.Abs(placed.Right - box.Right) > 1.5 || Math.Abs(placed.Bottom - box.Bottom) > 1.5)
             {
                 markers.Remove(m); window.Close();
                 continue;

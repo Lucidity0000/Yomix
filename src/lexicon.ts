@@ -121,6 +121,26 @@ export function expandDictionary(): Entry[] {
       }
       // Extra vetted everyday senses. Keep the same IDs as earlier releases.
       switch (entry.id) {
+        case 'jm-2848696-1':
+          entry.uncertainChinese = false
+          break
+        case 'jm-1053280-1':
+          entry.source.zh.push('便利商店', '超商')
+          break
+        case 'jm-1420900-1':
+          entry.source.en.push('metro')
+          entry.source.zh.push('捷運')
+          break
+        case 'jm-1153670-1':
+          entry.source.zh.push('便宜')
+          entry.source.en.push('cheap')
+          break
+        case 'jm-1283190-2':
+          entry.source.zh.push('很貴')
+          break
+        case 'jm-1343460-1':
+          entry.source.zh.push('很熱', '好熱')
+          break
         case 'jm-1277450-1':
           entry.source.en.push('like', 'likes', 'to like')
           entry.source.zh.push('喜歡', '喜愛')

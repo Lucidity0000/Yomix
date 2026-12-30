@@ -8,6 +8,7 @@ import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.graphics.Point;
 import android.graphics.Rect;
+import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -22,6 +23,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 import java.io.IOException;
 import java.lang.ref.WeakReference;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -46,7 +48,10 @@ public final class ReadingService extends AccessibilityService implements Shared
     private SharedPreferences prefs;
     private FloatingControls ui;
     private WebView engine;
-    private boolean ready, economy;
+    private boolean ready, economy, pending, planning, low, hot;
+    private final List<VisibleText.Row> verifying = new ArrayList<>();
+    private int revisionIndex;
+    private BatteryManager charge;
     private String battery = "auto";
     private int generation, window = -1;
     private String app;
@@ -59,6 +64,7 @@ public final class ReadingService extends AccessibilityService implements Shared
         registered = new WeakReference<>(this);
         connected = true;
         power = getSystemService(PowerManager.class);
+        charge = getSystemService(BatteryManager.class);
         keyguard = getSystemService(KeyguardManager.class);
         prefs = OverlaySettingsActivity.options(this);
         ui = new FloatingControls(this);
@@ -100,8 +106,20 @@ public final class ReadingService extends AccessibilityService implements Shared
     }
 
     private boolean lowPower() {
-        return power.isPowerSaveMode() || Build.VERSION.SDK_INT >= 29
-            && power.getCurrentThermalStatus() >= PowerManager.THERMAL_STATUS_MODERATE;
+        int percent = charge == null ? -1 : charge.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+        return power.isPowerSaveMode() || (percent >= 0 && percent <= 20 && !charge.isCharging());
+    }
+
+    private boolean thermal() {
+        return Build.VERSION.SDK_INT >= 29 && power.getCurrentThermalStatus() >= PowerManager.THERMAL_STATUS_MODERATE;
+    }
+
+    boolean checking() { return pending; }
+
+    private void refreshPower() {
+        hot = thermal();
+        low = lowPower();
+        economy = hot || "on".equals(battery) || "auto".equals(battery) && low;
     }
 
     private boolean automatic() {
@@ -109,10 +127,6 @@ public final class ReadingService extends AccessibilityService implements Shared
         if ("Automatic".equals(mode)) return true;
         if ("Tap to read".equals(mode)) return false;
         return prefs.getBoolean("auto", false);
-    }
-
-    private boolean conserve() {
-        return "on".equals(battery) || "auto".equals(battery) && lowPower();
     }
 
     @SuppressWarnings("deprecation")
@@ -126,7 +140,7 @@ public final class ReadingService extends AccessibilityService implements Shared
      * Verify the active window using only window metadata, including between accessibility
      * events. A switch to an unapproved app produces no content events for this service.
      */
-    private boolean foreground() {
+    boolean foreground() {
         if (app == null || window < 0 || !ready || !OverlaySettingsActivity.allowed(prefs, app)
             || !power.isInteractive() || keyguard.isKeyguardLocked()) return false;
         try {
@@ -156,8 +170,23 @@ public final class ReadingService extends AccessibilityService implements Shared
         }
     }
 
-    private void invalidate() {
+    private void stopChecks(boolean purge) {
+        verifying.clear();
+        pending = planning = false;
+        // Cancellation cannot use call(), which requires a live, approved window.
+        // Do not send any host data after lock, pause, app switch or revocation.
+        if (ready && engine != null) {
+            try {
+                engine.evaluateJavascript("window.yomuOverlay({op:'clear',purge:" + purge + "})", null);
+            } catch (RuntimeException gone) { destroyEngine(); }
+        }
+    }
+
+    private void invalidate() { invalidate(true); }
+
+    private void invalidate(boolean purge) {
         generation++;
+        stopChecks(purge);
         main.removeCallbacksAndMessages(null);
         if (ui != null) ui.clear();
         if (page != null) page.close();
@@ -175,10 +204,10 @@ public final class ReadingService extends AccessibilityService implements Shared
         // Do not access event text, source nodes, input edits or code fields here.
         CharSequence pkg = event.getPackageName();
         if (pkg == null || !OverlaySettingsActivity.allowed(prefs, pkg.toString())) return;
-        invalidate();
+        boolean sameWindow = pkg.toString().equals(app) && window == event.getWindowId();
+        invalidate(!sameWindow);
         app = pkg.toString();
         window = event.getWindowId();
-        economy = conserve();
         // Each reflow, scroll or window switch cancels all previous work.
         if (ready) main.postDelayed(this::begin, economy ? 580 : 245);
     }
@@ -187,20 +216,37 @@ public final class ReadingService extends AccessibilityService implements Shared
         private int tick;
         @Override public void run() {
             if (!foreground()) { invalidate(); return; }
-            // A missed host change should also retire a stale marker. Rotate a single
-            // geometry check, avoiding any rescans or translations during this poll.
-            if ((++tick % 3) == 0 && !ui.validMarker()) { invalidate(); return; }
-            if (tick % 8 == 0) {
-                call(request("sync"), result -> {
-                    if (result.optBoolean("dirty")) {
-                        generation++;
-                        ui.clear();
-                        if (page != null) page.close();
-                        page = null;
-                        status(automatic());
-                    } else economy = conserve();
-                });
-            }
+            // Validate one more node per tick while model work is pending. An unseen
+            // source revision must invalidate pending work even with no label drawn.
+            try {
+                if (++tick % 3 == 0 && !ui.validMarker()) { invalidate(); return; }
+                if (pending && !verifying.isEmpty()) {
+                    revisionIndex = (revisionIndex + 1) % verifying.size();
+                    if (!verifying.get(revisionIndex).same()) { invalidate(); return; }
+                }
+                if (!planning && tick % (pending ? 3 : 8) == 0) {
+                    boolean before = economy;
+                    refreshPower();
+                    if (before != economy && automatic() && page != null) {
+                        stopChecks(true);
+                        scan();
+                    } else call(request("sync"), result -> {
+                        if (result.optBoolean("dirty")) {
+                            generation++;
+                            ui.clear();
+                            if (page != null) page.close();
+                            page = null;
+                            stopChecks(true);
+                            status(automatic());
+                        } else if (result.optBoolean("modelReady") && !ui.interacting()) {
+                            // Start with a fresh tree and repeat the character geometry check.
+                            // A model completion alone never authorizes drawing or a lookup.
+                            if (automatic() && page != null) scan();
+                            else stopChecks(true);
+                        }
+                    });
+                }
+            } catch (RuntimeException stale) { invalidate(); return; }
             main.postDelayed(this, economy ? 250 : 125);
         }
     };
@@ -215,7 +261,7 @@ public final class ReadingService extends AccessibilityService implements Shared
         call(request("status"), result -> {
             ui.appearance(result);
             battery = result.optString("battery", "auto");
-            economy = conserve();
+            refreshPower();
             if (read) scan();
             else ui.tools(true); // no text retrieval until the reader explicitly taps
         });
@@ -246,13 +292,39 @@ public final class ReadingService extends AccessibilityService implements Shared
                 invalidate();
                 return;
             }
+            planning = true;
+            pending = false;
+            verifying.clear();
+            refreshPower();
             JSONObject command = request("plan").put("rows", page.payload()).put("profile", overrides())
-                .put("auto", automatic()).put("low", lowPower());
-            call(command, this::render);
+                .put("auto", automatic()).put("low", low).put("hot", hot);
+            call(command, result -> {
+                JSONArray probes = result.optJSONArray("probes");
+                if (probes == null) { render(result); return; }
+                ui.appearance(result);
+                List<Rect> occupied = new ArrayList<>();
+                JSONArray placed = new JSONArray();
+                VisibleText.Row previous = null;
+                for (int i = 0; i < probes.length() && placed.length() < 8; i++) {
+                    JSONObject probe = probes.getJSONObject(i);
+                    VisibleText.Row row = page.rows.get(probe.getInt("index"));
+                    if (row != previous && !row.same()) { invalidate(); return; }
+                    previous = row;
+                    if (ui.canPlace(row, probe, occupied)) {
+                        placed.put(probe.getString("scope"));
+                        if (!verifying.contains(row)) verifying.add(row);
+                    }
+                }
+                refreshPower();
+                call(command.put("confirmed", placed).put("hot", hot).put("low", low), this::render);
+            });
         } catch (RuntimeException | JSONException stale) { invalidate(); }
     }
 
     private void render(JSONObject result) throws JSONException {
+        planning = false;
+        pending = result.optInt("pending") > 0;
+        if (!pending) verifying.clear();
         economy = result.optBoolean("battery");
         ui.appearance(result);
         JSONArray matches = result.getJSONArray("matches");
@@ -343,6 +415,7 @@ public final class ReadingService extends AccessibilityService implements Shared
             try {
                 JSONObject result = new JSONObject(json);
                 if (result.optBoolean("storageError")) {
+                    if (planning) invalidate();
                     message("Could not save. Previous data kept. Tap the word to try again.");
                     ui.close();
                 } else if (!result.optBoolean("ok")) invalidate();
@@ -356,6 +429,14 @@ public final class ReadingService extends AccessibilityService implements Shared
     }
 
     @Override public void onInterrupt() { invalidate(); }
+
+    @Override public boolean onUnbind(Intent intent) {
+        connected = false;
+        invalidate();
+        destroyEngine();
+        if (prefs != null) prefs.unregisterOnSharedPreferenceChangeListener(this);
+        return super.onUnbind(intent);
+    }
 
     @Override public void onConfigurationChanged(Configuration config) {
         super.onConfigurationChanged(config);

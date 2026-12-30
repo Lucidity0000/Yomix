@@ -119,9 +119,12 @@ public final class OverlaySettingsActivity extends Activity {
         text("Content stays in memory on this device. Only preferences and learning records are saved. "
             + "Yomu cannot reliably identify every sensitive screen. Choose only apps you use for public "
             + "reading. Pause before private activity. The overlay never captures screenshots, types, taps or sends text online.", 15, false);
-        if (getPackageName().equals("app.yomu.reader.network.debug"))
+        if (getPackageName().startsWith("app.yomu.reader.network"))
             text("Yomu online can access the network in its separate reader when you choose to download "
-                + "a model or approve a cloud service. The overlay always uses the local dictionary.", 14, false);
+                + "a model or approve a cloud service. The overlay stays offline.", 14, false);
+        text("Automatic overlays use the dictionary by default. Under Translation & tutor, choose an installed "
+            + "model to check visible words on this device. Unverified words stay in the original language. "
+            + "Battery saver or heat switches back to the dictionary.", 14, false);
         enabled = toggle("Enable reading overlay", "active");
         enabled.setOnCheckedChangeListener((button, checked) -> {
             if (checked && !options.getBoolean("active", false)) {

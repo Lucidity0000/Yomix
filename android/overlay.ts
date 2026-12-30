@@ -1,5 +1,8 @@
-// This document runs only in the Android accessibility service. It imports the
-// offline matcher, never the reader's OCR tools, model runtime or network UI.
+// The service imports only the local runner. It has no remote provider, token,
+// automatic download or dependency on a cloud session in the reader.
+import { OverlayChecks, overlayModel } from '../src/ai/overlay'
+import { runOverlay } from '../src/ai/local'
+import { release } from '../src/ai/models'
 import { sample, rejectionKey, lookup, validLimit } from '../src/engine'
 import { topics } from '../src/dictionary'
 import { recallOpportunities, rememberRejection, resetCorrections, wasRejected } from '../src/learning'
@@ -51,12 +54,15 @@ type Request = {
   profile?: Partial<Record<string, string>>
   auto?: boolean
   low?: boolean
+  hot?: boolean
+  confirmed?: string[]
+  purge?: boolean
   token?: number
   visible?: number[]
 }
 
-// Only fingerprints, dictionary references, offsets and learning metadata live
-// beyond one scan. No text, view labels, screen positions or URLs are retained.
+// Long-lived row state stores fingerprints, dictionary references, offsets and
+// learning metadata. The local worker receives only a short-lived sentence.
 const rows = new Map<string, Row>()
 const counters = new Map<string, Counter>()
 const sections = new Map<string, string>()
@@ -66,12 +72,26 @@ let handle = 0
 let undo:
   { id: string; date: number; expires: number; sets: Set<string>[]; affected: RecordRef[] } | undefined
 let dirty = false
+let modelReady = false
+let cacheRevision: number | undefined
+const checks = new OverlayChecks(runOverlay, () => {
+  // A result can only request a new scan. It never paints a label directly.
+  modelReady = true
+})
+function cancel(purge: boolean) {
+  if (purge) {
+    checks.clear()
+    void release().catch(() => {})
+  } else checks.retain(new Set())
+  modelReady = false
+}
 const key = 'yomu-v1'
 const saved = () =>
   normalizeState({ ...structuredClone(initialState), ...JSON.parse(localStorage.getItem(key) ?? 'null') })
 let eraseRevision: number | undefined
 
 function clearSession() {
+  cancel(true)
   current = []
   rows.clear()
   counters.clear()
@@ -85,6 +105,18 @@ window.addEventListener('storage', (e) => {
     dirty = true
     undo = undefined
     if (!e.newValue) clearSession()
+    else {
+      try {
+        const state = normalizeState(JSON.parse(e.newValue))
+        if (eraseRevision !== undefined && eraseRevision !== (state.eraseRevision ?? 0)) clearSession()
+        else cancel(true)
+        eraseRevision = state.eraseRevision ?? 0
+        cacheRevision = state.overlayCacheRevision ?? 0
+      } catch {
+        clearSession()
+      }
+      current = []
+    }
   }
 })
 
@@ -144,12 +176,27 @@ function count(counter: Counter) {
 }
 function run(r: Request) {
   try {
-    if (r.op === 'sync') return { ok: true, dirty }
+    if (r.op === 'clear') {
+      cancel(r.purge !== false)
+      current = []
+      activeApp = ''
+      undo = undefined
+      return { ok: true, pending: checks.pending }
+    }
+    if (r.op === 'sync') return { ok: true, dirty, modelReady, pending: checks.pending }
     const s = saved()
     if (eraseRevision !== undefined && eraseRevision !== (s.eraseRevision ?? 0)) clearSession()
     eraseRevision = s.eraseRevision ?? 0
+    if (cacheRevision !== (s.overlayCacheRevision ?? 0)) {
+      if (cacheRevision !== undefined) cancel(true)
+      cacheRevision = s.overlayCacheRevision ?? 0
+    }
     const profile = s.sites['android:' + r.app]
-    if (s.paused || (profile && profile.status !== 'enabled')) return { ok: false }
+    if (s.paused || (profile && profile.status !== 'enabled')) {
+      cancel(true)
+      current = []
+      return { ok: false }
+    }
     const write = () => localStorage.setItem(key, JSON.stringify(s))
     if (undo && Date.now() > undo.expires) undo = undefined
     const appearance = { theme: s.theme, size: s.size }
@@ -158,18 +205,21 @@ function run(r: Request) {
       dirty = false
       return status
     }
-    if (r.op === 'clear') {
-      current = []
-      undo = undefined
-      return { ok: true }
-    }
     if (r.op === 'plan' && r.rows) {
       dirty = false
       current = []
-      if (activeApp !== r.app) undo = undefined
+      modelReady = false
+      if (activeApp !== r.app) {
+        if (activeApp) cancel(true)
+        undo = undefined
+      }
       activeApp = r.app
       const { p, lang, meaning } = preferences(s, r.app, r.profile)
-      const battery = s.battery === 'on' || (s.battery === 'auto' && r.low === true)
+      const battery = r.hot || s.battery === 'on' || (s.battery === 'auto' && r.low === true)
+      const model = r.auto && !r.hot ? overlayModel(s, r.low === true) : undefined
+      const probes = []
+      const scopes = new Set<string>()
+      const confirmed = r.confirmed && new Set(r.confirmed.slice(0, 8))
       // Limits and appearance never reshuffle a sampled post.
       const sig = JSON.stringify([
         lang,
@@ -236,6 +286,19 @@ function run(r: Request) {
             counters.set(unit, counter)
           }
           if (p.limit !== null && count(counter) >= p.limit && !row.visible.has(k)) continue
+          if (model) {
+            const scope = id + '/' + k
+            if (!confirmed) {
+              // Android measures glyph boxes and rejects overlapping, offscreen
+              // or unplaceable candidates before any inference begins.
+              scopes.add(scope)
+              probes.push({ index, start: match.start, end: match.end, ja: e.ja, scope })
+              continue
+            }
+            if (!confirmed.has(scope)) continue
+            scopes.add(scope)
+            if (!checks.check(scope, model, source.text, match, lang, p)) continue
+          }
           const token = ++handle
           current.push({
             row,
@@ -265,16 +328,25 @@ function run(r: Request) {
           })
         }
       }
-      return { ok: true, matches: result, battery, ...appearance }
+      checks.retain(scopes)
+      return {
+        ok: true,
+        matches: result,
+        battery,
+        ...appearance,
+        probes: model && !confirmed ? probes : undefined,
+        pending: checks.pending,
+      }
     }
-    if (dirty || activeApp !== r.app) return { ok: false }
     if (r.op === 'pause') {
       s.paused = true
       write()
+      cancel(true)
       current = []
       undo = undefined
       return { ok: true }
     }
+    if (dirty || activeApp !== r.app) return { ok: false }
     if (r.op === 'undo' && undo && s.easy[undo.id]?.date === undo.date) {
       delete s.easy[undo.id]
       write()
@@ -335,6 +407,7 @@ function run(r: Request) {
     }
     return { ok: true }
   } catch {
+    cancel(false)
     return { ok: false, storageError: true }
   }
 }

@@ -27,7 +27,8 @@ class LocalPage extends WebViewClient {
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         client.readerNetwork = context instanceof ReaderActivity
-            && "app.yomu.reader.network.debug".equals(context.getPackageName());
+            && ("app.yomu.reader.network.debug".equals(context.getPackageName())
+                || "app.yomu.reader.network".equals(context.getPackageName()));
         settings.setBlockNetworkLoads(!client.readerNetwork);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setCacheMode(WebSettings.LOAD_NO_CACHE);

@@ -1,6 +1,6 @@
 # Yomu
 
-Yomu teaches Japanese through English and Taiwanese Traditional Chinese reading. This 2.1 development build follows the [Language Overlay specification](SPEC.md) across a web reader, portable HTML file, browser extension, Windows desktop app and Android app. The dictionary, examples, study tools and OCR work offline.
+Yomu teaches Japanese through English and Taiwanese Traditional Chinese reading. This 3.0 release candidate follows the [Language Overlay specification](SPEC.md) across a web reader, portable HTML file, browser extension, Windows desktop app and Android app. The dictionary, examples, study tools and OCR work offline.
 
 ## Start reading
 
@@ -9,11 +9,13 @@ Yomu teaches Japanese through English and Taiwanese Traditional Chinese reading.
 3. Hold **Alt** or the eye control to see every original temporarily. Tab and Enter toggle one occurrence. Press the down arrow on a word to open its explanation, or press Tab after toggling and choose **Explain**. Escape dismisses the card.
 4. In **Overlay settings**, choose one level, then a second to span a range. Pasted articles use independent limits for headings or paragraphs. A selection stays one unit. The density slider samples words and phrases that match the dictionary and preferences. **Settings → Reading** also offers separate difficulty endpoints, replacement lengths, register, interests and the explanation language.
 5. Open **Vocabulary** to see bookmarks and lookup history or prioritize a wishlist. Find a past **Too easy** mark in **Settings → Learning → Too easy**. Search by kana, Japanese, an inflection or the meaning. Restoration makes the item eligible for future matches under the current preferences.
-
 6. For a screenshot, choose **New text → Scan image**. Pick English or Traditional Chinese first. Review the recognized text and choose **Insert text**. Use a cropped, horizontal image with clear contrast. No background capture runs.
-7. Try **Vocabulary → Dictionary** for exact or partial search across 10,324 distinct learning items, including kana, inflections and both source languages. Save individual items or add them to your wishlist. Import UTF-8 TXT or CSV files in **Wishlist**. The import takes one term per field, shows an editable preview and removes duplicates when saved.
+7. Try **Vocabulary → Dictionary** for exact or partial search across 10,346 distinct learning items, including kana, inflections and both source languages. Save individual items or add them to your wishlist. Import UTF-8 TXT or CSV files in **Wishlist**. The import takes one term per field, shows an editable preview and removes duplicates when saved.
 8. **Settings → Learning** controls reverse recall and suggestions. Due words get priority in new passages and the **Review** tab. A voluntary **Remembered** action reschedules a review without adding a lookup. Tapping an underlined recall prompt simply reveals the Japanese. When a matching longer expression occurs, known forms can increase its priority. Related forms, example sentences and grammar notes are available under **Study with tutor**.
 9. To try model checks and follow-up questions, choose **Settings → Translation & tutor**. Read the [model and privacy guide](MODELS.md) for hardware and license requirements. The local dictionary is the default. Model downloads, on-device automatic checks and cloud requests are optional. Credentials and service selection expire on reload.
+10. On Android, Windows or in the extension reader, **Automatic overlays** lets you choose a separate installed model for permitted sources. This choice persists. Cloud, local API and VoxNexus settings apply only to manual requests in the reader. **Test connection** sends a fixed sample only when pressed.
+11. Under **Settings → Data & privacy**, use **Back up** to copy your vocabulary or save a file. On a different installation choose **Import backup**, review the totals, then merge. A backup contains private study records in plain text. Duplicate counters take the larger value. Reimporting an older backup can bring back removed bookmarks and Too easy marks. Raw passages, settings, provider keys, application permissions and models stay out of backups.
+12. **Check device** compares original text, the dictionary or your selected local model on built-in examples. See [verification](VERIFICATION.md) for results and outstanding release checks.
 
 ## Distribution
 
@@ -50,19 +52,23 @@ With the preview listening on port 3000, run `npm run test:ui` in a second termi
 
 The web build generates `dist/`, `dist-extension/`, `dist/yomu-extension.zip`, `artifacts/Yomu.html` and `artifacts/Yomu-Windows.zip`. The [Windows build](windows/README.md) produces `artifacts/Yomu-Desktop-x64.zip`. The [Android build](android/README.md) produces `artifacts/Yomu-debug.apk` and `artifacts/Yomu-network-debug.apk`. Repackage both after changing the reader. Keep signing keys private. The source archive excludes generated binaries, keys and model weights.
 
+For a local release candidate, build the Android fixture with `python3 android/build.py --device-fixture`, finish the desktop package and run `npm run review`. After testing all three outputs from a clean commit, `python3 scripts/release.py` creates the web and source ZIPs, validates the archives, compares the bundled readers and writes `artifacts/SHA256SUMS.txt`. It never publishes anything. The debug APKs and unsigned desktop build are for evaluation.
+
 ### Tests
 
-- `npm test` covers all 15 ranges, sentence counters, inflection and sense scope, preferences, grammar, recall, scheduling, the lexicon, corrections, model prompts, request cancellation and alignment.
-- `npm run test:ui` covers keyboard, mouse and touch interactions, counting, offline restart and recovery, sharing, lessons, tutor consent and follow-ups, OCR, responsive layout and the extension. Chat API replies and Chrome extension APIs are fixtures. The portable file is served as a single offline document for this test.
+- `npm test` covers all 15 ranges, sentence counters, inflection and sense scope, preferences, grammar, recall, scheduling, the lexicon, corrections, model prompts, request cancellation, alignment, backups and Windows measurement aggregation.
+- `npm run test:ui` covers keyboard, mouse and touch interactions, counting, offline restart and recovery, sharing, lessons, tutor consent and follow-ups, OCR, responsive layout and the extension. Chat API replies and Chrome extension APIs are fixtures. The portable file is served as a single offline document. The suite includes backup and import, the benchmark dialog and the offline review kit.
 - `npm run test:model` runs a real Qwen install, offline reload, generation, automatic checking, pause, deletion and history test. Provide the exact Qwen release in `artifacts/models/qwen.gguf` or set `MODEL_FILE`. See [model instructions](MODELS.md).
 - `node extension/installed.mjs` runs an isolated installation test if the browser allows unpacked extensions. A skip leaves installation unverified.
-- `node test/local-model.mjs --portable` tests offline model use in the portable reader. For authorized PLaMo weights see [offline translator tests](test/TRANSLATORS.md).
+- `node test/local-model.mjs --portable` tests offline model use in the portable reader. For Hy-MT3 or authorized PLaMo weights see [offline translator tests](test/TRANSLATORS.md).
 - `python3 tools/test_voxnexus.py` tests the [VoxNexus connector](tools/VoxNexus.md) with a synthetic CLI. It requires a local test socket.
+- `npm run test:providers` checks the Chat Completions and VoxNexus adapters using fixtures. See [provider checks](test/PROVIDERS.md) before any live test.
+- `npm run review` creates `artifacts/Yomu-language-review.html` for offline language assessment. Export the ratings before closing it.
 - Run `node android/smoke.mjs` and `node windows/smoke.mjs` after creating the respective packages. These use the actual bundled web documents and simulated OS events.
 - `npm run benchmark` measures local dictionary matching and sampling in Node. It excludes UI rendering, inference and power. Use the [device checklist](test/DEVICES.md) and [measurements template](test/devices.csv) for real app permissions, overlay geometry, native interactions, energy, latency and fluent-reader review. These still require target devices and reviewers.
 
 ## Dictionary and assets
 
-The bundled dictionary contains 335 curated forms and 10,020 [additional entries](lexicon/README.md) with credited examples. The extended data combines JMdict, CC-CEDICT, WordNets and Tatoeba. See [source notices and license terms](lexicon/NOTICE.txt). The automated mappings, topic assignments and JLPT estimates can be wrong. The 6,646 unrated entries only appear in the full N5–N1 range. The 3,854 Chinese mappings supported only by a single shared gloss are search-only for that language. Matching favors coherent phrases and skips uncertain contexts. It is possible for a passage to have no highlights.
+The bundled dictionary contains 368 curated forms and 10,020 [additional entries](lexicon/README.md) with credited examples. The extended data combines JMdict, CC-CEDICT, WordNets and Tatoeba. See [source notices and license terms](lexicon/NOTICE.txt). The automated mappings, topic assignments and JLPT estimates can be wrong. The 6,647 unrated entries only appear in the full N5–N1 range. The 3,854 Chinese mappings supported only by a single shared gloss are search-only for that language. Matching favors coherent phrases and skips uncertain contexts. It is possible for a passage to have no highlights.
 
 Original assets include the sample stories, curated bilingual notes and coastal illustration. The build collects dictionary and third-party notices in `NOTICES.txt`. Japanese and Traditional Chinese use available system fonts.
