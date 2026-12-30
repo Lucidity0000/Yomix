@@ -1,7 +1,6 @@
 import type { Entry, Match, Lang, Preferences } from '../types'
 import { candidates } from '../engine'
 import { levels, initialState } from '../types'
-import { dictionary } from '../dictionary'
 
 export interface Context {
   source: string
@@ -96,5 +95,5 @@ export function align(
       (w) => w.toLowerCase().replaceAll('’', "'") === c.source.toLowerCase().replaceAll('’', "'"),
     )
   }
-  return acceptable(c.target) ? c.target : dictionary.find(acceptable)
+  return c.register === prefs.register && acceptable(c.target) ? c.target : undefined
 }

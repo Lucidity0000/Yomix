@@ -134,8 +134,12 @@ button:focus-visible {
   overflow: auto;
   overscroll-behavior: contain;
 }
+.card .tools {
+  flex-wrap: wrap;
+}
 .card.strip {
   width: max-content;
+  max-width: calc(100vw - 16px);
   padding: 8px;
 }
 .card p {

@@ -1,29 +1,36 @@
-import { recallOpportunities, rememberRejection, wasRejected } from '../src/learning'
-import { rejectionKey, sample } from '../src/engine'
-import { initialState, type State, type Match } from '../src/types'
+import { recallOpportunities, rememberRejection, wasRejected, resetCorrections } from '../src/learning'
+import { candidates, rejectionKey, sample } from '../src/engine'
+import { normalizeState, type State, type Match } from '../src/types'
 import { allowed, read, key, change } from './shared'
-import { placement, protectedPage, selectedText, visibleParagraphs } from './surface'
+import {
+  placement,
+  protectedPage,
+  selectedText,
+  visibleParagraphs,
+  type Paragraph,
+  type Fragment,
+} from './surface'
 import style from './overlay.css'
 
 type Unit = { explained: Map<string, Set<string>>; seen: Set<string> }
-type Block = {
+type Progress = {
   unit: Unit
   id: number
-  text: string
-  matches: Match[]
   signature: string
+  recall: Set<string>
   originals: Set<string>
   rejected: Set<string>
   displayed: Set<string>
   hidden: Set<string>
 }
+type Block = Progress & { text: string; matches: Match[]; keys?: Map<Match, string> }
+type Journal = Progress & { chosen: Map<string, boolean>; sentences: Map<string, number> }
 type Token = {
   block: Block
   match: Match
   button: HTMLButtonElement
   source: string
-  anchor?: Text
-  revision?: string
+  anchor?: { node: Text; offset: number }
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', label = '') {
@@ -44,6 +51,9 @@ function unit(): Unit {
 function sentence(token: Token) {
   return token.block.id + '/' + token.match.sentence
 }
+function occurrence(block: Block, m: Match) {
+  return block.keys?.get(m) ?? rejectionKey(m)
+}
 function count(session: Unit) {
   return [...session.explained.values()].filter((set) => set.size).length
 }
@@ -51,10 +61,15 @@ function count(session: Unit) {
 function install() {
   let state: State
   let permission = false
+  let ready = false
   let manual: Block | null = null
   let panelTop = 0
-  let cache = new WeakMap<Element, Block>()
+  let cache = new WeakMap<Element, Journal>()
+  let nodeIds = new WeakMap<Text, number>()
+  let nextNode = 0
+  let nextSentence = 0
   let units = new WeakMap<Element, Unit>()
+  let splitArticles = new WeakMap<Element, boolean>()
   let sequence = 0
   let currentUrl = location.href
   let active: Token | undefined
@@ -90,6 +105,7 @@ function install() {
   function eligible(isSelection = !!manual) {
     return (
       state &&
+      ready &&
       chrome.runtime?.id &&
       (permission || isSelection) &&
       allowed(state, new URL(location.href), isSelection) &&
@@ -114,37 +130,123 @@ function install() {
       register,
       topics,
       state.wishlist,
-      savings(),
       state.reverse,
     ])
   }
-  function blockFor(text: string, session: Unit, auto: boolean, existing?: Block): Block {
-    if (existing && existing.text === text && existing.signature === signature()) return existing
-    const block: Block =
-      existing?.text === text
-        ? existing
-        : {
-            text,
-            unit: session,
-            id: sequence++,
-            rejected: new Set(),
-            originals: new Set(),
-            displayed: new Set(),
-            hidden: new Set(),
-            matches: [],
-            signature: '',
-          }
-    block.signature = signature()
-    block.matches = sample(text, state.language, prefs(), state, {
-      rejected: block.rejected,
-      automatic: auto,
-      battery: savings(),
-      seed: String(block.id),
-    })
-    block.originals.clear()
-    const recall = recallOpportunities(block.matches, state, String(block.id))
-    for (const m of block.matches) if (recall.has(m.start)) block.originals.add(rejectionKey(m))
-    return block
+
+  function progress(session: Unit): Progress {
+    return {
+      unit: session,
+      id: sequence++,
+      signature: signature(),
+      rejected: new Set(),
+      originals: new Set(),
+      recall: new Set(),
+      displayed: new Set(),
+      hidden: new Set(),
+    }
+  }
+  function manualBlock(text: string, existing?: Block): Block {
+    if (existing?.signature === signature()) return existing
+    const b: Block = existing ?? { ...progress(unit()), text, matches: [] }
+    b.signature = signature()
+    b.matches = sample(text, state.language, prefs(), state, { seed: String(b.id), rejected: b.rejected })
+    b.originals.clear()
+    b.recall.clear()
+    const recall = recallOpportunities(b.matches, state, String(b.id))
+    for (const m of b.matches)
+      if (recall.has(m.start)) {
+        b.originals.add(rejectionKey(m))
+        b.recall.add(rejectionKey(m))
+      }
+    return b
+  }
+  // A paragraph's visible fragments change as it scrolls. Keep its original
+  // sampling decisions, reveal state and sentence IDs keyed by source node and
+  // UTF-16 offset. No page content is retained in this journal.
+  function automaticBlock({ parent, unit: section, text, pieces }: Paragraph) {
+    // Feed entries keep a common limit. For a standalone long article
+    // without explicit section boundaries, use each paragraph. Freeze the
+    // initial classification so resizing or appending text won't reset it.
+    if (section.matches('article:not([role])')) {
+      let split = splitArticles.get(section)
+      if (split === undefined) {
+        const inFeed =
+          section.closest('[role=feed], [role=list], [role=listitem], li') ||
+          (section.parentElement?.querySelectorAll(':scope > article').length ?? 0) > 1
+        split = !inFeed && section.getBoundingClientRect().height >= innerHeight * 2
+        splitArticles.set(section, split)
+      }
+      if (split) section = parent
+    }
+    const session = units.get(section) ?? unit()
+    units.set(section, session)
+    let journal = cache.get(parent)
+    if (!journal || journal.unit !== session) {
+      journal = { ...progress(session), chosen: new Map(), sentences: new Map() }
+      cache.set(parent, journal)
+    }
+    const j = journal
+    if (j.signature !== signature()) {
+      j.signature = signature()
+      j.chosen.clear()
+      j.originals.clear()
+      j.recall.clear()
+    }
+    const keys = new Map<Match, string>()
+    const block: Block = { ...j, text, matches: [], keys }
+    const rows: { match: Match; piece: Fragment; key: string }[] = []
+    const grouping = new Map<number, number>()
+    let pieceIndex = 0
+    for (const match of candidates(text, state.language, prefs(), state)) {
+      while (pieces[pieceIndex]?.end <= match.start) pieceIndex++
+      const piece = pieces[pieceIndex]
+      if (!piece || match.start < piece.start || match.end > piece.end) continue
+      let id = nodeIds.get(piece.node)
+      if (id === undefined) {
+        id = nextNode++
+        nodeIds.set(piece.node, id)
+      }
+      const start = piece.offset + match.start - piece.start
+      const key = id + '/' + start + '/' + (match.end - match.start) + '/' + match.entry.id
+      const sentenceId = j.sentences.get(key)
+      if (sentenceId !== undefined) grouping.set(match.sentence, sentenceId)
+      rows.push({ match, piece, key })
+    }
+    // Only sample newly exposed candidates. Repeated renders, a battery
+    // transition and lookups cannot shuffle decisions already made.
+    if (rows.some((r) => !j.chosen.has(r.key))) {
+      const seed = String(j.id)
+      const sampled = sample(text, state.language, prefs(), state, {
+        seed,
+        automatic: true,
+        battery: savings(),
+      })
+      const selected = new Set(sampled.map(rejectionKey))
+      const prompts = recallOpportunities(sampled, state, seed)
+      for (const { match, key } of rows) {
+        if (j.chosen.has(key)) continue
+        j.chosen.set(key, selected.has(rejectionKey(match)))
+        if (prompts.has(match.start)) {
+          j.recall.add(key)
+          j.originals.add(key)
+        }
+      }
+    }
+    const chosen = []
+    for (const row of rows) {
+      const { match, key } = row
+      if (!grouping.has(match.sentence)) grouping.set(match.sentence, nextSentence++)
+      const id = grouping.get(match.sentence)!
+      j.sentences.set(key, id)
+      match.sentence = id
+      if (j.chosen.get(key)) {
+        block.matches.push(match)
+        keys.set(match, key)
+        chosen.push(row)
+      }
+    }
+    return { block, chosen }
   }
   function message(text: string, action?: () => void, label = 'Undo') {
     toast.replaceChildren(text)
@@ -177,7 +279,15 @@ function install() {
       eligible() &&
       token.button.isConnected &&
       !state.easy[token.match.entry.id] &&
-      (!token.anchor || (token.anchor.isConnected && token.anchor.data === token.revision))
+      (!token.anchor ||
+        (token.anchor.node.isConnected &&
+          !!placement(
+            token.anchor.node,
+            token.anchor.offset,
+            token.anchor.offset + token.source.length,
+            token.match.entry.ja,
+          ) &&
+          token.anchor.node.substringData(token.anchor.offset, token.source.length) === token.source))
     )
   }
   async function explain(token: Token) {
@@ -211,6 +321,7 @@ function install() {
       const result = await change({ type: 'easy', id, ja })
       const date = result.easy[id].date
       sets.forEach((set) => set.delete(id))
+      blocks.forEach((block) => block.hidden.add(id))
       updateCount()
       async function undo() {
         try {
@@ -231,7 +342,7 @@ function install() {
     }
   }
   function reject(token: Token) {
-    token.block.rejected.add(rejectionKey(token.match))
+    token.block.rejected.add(occurrence(token.block, token.match))
     rememberRejection(token.block.text, token.match, state.language)
     render()
     message('Original restored for this passage.')
@@ -269,7 +380,7 @@ function install() {
       )
     }
     if (mode !== 'explain') tools.append(control('Explain', () => show(token, 'explain', true)))
-    else tools.append(control('Doesn’t fit here', () => reject(token)))
+    tools.append(control('Doesn’t fit here', () => reject(token)))
     tools.append(
       control('Too easy', () => mark(token)),
       close,
@@ -302,6 +413,11 @@ function install() {
     }
   }
   function enter(token: Token) {
+    const key = occurrence(token.block, token.match)
+    if (token.block.recall.has(key) && token.block.originals.has(key)) {
+      if (!pinned) dismiss()
+      return
+    }
     clearTimeout(leaveTimer)
     if (active === token) return resumePreview()
     if (pinned || reveal || pending === token) return
@@ -324,7 +440,7 @@ function install() {
   card.onpointerleave = leave
   function paint(token: Token) {
     const { button, match, block, source } = token
-    const original = reveal || block.originals.has(rejectionKey(match))
+    const original = reveal || block.originals.has(occurrence(block, match))
     button.classList.toggle('source', original)
     button.textContent = original ? source : match.entry.ja
     button.lang = original ? (state.language === 'en' ? 'en' : 'zh-Hant') : 'ja'
@@ -333,16 +449,16 @@ function install() {
   function toggle(token: Token) {
     if (!valid(token) || reveal) return
     const originals = token.block.originals
-    const key = rejectionKey(token.match)
+    const key = occurrence(token.block, token.match)
     if (originals.has(key)) originals.delete(key)
     else originals.add(key)
     paint(token)
     show(token, 'actions')
   }
-  function makeToken(block: Block, match: Match, anchor?: Text) {
+  function makeToken(block: Block, match: Match, anchor?: Token['anchor']) {
     const source = block.text.slice(match.start, match.end)
     const button = el('button', 'token')
-    const token = { block, match, button, source, anchor, revision: anchor?.data }
+    const token = { block, match, button, source, anchor }
     tokens.push(token)
     button.dataset.source = source
     button.setAttribute('aria-haspopup', 'dialog')
@@ -358,7 +474,7 @@ function install() {
     }
     button.onpointerleave = leave
     paint(token)
-    block.displayed.add(rejectionKey(match))
+    block.displayed.add(occurrence(block, match))
     return button
   }
   function hold(on: boolean) {
@@ -386,9 +502,9 @@ function install() {
     if (state.easy[match.entry.id]) block.hidden.add(match.entry.id)
     return (
       !block.hidden.has(match.entry.id) &&
-      !block.rejected.has(rejectionKey(match)) &&
+      !block.rejected.has(occurrence(block, match)) &&
       !wasRejected(block.text, match, state.language) &&
-      (limit === null || count(block.unit) < limit || block.displayed.has(rejectionKey(match)))
+      (limit === null || count(block.unit) < limit || block.displayed.has(occurrence(block, match)))
     )
   }
   function panel(block: Block, top: number) {
@@ -425,6 +541,7 @@ function install() {
     }
     body.append(block.text.slice(offset))
     body.onscroll = () => {
+      if (!body.isConnected) return
       panelTop = body.scrollTop
       dismiss()
       advance()
@@ -450,20 +567,16 @@ function install() {
     if (!tokens.length && !upcoming.size) counter.textContent = 'No eligible expressions for these settings.'
   }
   function overlay() {
-    for (const { parent, unit: section, text, pieces } of visibleParagraphs()) {
-      const session = units.get(section) || unit()
-      units.set(section, session)
-      const block = blockFor(text, session, true, cache.get(parent))
-      cache.set(parent, block)
-      for (const match of block.matches) {
+    for (const paragraph of visibleParagraphs()) {
+      const { block, chosen } = automaticBlock(paragraph)
+      for (const { match, piece } of chosen) {
         if (!available(block, match)) continue
-        const piece = pieces.find((p) => p.start <= match.start && p.end >= match.end)
-        if (!piece) continue
         const { node, bg, start } = piece
-        const pos = placement(node, match.start - start, match.end - start, match.entry.ja)
+        const offset = piece.offset + match.start - start
+        const pos = placement(node, offset, offset + match.end - match.start, match.entry.ja)
         if (!pos) continue
         const { rect, font } = pos
-        const button = makeToken(block, match, node)
+        const button = makeToken(block, match, { node, offset })
         button.classList.add('marker')
         const [r, g, b] = bg.match(/\d+/g)!.map(Number)
         Object.assign(button.style, {
@@ -489,6 +602,21 @@ function install() {
     tokens.length = 0
     content.replaceChildren()
   }
+  function forget() {
+    clearTimeout(debounce)
+    clearTimeout(toastTimer)
+    reset()
+    reveal = false
+    manual = null
+    panelTop = 0
+    toast.remove()
+    toast.replaceChildren()
+    cache = new WeakMap()
+    units = new WeakMap()
+    splitArticles = new WeakMap()
+    nodeIds = new WeakMap()
+    resetCorrections()
+  }
   function render() {
     reset()
     if (!eligible()) {
@@ -498,18 +626,25 @@ function install() {
     }
     theme()
     if (!host.isConnected) document.documentElement.append(host)
-    if (manual) panel((manual = blockFor(manual.text, manual.unit, false, manual)), panelTop)
+    if (manual) panel((manual = manualBlock(manual.text, manual)), panelTop)
     else overlay()
   }
   function settle() {
-    if (!state) return
+    if (!state || !ready) return
     if (currentUrl !== location.href) {
-      currentUrl = location.href
-      manual = null
-      cache = new WeakMap()
-      units = new WeakMap()
+      forget()
+      host.remove()
+      reload()
+      return
     }
     if (manual && eligible() && content.firstChild) return
+    if (document.hidden) {
+      clearTimeout(debounce)
+      reset()
+      reveal = false
+      host.remove()
+      return
+    }
     if (!manual && !permission && !host.isConnected) return
     reset()
     clearTimeout(debounce)
@@ -608,14 +743,45 @@ function install() {
   window.addEventListener('hashchange', settle)
   window.navigation?.addEventListener('currententrychange', settle)
   document.addEventListener('visibilitychange', settle)
+  window.addEventListener('pagehide', () => {
+    generation++
+    ready = false
+    observer.disconnect()
+    forget()
+    host.remove()
+  })
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted) reload()
+  })
   const observer = new MutationObserver((records) => {
-    if (
-      records.some(
-        (record) =>
-          record.target !== host && record.addedNodes[0] !== host && record.removedNodes[0] !== host,
-      )
-    )
-      settle()
+    let changed = false
+    for (const record of records) {
+      if (record.target === host || record.addedNodes[0] === host || record.removedNodes[0] === host) continue
+      changed = true
+      const parent = record.target instanceof Element ? record.target : record.target.parentElement
+      if (!parent) continue
+      if (record.type === 'characterData' && record.target instanceof Text) nodeIds.delete(record.target)
+      if (record.type === 'characterData' || record.removedNodes.length) {
+        const p = parent.closest('p, blockquote, li, dd, [role=listitem], article, [role=article]')
+        const journal = p && cache.get(p)
+        if (p && journal) {
+          // Recycled containers represent a new revision. Remove only the
+          // changed paragraph's sentence contributions, retaining siblings.
+          for (const id of journal.unit.explained.keys())
+            if (id.startsWith(journal.id + '/')) journal.unit.explained.delete(id)
+          cache.delete(p)
+          units.delete(p)
+        }
+        if (
+          parent.matches('section, article, [role=article], li, [role=listitem]') &&
+          ![...parent.children].some((el) => cache.has(el))
+        ) {
+          units.delete(parent)
+          splitArticles.delete(parent)
+        }
+      }
+    }
+    if (changed) settle()
   })
   const battery = (
     navigator as Navigator & {
@@ -626,8 +792,9 @@ function install() {
     ?.then((supply) => {
       function update() {
         const low = !supply.charging && supply.level <= 0.2
-        if (state && batteryLow !== low) settle()
+        if (batteryLow === low) return
         batteryLow = low
+        if (state?.battery === 'auto') settle()
       }
       update()
       supply.addEventListener('levelchange', update)
@@ -637,16 +804,38 @@ function install() {
   let generation = 0
   async function load(selection = false) {
     const ticket = ++generation
+    const origin = location.href
+    ready = false
+    clearTimeout(debounce)
     const [next, grant] = await Promise.all([read(), chrome.runtime.sendMessage({ type: 'grant' })])
     if (ticket !== generation) return { error: 'Settings changed. Please try again.' }
+    const erased = state && state.eraseRevision !== next.eraseRevision
+    const selectionText = erased && currentUrl === origin ? manual?.text : undefined
+    if (
+      erased ||
+      currentUrl !== location.href ||
+      next.sites[location.hostname]?.status === 'excluded' ||
+      (permission && grant !== true)
+    )
+      forget()
+    currentUrl = location.href
     permission = grant === true
     state = next
+    ready = true
+    if (selectionText && origin === location.href && eligible(true)) manual = manualBlock(selectionText)
+    if (selection && origin !== location.href) {
+      render()
+      return { error: 'Page changed. Select the text again.' }
+    }
     if (selection) {
-      if (!eligible(true)) return { error: 'Reading is disabled on this page.' }
+      if (!eligible(true)) {
+        render()
+        return { error: 'Reading is disabled on this page.' }
+      }
       const text = selectedText()
       if (!text.trim()) return { error: 'Select ordinary page text outside forms and private areas first.' }
       panelTop = 0
-      manual = blockFor(text, unit(), false)
+      manual = manualBlock(text)
     }
     clearTimeout(debounce)
     observer.disconnect()
@@ -665,31 +854,61 @@ function install() {
           'aria-hidden',
           'type',
           'autocomplete',
+          'name',
+          'id',
+          'role',
+          'aria-label',
+          'data-private',
+          'data-sensitive',
+          'inert',
+          'tabindex',
+          'onclick',
+          'draggable',
         ],
       })
     }
     return {}
   }
+  function disconnected() {
+    if (ready) return
+    permission = false
+    observer.disconnect()
+    forget()
+    host.remove()
+  }
+  function reload() {
+    void load().catch(disconnected)
+  }
   chrome.runtime.onMessage.addListener(({ manual }, sender, reply) => {
     if (sender.id !== chrome.runtime.id) return false
-    load(manual).then(reply, () => reply({ error: 'Could not read this page.' }))
+    load(manual).then(reply, () => {
+      disconnected()
+      reply({ error: 'Could not read this page.' })
+    })
     return true
   })
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local' || !(key in changes || 'grantChanged' in changes)) return
     const { oldValue: old, newValue: next } = (changes[key] ?? {}) as { oldValue?: State; newValue?: State }
-    if (!changes.grantChanged && next) {
+    if (!changes.grantChanged && next && ready) {
       // History-only changes must not disturb the current explanation or preview.
       const stable = (value: State) => JSON.stringify({ ...value, history: undefined, saved: undefined })
-      if (stable(old ?? initialState) === stable(next)) {
-        state = next
+      const normalized = normalizeState(next)
+      if (stable(normalizeState(old)) === stable(normalized)) {
+        state = normalized
         return
       }
     }
+    if (next) {
+      for (const t of tokens) {
+        const id = t.match.entry.id
+        if (next.easy?.[id]) t.block.hidden.add(id)
+      }
+    }
     reset()
-    void load()
+    reload()
   })
-  void load()
+  reload()
 }
 
 // The popup also injects this script into tabs open before the site was enabled.

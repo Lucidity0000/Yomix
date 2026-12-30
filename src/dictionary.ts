@@ -353,11 +353,20 @@ daily('walk-habit','N3','散歩するようにしている','さんぽするよ�
 work('decided-to-go','N4','行くことにした','いくことにした','decided to go','決定要去|決定去了','Decided to go','決定要去','The dictionary form plus ことにする expresses a personal decision.','動詞原形加 ことにする 表示自己做決定。','来月、大阪へ行くことにした。',5,'expression')
 work('decided-against','N4','行かないことにした','いかないことにした','decided not to go','決定不去了|決定不要去','Decided not to go','決定不去了','Negate the action before ことにした. The decision itself is affirmative.','把 ことにした 前面的動作改成否定形。','今回は行かないことにした。',5,'expression')
 
+food('eat-meal','N5','ご飯を食べる','ごはんをたべる','eat a meal|have a meal|to have a meal','吃飯|用餐','Have a meal','吃飯、用餐','ご飯 means a meal here. を marks the object of 食べる.','這裡的 ご飯 指一餐。を 表示動詞 食べる 的受詞。','一緒にご飯を食べる？',6,'expression')
+food('eat-meal','N5','ご飯を食べた','ごはんをたべた','ate a meal|had a meal|have eaten a meal','吃飯了|吃過飯了|吃過飯|吃了飯','Had a meal','吃過飯了','The plain past form of 食べる is 食べた. Use rising intonation for a casual question.','食べた 是 食べる 的普通體過去式。口語中，句尾提高音調就能表示疑問。','もうご飯を食べた？',6,'expression','ご飯を食べる','ごはんをたべる')
+talk('not-bad','N5','悪くない','わるくない','not bad','不錯|還不錯','Not bad, pretty good','不錯、還可以','The negative of 悪い can express mild approval.','悪い 的否定形可以用來表示還不錯。','この店、悪くないね。',3,'expression','悪い','わるい')
+talk('really','N5','本当に','ほんとうに','really','真的','Really, truly','真的、確實','Use 本当に before an adjective or verb to add emphasis.','放在形容詞或動詞前面，表示強調。','本当においしいね。',2)
+daily('dull','N5','つまらない','つまらない','uninteresting|dull and boring','無聊|無趣','Boring, uninteresting','無聊、無趣','An い-adjective describing something that fails to hold your interest.','い 形容詞，表示事情缺乏趣味。','この話はつまらない。',2)
+
 // Politeness changes the surface form, with the same sense ID and tense.
 const politeForms=[
  ['間に合った','間に合いました','まにあいました','会議に間に合いました。'],
  ['間に合う','間に合います','まにあいます','今ならまだ間に合います。'],
  ['間に合わなかった','間に合いませんでした','まにあいませんでした','最終電車に間に合いませんでした。'],
+ ['ご飯を食べる','ご飯を食べます','ごはんをたべます','ここでご飯を食べます。'],
+ ['ご飯を食べた','ご飯を食べました','ごはんをたべました','もうご飯を食べましたか。'],
+ ['悪くない','悪くないです','わるくないです','この店は悪くないです。'],
  ['食べた','食べました','たべました','朝、パンを食べました。'],
  ['飲んだ','飲みました','のみました','お茶を飲みました。'],
  ['注文した','注文しました','ちゅうもんしました','うどんを注文しました。'],

@@ -104,118 +104,120 @@ export function Tutor({
             {c.mode === 'dictionary' ? 'Set up tutor' : 'Change engine'}
           </button>
         </div>
-        {c.mode === 'dictionary' ? (
+        {c.mode === 'dictionary' && (
           <small>
-            For follow-up questions, choose an on-device tutor or connect a server. Dictionary notes always
-            work offline.
+            Ask about readings, usage or common particles offline. Choose a tutor for open-ended questions.
           </small>
-        ) : (
-          <>
-            {c.mode === 'cloud' && (
-              <small>
-                When you ask, the service at {new URL(c.url).host} receives the term, sentence above, relevant
-                reference notes and recent messages.
-              </small>
-            )}
-            <div className="inline wrap">
+        )}
+        <>
+          {c.mode === 'cloud' && (
+            <small>
+              When you ask, the service at {new URL(c.url).host} receives the term, sentence above, relevant
+              reference notes and recent messages.
+            </small>
+          )}
+          <div className="inline wrap">
+            {c.mode !== 'dictionary' && (
               <button className="outline" disabled={running} onClick={() => ask()}>
                 <Languages size={16} />
                 Check wording
               </button>
-              {canTutor(c) && (
+            )}
+            {canTutor(c) && (
+              <button
+                className="outline"
+                disabled={running}
+                onClick={() =>
+                  ask(zh ? '請說明文法與用法。' : 'Explain the grammar and when to use this form.')
+                }
+              >
+                Explain grammar
+              </button>
+            )}
+            {canTutor(c) && (
+              <button
+                className="outline"
+                disabled={running}
+                onClick={() =>
+                  ask(
+                    zh
+                      ? '請再給一個自然的例句。'
+                      : 'Give another natural example with a reading and translation.',
+                  )
+                }
+              >
+                Another example
+              </button>
+            )}
+          </div>
+          {verified !== undefined && (
+            <div className="source-line" role="status">
+              {verified
+                ? 'The translation matches this dictionary form.'
+                : 'Couldn’t verify this wording against the dictionary.'}
+              {!verified && (
                 <button
-                  className="outline"
-                  disabled={running}
-                  onClick={() =>
-                    ask(zh ? '請說明文法與用法。' : 'Explain the grammar and when to use this form.')
-                  }
+                  className="link"
+                  onClick={() => {
+                    unit.reject(m)
+                    close()
+                  }}
                 >
-                  Explain grammar
-                </button>
-              )}
-              {canTutor(c) && (
-                <button
-                  className="outline"
-                  disabled={running}
-                  onClick={() =>
-                    ask(
-                      zh
-                        ? '請再給一個自然的例句。'
-                        : 'Give another natural example with a reading and translation.',
-                    )
-                  }
-                >
-                  Another example
+                  Restore original
                 </button>
               )}
             </div>
-            {verified !== undefined && (
-              <div className="source-line" role="status">
-                {verified
-                  ? 'The translation matches this dictionary form.'
-                  : 'Couldn’t verify this wording against the dictionary.'}
-                {!verified && (
-                  <button
-                    className="link"
-                    onClick={() => {
-                      unit.reject(m)
-                      close()
-                    }}
-                  >
-                    Restore original
-                  </button>
-                )}
-              </div>
-            )}
-            {canTutor(c) && (
-              <>
-                {!!history.length && (
-                  <div className="chat" ref={log} role="log">
-                    {history.map((v, i) => (
-                      <div className={v.role} key={i}>
-                        {v.content}
-                      </div>
-                    ))}
-                  </div>
-                )}
-                <form
-                  className="inline"
-                  onSubmit={(e) => {
-                    e.preventDefault()
-                    if (input.trim()) void ask(input.trim())
-                  }}
+          )}
+          {canTutor(c) && (
+            <>
+              {!!history.length && (
+                <div className="chat" ref={log} role="log">
+                  {history.map((v, i) => (
+                    <div className={v.role} key={i}>
+                      {v.content}
+                    </div>
+                  ))}
+                </div>
+              )}
+              <form
+                className="inline"
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  if (input.trim()) void ask(input.trim())
+                }}
+              >
+                <input
+                  type="text"
+                  aria-label="Ask tutor"
+                  placeholder={history.length ? 'Ask a follow-up…' : 'Ask about this expression…'}
+                  value={input}
+                  onChange={(e) => edit(e.target.value)}
+                  maxLength={360}
+                />
+                <button
+                  type="submit"
+                  aria-label="Send question"
+                  className="primary"
+                  disabled={running || !input.trim()}
                 >
-                  <input
-                    type="text"
-                    aria-label="Ask tutor"
-                    placeholder={history.length ? 'Ask a follow-up…' : 'Ask about this expression…'}
-                    value={input}
-                    onChange={(e) => edit(e.target.value)}
-                    maxLength={360}
-                  />
-                  <button
-                    type="submit"
-                    aria-label="Send question"
-                    className="primary"
-                    disabled={running || !input.trim()}
-                  >
-                    <Send size={17} />
-                  </button>
-                </form>
-                <small>AI answers can be inaccurate. Closing clears this conversation.</small>
-              </>
-            )}
-            {running && (
-              <div className="between" role="status">
-                Working with {engineName(c)}…
-                <button className="link" onClick={cancel}>
-                  Cancel
+                  <Send size={17} />
                 </button>
-              </div>
-            )}
-            {err && <small role="alert">{err}</small>}
-          </>
-        )}
+              </form>
+              <small>
+                {c.mode !== 'dictionary' && 'AI answers can be inaccurate. '}Closing clears this conversation.
+              </small>
+            </>
+          )}
+          {running && (
+            <div className="between" role="status">
+              Working with {engineName(c)}…
+              <button className="link" onClick={cancel}>
+                Cancel
+              </button>
+            </div>
+          )}
+          {err && <small role="alert">{err}</small>}
+        </>
       </div>
     </Dialog>
   )

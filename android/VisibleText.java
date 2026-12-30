@@ -23,14 +23,16 @@ final class VisibleText {
 
     static final class Row {
         final AccessibilityNodeInfo node;
-        final String text;
+        final String text, id, unit;
         final Rect bounds;
         private final String packageName;
         final int window;
 
-        Row(AccessibilityNodeInfo node, String text, String pkg) {
+        Row(AccessibilityNodeInfo node, String text, String pkg, Anchor anchor, String section) {
             this.node = node;
             this.text = text;
+            this.id = anchor.id;
+            this.unit = anchor.item != null ? anchor.item : section;
             this.packageName = pkg;
             window = node.getWindowId();
             bounds = new Rect();
@@ -69,6 +71,25 @@ final class VisibleText {
         }
     }
 
+    /** App-supplied identities survive scrolling even when a RecyclerView reuses its physical views. */
+    private static final class Anchor {
+        final String id, item, path;
+        Anchor(AccessibilityNodeInfo n, Anchor parent, int child) {
+            String unique = Build.VERSION.SDK_INT >= 33 ? n.getUniqueId() : null;
+            AccessibilityNodeInfo.CollectionItemInfo info = n.getCollectionItemInfo();
+            int window = n.getWindowId();
+            if (info != null && parent != null && info.getRowIndex() >= 0) {
+                String index = parent.id + "/" + info.getRowIndex() + "/" + info.getColumnIndex();
+                item = OverlayPolicy.rowId(window, unique, index, n.hashCode());
+                path = item;
+            } else {
+                item = parent == null ? null : parent.item;
+                path = item == null ? null : parent.path + "/" + child;
+            }
+            id = OverlayPolicy.rowId(window, unique, path, n.hashCode());
+        }
+    }
+
     private final List<AccessibilityNodeInfo> nodes = new ArrayList<>();
     final List<Row> rows = new ArrayList<>();
 
@@ -77,8 +98,10 @@ final class VisibleText {
         VisibleText page = new VisibleText();
         if (root == null) return null;
         page.nodes.add(root);
+        List<Anchor> anchors = new ArrayList<>();
         boolean retain = false;
         try {
+            anchors.add(new Anchor(root, null, 0));
             for (int i = 0; i < page.nodes.size(); i++) {
                 AccessibilityNodeInfo n = page.nodes.get(i);
                 if (n.getWindowId() != window || !app.contentEquals(n.getPackageName() == null ? "" : n.getPackageName())
@@ -86,11 +109,18 @@ final class VisibleText {
                 for (int j = 0; j < n.getChildCount(); j++) {
                     AccessibilityNodeInfo child = n.getChild(j);
                     if (child == null) return null;
-                    page.nodes.add(child);
+                    // Depth-first traversal keeps each feed item and heading with its descendants.
+                    page.nodes.add(i + 1 + j, child);
+                    anchors.add(i + 1 + j, new Anchor(child, anchors.get(i), j));
                 }
             }
             int length = 0;
-            for (AccessibilityNodeInfo n : page.nodes) {
+            String section = null;
+            for (int i = 0; i < page.nodes.size(); i++) {
+                AccessibilityNodeInfo n = page.nodes.get(i);
+                Anchor anchor = anchors.get(i);
+                if (Build.VERSION.SDK_INT >= 28 && n.isHeading() && anchor.item == null)
+                    section = "heading/" + anchor.id;
                 if (!eligible(n, app, window)) continue;
                 Rect bounds = new Rect();
                 n.getBoundsInScreen(bounds);
@@ -103,7 +133,7 @@ final class VisibleText {
                 if (OverlayPolicy.sensitive(text)) return null;
                 if (text.trim().length() < 10 || text.contains("https://") || text.contains("http://")) continue;
                 if (length + text.length() > TEXT_CAP || page.rows.size() >= 24) continue;
-                page.rows.add(new Row(n, text, app));
+                page.rows.add(new Row(n, text, app, anchor, section));
                 length += text.length();
             }
             if (page.rows.isEmpty()) return null;
@@ -132,10 +162,7 @@ final class VisibleText {
     JSONArray payload() throws JSONException {
         JSONArray list = new JSONArray();
         for (Row row : rows) {
-            // The fingerprint has no lifetime beyond this service's in-memory unit cache.
-            String id = row.window + "/" + row.text.length() + "/" + row.text.hashCode() + "/" +
-                new StringBuilder(row.text).reverse().toString().hashCode();
-            list.put(new JSONObject().put("id", id).put("text", row.text));
+            list.put(new JSONObject().put("id", row.id).put("unit", row.unit).put("text", row.text));
         }
         return list;
     }

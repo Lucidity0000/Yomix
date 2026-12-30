@@ -282,3 +282,21 @@
 落下	1	act of falling	墜落
 虫	1	insect	昆蟲
 蝙蝠	1	bat	蝙蝠
+# Disambiguate common Taiwanese Mandarin phrases with misleading shared English glosses.
+労る	2	to tend to	悉心照料
+暮らす	2	to make a living	謀生
+改訂	1	revision	修訂
+愛着	1	attachment	依戀
+主任	1	chief	主任
+真正	1	true	真正的
+正しい	1	correct	正確的
+助ける	4	to facilitate	有助於
+気が向く	1	to feel like	有興致
+詰まらなそう	1	looks bored	看起來很無聊
+手伝う	1	to assist	協助
+変える	1	to alter	修改
+のち	1	afterwards	其後
+どなり散らす	1	to rant	大喊大叫
+たがる	1	to show signs of wanting	表現出想要的樣子
+変わる	1	to vary	有所變化
+手を貸す	1	to lend a hand	搭把手

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and verify a local debug-only APK from the production web bundle."""
+"""Build and verify offline and opt-in network debug APKs from the production web bundle."""
 from hashlib import sha256
 import re
 from pathlib import Path
@@ -76,10 +76,6 @@ def build(work):
     icon.parent.mkdir(parents=True)
     shutil.copy(DIST / 'icon-192.png', icon)
     run(aapt, 'compile', '--dir', work / 'res', '-o', work / 'res.zip')
-    unsigned = work / 'unsigned.apk'
-    run(aapt, 'link', '-o', unsigned, '-I', platform, '--manifest', SOURCE / 'AndroidManifest.xml',
-        '-A', work / 'web', work / 'res.zip')
-
     checks = work / 'checks'
     run('java', '-jar', compiler, '-proc:none', '-17', '-d', checks,
         SOURCE / 'OverlayPolicy.java', SOURCE / 'test/PolicyTest.java')
@@ -88,8 +84,6 @@ def build(work):
     run('java', '-jar', compiler, '-proc:none', '-1.8', '-cp', platform, '-d', classes, *(x for x in SOURCE.glob('*.java') if x.name != 'SignDebug.java'))
     run('java', '-cp', r8, 'com.android.tools.r8.D8', '--debug', '--min-api', 26,
         '--lib', platform, '--output', work, *classes.rglob('*.class'))
-    with ZipFile(unsigned, 'a') as apk:
-        apk.write(work / 'classes.dex', 'classes.dex', compress_type=ZIP_DEFLATED)
     key = OUTPUT / 'yomu-debug.p12'
     if not key.exists():
         run('keytool', '-genkeypair', '-keystore', key, '-storetype', 'PKCS12', '-storepass', 'android',
@@ -98,7 +92,31 @@ def build(work):
         key.chmod(0o600)
     signer = work / 'signer'
     run('java', '-jar', compiler, '-proc:none', '-17', '-cp', apksig, '-d', signer, SOURCE / 'SignDebug.java')
-    target = OUTPUT / 'Yomu-debug.apk'
+    for network in (False, True):
+        package(work, aapt, platform, key, signer, apksig, network)
+
+
+def package(work, aapt, platform, key, signer, apksig, network):
+    target = OUTPUT / ('Yomu-network-debug.apk' if network else 'Yomu-debug.apk')
+    source = SOURCE / 'AndroidManifest.xml'
+    if network:
+        xml = source.read_text(encoding='utf-8')
+        xml = xml.replace('package="app.yomu.reader.debug"', 'package="app.yomu.reader.network.debug"')
+        xml = xml.replace('android:name=".', 'android:name="app.yomu.reader.debug.')
+        xml = xml.replace('android:label="Yomu', 'android:label="Yomu online')
+        xml = xml.replace('<application ', '<uses-permission android:name="android.permission.INTERNET" />\n    <application ')
+        source = work / 'AndroidManifest.xml'
+        source.write_text(xml, encoding='utf-8')
+        index = work / 'web/index.html'
+        html = index.read_text(encoding='utf-8')
+        html = html.replace('<head>', '<head><meta name="yomu-network" content="opt-in">')
+        html = html.replace("connect-src 'self' blob: data:;", "connect-src 'self' blob: data: https:;")
+        index.write_text(html, encoding='utf-8')
+    unsigned = work / target.name
+    run(aapt, 'link', '-o', unsigned, '-I', platform, '--manifest', source,
+        '-A', work / 'web', work / 'res.zip')
+    with ZipFile(unsigned, 'a') as apk:
+        apk.write(work / 'classes.dex', 'classes.dex', compress_type=ZIP_DEFLATED)
     run('java', '-cp', f'{signer}:{apksig}', 'SignDebug', key, unsigned, target)
     with ZipFile(target) as apk:
         names = set(apk.namelist())
@@ -114,7 +132,8 @@ def build(work):
             if resources.compress_type or (data.tell() + name_size + extra_size) % 4:
                 raise ValueError('APK resources must be stored and aligned')
     permissions = subprocess.check_output([aapt,'dump','permissions',target], text=True)
-    if 'uses-permission' in permissions:
+    grants = [line for line in permissions.splitlines() if 'uses-permission' in line]
+    if len(grants) != int(network) or network and 'android.permission.INTERNET' not in grants[0]:
         raise ValueError('Unexpected Android permissions')
     manifest = subprocess.check_output([aapt, 'dump', 'xmltree', target, '--file', 'AndroidManifest.xml'], text=True)
     required = ['.ReaderActivity', 'android.intent.action.MAIN', 'android.intent.action.SEND',
@@ -122,7 +141,10 @@ def build(work):
                 'android.permission.BIND_ACCESSIBILITY_SERVICE', 'android.accessibilityservice.AccessibilityService']
     if not all(value in manifest for value in required):
         raise ValueError('Missing launcher or Android share intent')
-    print(permissions.strip(), '· share and protected accessibility service found · no uses-permission grants')
+    app_id = 'app.yomu.reader.network.debug' if network else 'app.yomu.reader.debug'
+    if app_id not in manifest or '2.1-debug' not in manifest:
+        raise ValueError('Unexpected app package or version')
+    print(target.name, permissions.strip(), '· share and protected accessibility service found')
 
 
 if __name__ == '__main__':

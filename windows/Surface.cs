@@ -36,16 +36,20 @@ internal static class Native
     }
 }
 
-internal sealed record Profile(string? Language, string? Register, int? Density, string? Length, string? Topic);
+internal sealed record Profile(string? Language, string? Register, int? Density, string[]? Kinds, string[]? Topics, string? Min, string? Max, long? Limit, long? Finite);
 internal sealed record Grant(int Pid, long Started, string Path)
 {
     internal Profile? Profile;
     internal bool Automatic;
     internal bool Paused;
     internal string Name => System.IO.Path.GetFileName(Path);
-    public bool Current(nint hwnd)
+    internal string Scope => $"{Pid}:{Started}:";
+    public bool Current(nint hwnd) => hwnd == Native.GetForegroundWindow() && Owns(hwnd);
+    // Metadata only. A keyboard panel can display already acknowledged terms while
+    // Yomu owns focus. Only Current() authorizes reading any document content.
+    public bool Owns(nint hwnd) => hwnd != 0 && Native.ProcessId(hwnd) == Pid && !Paused && Alive();
+    public bool Alive()
     {
-        if (hwnd == 0 || hwnd != Native.GetForegroundWindow() || Native.ProcessId(hwnd) != Pid || Paused) return false;
         try
         {
             using var process = Process.GetProcessById(Pid);
@@ -145,6 +149,8 @@ internal static class Surface
         if (visible.IsEmpty || pattern.GetSelection().Any(r => r.CompareEndpoints(TextPatternRangeEndpoint.Start, r, TextPatternRangeEndpoint.End) != 0))
             return null;
         var id = string.Join("-", element.GetRuntimeId());
+        var document = pattern.DocumentRange;
+        int title = AutomationElement.FromHandle(hwnd).Current.Name.GetHashCode();
         var items = new List<Slice>();
         var tag = new HashCode();
         var seen = new HashSet<string>();
@@ -156,6 +162,12 @@ internal static class Surface
             var paragraph = view.Clone();
             paragraph.MoveEndpointByRange(end, paragraph, start);
             paragraph.ExpandToEnclosingUnit(TextUnit.Paragraph);
+            // Ask UIA for a structural position without accessing off-screen text.
+            // A content hash alone merges repeated paragraphs in the same document.
+            // Providers without reliable paragraph coordinates use the selection reader.
+            var origin = paragraph.Clone();
+            int ordinal = -origin.MoveEndpointByUnit(start, TextUnit.Paragraph, -1000000);
+            if (ordinal < 0 || origin.CompareEndpoints(start, document, start) != 0) continue;
             for (int line = 0; line < 36 && items.Count < 16 && remaining > 0; line++)
             {
                 if (stale() || paragraph.CompareEndpoints(start, view, end) >= 0) break;
@@ -170,7 +182,7 @@ internal static class Surface
                         if (text.Length <= remaining && Matches(text))
                         {
                             // Revision identifiers last only for this process and are never saved.
-                            string unit = $"{hwnd}:{id}:{text.Length}:{text.GetHashCode():X}";
+                            string unit = $"{grant.Scope}{hwnd}:{id}:{title:X}:{ordinal}:{text.Length}:{text.GetHashCode():X}";
                             if (seen.Add(unit))
                             {
                                 tag.Add(unit);
@@ -182,7 +194,8 @@ internal static class Surface
                     }
                 }
                 var old = paragraph.Clone();
-                if (paragraph.Move(TextUnit.Paragraph, 1) <= 0 || paragraph.CompareEndpoints(start, old, start) <= 0) break;
+                if (paragraph.Move(TextUnit.Paragraph, 1) != 1 || paragraph.CompareEndpoints(start, old, start) <= 0) break;
+                ordinal++;
             }
         }
         return items.Count > 0 && Safe(grant, hwnd) ? new Page(hwnd, grant, tag.ToHashCode().ToString(), items) : null;

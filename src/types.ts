@@ -11,6 +11,7 @@ export interface Entry {
   reading: string // base
   level: Level | 'Unrated'
   extended?: boolean
+  uncertainChinese?: boolean
   noun?: boolean
   kind: Kind
   source: Record<Lang, string[]> // exact source strings, en case insensitive
@@ -49,6 +50,7 @@ export type Match = {
   start: number
   end: number
   sentence: number
+  alternatives?: Entry[]
   entry: Entry
 }
 export interface Site {
@@ -56,6 +58,7 @@ export interface Site {
   profile?: Partial<Preferences>
 }
 export interface State extends Learning {
+  eraseRevision?: number
   prefs: Preferences
   language: Lang
   explainLang: Lang | 'source'
@@ -95,4 +98,72 @@ export const initialState: State = {
   easy: {},
   saved: {},
   wishlist: [],
+}
+
+function positive(n: unknown): n is number {
+  return Number.isSafeInteger(n) && Number(n) > 0
+}
+function record(value: unknown) {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
+}
+function strings(list: unknown): string[] {
+  return Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : []
+}
+function preferences(value: Partial<Preferences> | undefined, defaults: Preferences): Preferences {
+  const min = value?.min && levels.includes(value.min) ? value.min : defaults.min
+  const max = value?.max && levels.includes(value.max) ? value.max : defaults.max
+  const kinds = strings(value?.kinds).filter((k): k is Kind => ['word', 'expression', 'clause'].includes(k))
+  const limit = value?.limit === null || positive(value?.limit) ? value.limit : defaults.limit
+  return {
+    min,
+    max: levels.indexOf(max) < levels.indexOf(min) ? min : max,
+    kinds: kinds.length ? [...new Set(kinds)] : defaults.kinds,
+    limit,
+    finite: limit ?? (positive(value?.finite) ? value.finite : defaults.finite),
+    density:
+      typeof value?.density === 'number' && Number.isFinite(value.density)
+        ? Math.max(5, Math.min(30, Math.round(value.density)))
+        : defaults.density,
+    register:
+      value?.register && ['neutral', 'casual', 'polite', 'formal'].includes(value.register)
+        ? value.register
+        : defaults.register,
+    topics: Array.isArray(value?.topics) ? strings(value.topics) : defaults.topics,
+  }
+}
+// Normalize old or partial records at each storage boundary. Never widen an
+// inverted range left by an earlier adaptive suggestion.
+export function normalizeState(value?: Partial<State> | null): State {
+  const s = { ...initialState, ...value }
+  s.eraseRevision = positive(s.eraseRevision) ? s.eraseRevision : 0
+  s.prefs = preferences(s.prefs, initialState.prefs)
+  s.sites = { ...initialState.sites }
+  if (value?.sites && record(value.sites))
+    for (const [host, site] of Object.entries(value.sites)) {
+      if (!record(site) || host === '__proto__') continue
+      const status = ['enabled', 'paused', 'excluded'].includes(site.status) ? site.status : 'paused'
+      const profile = site.profile
+      if (!profile || !record(profile)) {
+        s.sites[host] = { status }
+        continue
+      }
+      const normalized = preferences(profile, s.prefs)
+      // Preserve inheritance of global fields when a site overrides only some.
+      const partial = Object.fromEntries(
+        Object.entries(normalized).filter(([k]) => Object.hasOwn(profile, k)),
+      )
+      if (profile.min || profile.max) {
+        if (normalized.max !== (profile.max ?? s.prefs.max)) partial.max = normalized.max
+      }
+      s.sites[host] = { status, profile: partial }
+    }
+  s.wishlist = strings(s.wishlist)
+  if (!record(s.history)) s.history = {}
+  if (!record(s.saved)) s.saved = {}
+  if (!record(s.easy)) s.easy = {}
+  if (!['zh', 'en'].includes(s.language)) s.language = initialState.language
+  if (!['zh', 'en', 'source'].includes(s.explainLang)) s.explainLang = initialState.explainLang
+  if (typeof s.shortcut !== 'string' || !s.shortcut) s.shortcut = initialState.shortcut
+  if (!Number.isFinite(s.size) || s.size < 15 || s.size > 31) s.size = initialState.size
+  return s
 }

@@ -1,10 +1,12 @@
-import { initialState, type State, type Site, type Lang } from '../src/types'
+import { initialState, normalizeState, type State, type Site, type Lang } from '../src/types'
 
 export const key = 'yomu-v1'
 export function read(): Promise<State> {
   return chrome.storage.local
     .get(key)
-    .then((result) => (result[key] as State | undefined) ?? structuredClone(initialState))
+    .then((result) =>
+      normalizeState((result[key] as Partial<State> | undefined) ?? structuredClone(initialState)),
+    )
 }
 export type Action =
   | { type: 'lookup'; id: string; newPost: boolean }

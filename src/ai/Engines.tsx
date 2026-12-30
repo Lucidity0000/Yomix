@@ -16,6 +16,7 @@ import { android, notify, useData } from '../store'
 import { models, modelIds, install, installed, modelSize, remove, type ModelId } from './models'
 import { useEngine, selectEngine, basic, engineName, type Source } from './service'
 
+const network = !android || !!document.querySelector('meta[name="yomu-network"][content="opt-in"]')
 export function Engines() {
   const c = useEngine()
   const [files, setFiles] = useState<ModelId[]>([])
@@ -172,7 +173,7 @@ export function Engines() {
                   </>
                 ) : (
                   <>
-                    {!android && (
+                    {network && (
                       <button className="outline" disabled={!!busy} onClick={() => show(id)}>
                         <Download size={16} />
                         Download
@@ -194,8 +195,8 @@ export function Engines() {
           <div>
             <b>Check context while reading</b>
             <small>
-              Use the local model on new dictionary matches without JLPT ratings. Unverified matches stay in
-              the original language. Battery saver disables background checks.
+              Use the local model to verify visible matches in the selected JLPT range. Unverified matches
+              stay in the original language. Battery saver disables background checks.
             </small>
           </div>
           <Switch
@@ -226,6 +227,10 @@ export function Engines() {
               Connect
             </button>
           </div>
+        </>
+      )}
+      {network && (
+        <>
           <div className="row">
             <div>
               <b>Cloud translation and tutor</b>
@@ -291,7 +296,9 @@ export function Engines() {
                       Model files and terms ↗
                     </a>
                   ) : (
-                    <small>huggingface.co/{models[localId].repo}</small>
+                    <small style={{ userSelect: 'text', overflowWrap: 'anywhere' }}>
+                      https://huggingface.co/{models[localId].repo}/tree/{models[localId].revision}
+                    </small>
                   )}
                   <label className="inline">
                     <input type="checkbox" checked={consent} onChange={(e) => agree(e.target.checked)} />

@@ -1,7 +1,7 @@
 {
   "name": "yomu-language-overlay",
   "private": true,
-  "version": "2.0.0",
+  "version": "2.1.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -9,7 +9,7 @@
     "extension": "npm run build",
     "test": "node --import tsx --test test/*.test.ts",
     "preview": "vite preview --strictPort --host 0.0.0.0 --port 3000",
-    "test:ui": "node --import tsx test/reader.mjs && node extension/smoke.mjs && node test/features.mjs",
+    "test:ui": "node --import tsx test/reader.mjs && node extension/smoke.mjs && node test/features.mjs && node test/bugs.mjs",
     "test:model": "node test/local-model.mjs",
     "benchmark": "node --import tsx scripts/benchmark.ts",
     "prebuild": "node scripts/assets.mjs",

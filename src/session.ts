@@ -3,6 +3,8 @@ import type { Match, Lang, State } from './types'
 import { lookup, rejectionKey, sample } from './engine'
 import { change, notify } from './store'
 
+import { Sections } from './sections'
+
 export class Unit {
   private plan = ''
   private matches: Match[] = []
@@ -11,25 +13,37 @@ export class Unit {
   appeared = new Set<number>()
   hidden = new Set<string>()
   rejected = new Set<string>()
-  explained = new Map<number, Set<string>>()
-  studied = new Set<string>()
+  readonly sections: Sections
   constructor(
     readonly text: string,
     readonly lang: Lang,
     readonly id: string,
-  ) {}
-
-  get count() {
-    return Array.from(this.explained.values()).filter((ids) => ids.size).length
+    article = false,
+  ) {
+    this.sections = new Sections(text, article)
   }
-  getMatches(state: State) {
+  get count() {
+    return this.sections.count
+  }
+  getMatches(state: State, contextual = false) {
     if (state.paused || state.sites.reader?.status !== 'enabled') return []
     const { min, max, kinds, topics, density, register } = state.prefs
-    const next = JSON.stringify([min, max, kinds, topics, density, register, state.wishlist, state.reverse])
+    const next = JSON.stringify([
+      min,
+      max,
+      kinds,
+      topics,
+      density,
+      register,
+      state.wishlist,
+      state.reverse,
+      contextual,
+    ])
     if (next !== this.plan) {
       this.plan = next
       this.matches = sample(this.text, this.lang, state.prefs, state, {
         seed: this.id,
+        contextual,
         rejected: this.rejected,
       })
       this.recall = recallOpportunities(this.matches, state, this.id)
@@ -42,17 +56,24 @@ export class Unit {
       return !wasRejected(this.text, m, this.lang) && !this.rejected.has(key) && !this.hidden.has(key)
     })
   }
+  resolve(m: Match, entry: Match['entry']) {
+    if (m.entry === entry) return true
+    const replacement = { ...m, entry }
+    const key = rejectionKey(replacement)
+    if (this.rejected.has(key) || this.hidden.has(key) || wasRejected(this.text, replacement, this.lang))
+      return false
+    // Recall prompts are tied to the original sense.
+    this.recall.delete(m.start)
+    m.entry = entry
+    return true
+  }
   reject(m: Match) {
     rememberRejection(this.text, m, this.lang)
     this.rejected.add(rejectionKey(m))
   }
   explain(m: Match) {
     const id = m.entry.id
-    const ids = this.explained.get(m.sentence) ?? new Set<string>()
-    ids.add(id)
-    this.explained.set(m.sentence, ids)
-    const first = !this.studied.has(id)
-    this.studied.add(id)
+    const first = this.sections.explain(m)
     void change((s) => ({ history: { ...s.history, [id]: lookup(s.history[id], first) } }))
   }
   master(m: Match) {
@@ -64,7 +85,7 @@ export class Unit {
     void change(
       (s) => ({ easy: { ...s.easy, [id]: s.easy[id] ?? { date, ja } } }),
       () => {
-        const contributions = Array.from(this.explained.values()).filter((set) => set.delete(id))
+        const recover = this.sections.remove(id)
         suppressed.forEach((x) => this.hidden.add(rejectionKey(x)))
         notify(base + ' marked Too easy', () => {
           void change(
@@ -74,7 +95,7 @@ export class Unit {
               return { easy }
             },
             () => {
-              contributions.forEach((set) => set.add(id))
+              recover()
               suppressed.forEach((x) => this.hidden.delete(rejectionKey(x)))
             },
           )

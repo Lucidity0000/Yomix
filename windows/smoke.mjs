@@ -69,7 +69,16 @@ try {
     )
     return page.evaluate((n) => window.requests.find((q) => q.type === 'response' && q.request === n), id)
   }
-  const words = async () => (await ask({ type: 'analyze', text: source })).words
+  const acknowledge = (unit, result, placed = result.words) =>
+    page.evaluate(
+      (visible) => window.deliver({ type: 'shown', visible }),
+      placed.map(({ key }) => ({ unit, key, analysis: result.request })),
+    )
+  const words = async () => {
+    const result = await ask({ type: 'analyze', text: source })
+    await acknowledge(unit, result)
+    return result.words
+  }
   const first = await words()
   assert(first.length > 0)
   assert.deepEqual(await words(), first)
@@ -97,6 +106,54 @@ try {
   )
   const repeat = await ask({ type: 'analyze', unit: 'reflow', text: source, profile: { density: 30 } })
   assert(!repeat.words.some((w) => w.ja === ja))
+
+  // A UIA proposal may be clipped or stale. Only successful placements in
+  // the latest snapshot can be clicked or survive a paragraph's sentence cap.
+  await change({ eraseRevision: Date.now(), history: {}, easy: {} })
+  const paragraph = {
+    type: 'analyze',
+    unit: '42:501:doc:0',
+    text: 'The train arrived. I took the bus. A train. A bus. '.repeat(8),
+    profile: { density: 30, min: 'N5', max: 'N5', kinds: ['word'], topics: ['Travel', 'Culture'], limit: 1 },
+  }
+  const stale = await ask(paragraph)
+  const plan = await ask(paragraph)
+  assert(plan.words.length > 1 && plan.words.every((w) => w.level === 'N5'))
+  await acknowledge(paragraph.unit, stale)
+  const explain = { type: 'action', unit: paragraph.unit, key: plan.words[0].key, command: 'explain' }
+  assert((await ask(explain)).error)
+  const placed = plan.words.slice(0, 1)
+  await acknowledge(paragraph.unit, plan, placed)
+  assert((await ask({ ...explain, key: plan.words[1].key })).error)
+  assert.equal((await ask(explain)).error, undefined)
+  assert.deepEqual((await ask(paragraph)).words, placed)
+  // Identical text at another ordinal has an independent counter.
+  const twin = { ...paragraph, unit: '42:501:doc:1' }
+  assert((await ask(twin)).words.length > 1)
+  const override = (profile) => ask({ ...paragraph, profile: { ...paragraph.profile, ...profile } })
+  assert.deepEqual((await override({ limit: 0 })).words, plan.words)
+  assert.deepEqual((await override({ limit: 25 })).words, plan.words)
+  assert.deepEqual((await override({ kinds: ['clause'] })).words, [])
+  assert.deepEqual((await override({ min: 'N1', max: 'N1' })).words, [])
+  assert.deepEqual((await ask(paragraph)).words, placed)
+  const discard = (revoked) =>
+    page.evaluate((revoked) => window.deliver({ type: 'discard', revoked }), revoked)
+  await discard(['8:901:'])
+  assert.deepEqual((await ask(paragraph)).words, placed)
+  await discard(['42:501:'])
+  const reopened = await ask(paragraph)
+  assert(reopened.words.length > 1)
+  await acknowledge(paragraph.unit, reopened)
+  // The first strip's correction must never log a lookup.
+  const beforeCorrection = await state()
+  assert.equal((await ask({ ...explain, command: 'reject', text: paragraph.text })).error, undefined)
+  assert.deepEqual(await state(), beforeCorrection)
+  assert(!(await ask(paragraph)).words.some((w) => w.key === explain.key))
+  await change({ eraseRevision: Date.now(), history: {}, easy: {} })
+  assert((await ask(explain)).error)
+  assert.deepEqual((await ask(paragraph)).words, plan.words)
+  assert.deepEqual((await state()).history, {})
+
   const zh = await ask({
     type: 'analyze',
     unit: 'profile-1',
@@ -105,6 +162,7 @@ try {
   })
   assert(zh.words.some((w) => w.ja === '間に合った'))
   assert.equal((await state()).language, 'en')
+  await acknowledge('profile-1', zh)
   const saved = await state()
   await page.evaluate(() => {
     Storage.prototype.setItem = () => {
@@ -112,16 +170,18 @@ try {
     }
   })
   const failure = await ask({ type: 'action', unit: 'profile-1', key: zh.words[0].key, command: 'master' })
-  assert(failure.error)
+  assert.match(failure.error, /Could not save/)
   assert.deepEqual(await state(), saved)
   await page.reload()
   await page.waitForFunction(() => window.requests.some((q) => q.type === 'status' && !q.paused))
   await change({ paused: true })
   assert.deepEqual(await words(), [])
+  await change({ paused: false })
+  assert((await words()).length > 0)
   assert.ok(!JSON.stringify(await state()).includes('My friend took'))
   assert.deepEqual(errors, [])
   console.log(
-    'PASS — desktop bridge, app picker signal, Chinese selection, persistent learning, undo, correction, pause and offline behavior',
+    'PASS — desktop bridge, app picker, Chinese selection, profiles, stale placements, per-paragraph caps, undo, correction, erasure, revocation, pause, resume and offline behavior',
   )
 } finally {
   await browser.close()

@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import { initialState } from './types'
+import { initialState, normalizeState } from './types'
 import type { State, Entry } from './types'
 
 export const android = location.hostname === 'appassets.androidplatform.net'
@@ -15,7 +15,7 @@ function subscribe(callback: () => void) {
 function refresh() {
   listeners.forEach((f) => f())
 }
-let data = initialState
+let data = normalizeState(initialState)
 export const useData = () => useSyncExternalStore(subscribe, () => data)
 interface Toast {
   message: string
@@ -40,7 +40,7 @@ async function read(): Promise<State> {
   const value = extension
     ? (await chrome.storage.local.get(key))[key]
     : JSON.parse(localStorage.getItem(key) ?? 'null')
-  return { ...initialState, ...value }
+  return normalizeState(value as State)
 }
 export async function init() {
   try {
@@ -51,7 +51,7 @@ export async function init() {
   if (extension) {
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area === 'local' && changes[key]) {
-        data = { ...initialState, ...(changes[key].newValue as State) }
+        data = normalizeState(changes[key].newValue as State)
         refresh()
       }
     })
@@ -66,16 +66,22 @@ export async function init() {
 }
 type Change = Partial<State> | ((s: State) => Partial<State>)
 export async function change(patch: Change, done?: () => void) {
+  const epoch = data.eraseRevision
   const apply = async () => {
     const before = await read()
-    const after = { ...before, ...(typeof patch === 'function' ? patch(before) : patch) }
+    if (before.eraseRevision !== epoch) {
+      data = before
+      dismiss()
+      return false
+    }
+    const after = normalizeState({ ...before, ...(typeof patch === 'function' ? patch(before) : patch) })
     if (extension) await chrome.storage.local.set({ [key]: after })
     else localStorage.setItem(key, JSON.stringify(after))
     data = after
+    return true
   }
   try {
-    if (navigator.locks) await navigator.locks.request(key, apply)
-    else await apply()
+    if (!(await (navigator.locks ? navigator.locks.request(key, apply) : apply()))) return false
   } catch {
     notify('Couldn’t save changes. Your previous data is intact.', () => void change(patch, done), 'Retry')
     return false

@@ -15,6 +15,7 @@ type Row = [
   sentenceId: number,
   example: string,
   author: string,
+  confidence: string,
 ]
 
 // POS tags come from the specific JMdict sense. A bilingual hint is shared by
@@ -97,24 +98,53 @@ export function expandDictionary(): Entry[] {
   const bytes = new Uint8Array(binary.length)
   for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i)
   const rows: Row[] = JSON.parse(strFromU8(unzlibSync(bytes)))
-  return rows.map(([sequence, sense, ja, reading, level, group, en, zh, sentence, example, author]) => {
-    const kana = reading.replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 96))
-    return {
-      id: `jm-${sequence}-${sense}`,
-      extended: true,
-      noun: group === 'noun' || group === 'suru',
-      ja,
-      kana,
-      base: ja,
-      reading: kana,
-      level: level ? (`N${level}` as Level) : 'Unrated',
-      kind: group === 'phrase' ? 'expression' : 'word',
-      source: { en: [en], zh: [zh] },
-      meaning: { en: en[0].toUpperCase() + en.slice(1), zh },
-      note: hint(group, ja),
-      topic: topics.find(([, test]) => test.test(en))?.[0] ?? 'Daily life',
-      example,
-      exampleCredit: `Tatoeba #${sentence}${author ? ' · ' + author : ''}`,
-    }
-  })
+  return rows.map(
+    ([sequence, sense, ja, reading, level, group, en, zh, sentence, example, author, confidence]) => {
+      const kana = reading.replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 96))
+      const entry: Entry = {
+        uncertainChinese: confidence === 'gloss',
+        id: `jm-${sequence}-${sense}`,
+        extended: true,
+        noun: group === 'noun' || group === 'suru',
+        ja,
+        kana,
+        base: ja,
+        reading: kana,
+        level: level ? (`N${level}` as Level) : 'Unrated',
+        kind: group === 'phrase' ? 'expression' : 'word',
+        source: { en: [en], zh: [zh] },
+        meaning: { en: en[0].toUpperCase() + en.slice(1), zh },
+        note: hint(group, ja),
+        topic: topics.find(([, test]) => test.test(en))?.[0] ?? 'Daily life',
+        example,
+        exampleCredit: `Tatoeba #${sentence}${author ? ' · ' + author : ''}`,
+      }
+      // Extra vetted everyday senses. Keep the same IDs as earlier releases.
+      switch (entry.id) {
+        case 'jm-1277450-1':
+          entry.source.en.push('like', 'likes', 'to like')
+          entry.source.zh.push('喜歡', '喜愛')
+          entry.meaning = { en: 'To like, to be fond of', zh: '喜歡、喜愛' }
+          entry.note = {
+            en: '好き is a な-adjective. Use が for the thing you like, as in 猫が好きです.',
+            zh: '好き 是な形容詞。喜歡的對象用 が 標示，例如 猫が好きです。',
+          }
+          break
+        case 'jm-1328190-1':
+          entry.source.en.push('to help')
+          entry.source.zh.push('幫忙')
+          break
+        case 'jm-1510650-1':
+          entry.source.en.push('to change')
+          entry.source.zh.push('改變')
+          break
+      }
+      if (entry.uncertainChinese)
+        entry.note = {
+          en: entry.note.en + ' The Chinese gloss is approximate and excluded from automatic matching.',
+          zh: entry.note.zh + ' 中文釋義僅供參考，不用於自動配對。',
+        }
+      return entry
+    },
+  )
 }

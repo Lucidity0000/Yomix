@@ -3,6 +3,7 @@ package app.yomu.reader.debug;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.TextUtils;
@@ -21,7 +22,19 @@ public final class ReaderActivity extends Activity {
     private WebView reader;
     private boolean clearPrevious;
 
+    private void deviceTheme(Configuration config) {
+        // WebView derives prefers-color-scheme from the Activity theme on newer Android.
+        boolean dark = (config.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        setTheme(dark ? android.R.style.Theme_Material_NoActionBar : android.R.style.Theme_Material_Light_NoActionBar);
+    }
+
+    @Override public void onConfigurationChanged(Configuration config) {
+        deviceTheme(config);
+        super.onConfigurationChanged(config);
+    }
+
     @Override protected void onCreate(Bundle bundle) {
+        deviceTheme(getResources().getConfiguration());
         super.onCreate(bundle);
         reader = LocalPage.make(this, new LocalClient());
         reader.setWebChromeClient(new FilePicker());

@@ -268,6 +268,9 @@ def ranked_candidates(curated):
     reserved_en = {alias.lower() for item in curated for alias in item['source']['en']}
     reserved_zh = {alias for item in curated for alias in item['source']['zh']}
     reserved_ja = {item['base'] for item in curated} | {item['ja'] for item in curated}
+    # Additional aliases of stable, curated JMdict senses in src/lexicon.ts.
+    reserved_en.update(['like','likes','to like','to help','to change'])
+    reserved_zh.update(['喜歡','喜愛','幫忙','改變'])
     overrides = {}
     for line in (HERE / 'preferred.tsv').read_text(encoding='utf8').splitlines():
         if line.startswith('#') or not line:
@@ -347,7 +350,7 @@ def ranked_candidates(curated):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--refresh', action='store_true', help='Use newer snapshots and update digests')
-    parser.add_argument('--count', default=10000, type=int)
+    parser.add_argument('--count', default=10020, type=int)
     args = parser.parse_args()
     fetch(args.refresh)
     # Permit bootstrapping a checkout without a previous generated module.
@@ -368,7 +371,7 @@ def main():
             continue
         used.update(keys)
         reasons[confidence] += 1
-        result.append([int(eid), num, ja, kana, level or 0, group, en, zh, int(tid), sentence, author])
+        result.append([int(eid), num, ja, kana, level or 0, group, en, zh, int(tid), sentence, author, confidence])
         if len(result) == args.count:
             break
     print('Entries:', len(result), 'levels:', Counter(r[4] for r in result), 'evidence:', reasons)

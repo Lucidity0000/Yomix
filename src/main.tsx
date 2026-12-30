@@ -114,14 +114,24 @@ function App() {
     if (lang !== story.lang) load(samples[lang].find((it) => it.id === story.id) ?? { ...story, lang })
     else if (lang !== s.language) change({ language: lang })
   }
+  const previousErase = useRef(s.eraseRevision)
+  useEffect(() => {
+    if (previousErase.current === s.eraseRevision) return
+    previousErase.current = s.eraseRevision
+    units.current.clear()
+    resetCorrections()
+    clearResults()
+    open((current) => makeDocument(current.story))
+    notify('Learning data erased')
+  }, [s.eraseRevision])
   function erase() {
-    change({ history: {}, easy: {}, saved: {}, wishlist: [] }, () => {
-      units.current.clear()
-      resetCorrections()
-      clearResults()
-      open(makeDocument(doc.story))
-      notify('Learning data erased')
-    })
+    void change((old) => ({
+      history: {},
+      easy: {},
+      saved: {},
+      wishlist: [],
+      eraseRevision: (old.eraseRevision ?? 0) + 1,
+    }))
   }
   return (
     <>
@@ -155,7 +165,7 @@ function App() {
       <div className="frame">
         {page === 'Reader' ? (
           <Reader
-            key={doc.story.id + doc.story.lang}
+            key={doc.story.id + doc.story.lang + s.eraseRevision}
             doc={doc}
             load={load}
             settings={(t) => go('Settings', t ?? 'Reading')}

@@ -44,6 +44,9 @@ try {
       changes = []
     const local = {}
     const noop = { addListener() {} }
+    window.granted = true
+    window.supply = Object.assign(new EventTarget(), { charging: true, level: 0.1 })
+    Object.defineProperty(navigator, 'getBattery', { value: async () => supply })
     Object.assign(window.chrome, {
       runtime: {
         id: 'test',
@@ -59,7 +62,7 @@ try {
       },
       extension: { inIncognitoContext: false },
       permissions: {
-        getAll: async () => ({ origins: ['http://localhost/*'] }),
+        getAll: async () => ({ origins: granted ? ['http://localhost/*'] : [] }),
         onAdded: noop,
         onRemoved: noop,
       },
@@ -103,7 +106,7 @@ try {
       selection.selectAllChildren(document.querySelector(selector))
       return new Promise((resolve) => messages[1]({ manual: true }, { id: 'test' }, resolve))
     }
-    window.state = () => local['yomu-v1']
+    window.state = () => structuredClone(local['yomu-v1'])
   })
   await page.addScriptTag({ path: join(dir, 'worker.js') })
   await page.addScriptTag({ path: join(dir, 'content.js') })
@@ -227,6 +230,261 @@ try {
   })
   await page.locator('.reader .token').first().waitFor()
   assert.ok(await page.locator('.reader p').evaluate((p) => p.scrollTop > 0))
+  // A reader running in another tab can erase learning while an explanation
+  // or Undo offer is open. The active post should start over immediately.
+  await page.evaluate(async () => {
+    window.update = async (edit) => {
+      const value = structuredClone(state())
+      edit(value)
+      await chrome.storage.local.set({ 'yomu-v1': value })
+    }
+    window.erase = () =>
+      update((value) => {
+        value.eraseRevision = (value.eraseRevision || 0) + 1
+        value.history = {}
+        value.easy = {}
+      })
+    await erase()
+  })
+  await page.getByText(/^0 \/ ∞ unfamiliar sentences/).waitFor()
+  await page.keyboard.press('Escape')
+  await page.evaluate(async () => {
+    getSelection().removeAllRanges()
+    await settings({ type: 'language', lang: 'zh' })
+    await update((s) => {
+      s.reverse = true
+      s.history = { 'in-time': { count: 1, due: 0, posts: 1, last: 1 } }
+    })
+  })
+  assert.deepEqual(await page.evaluate(() => readSelection('#zh')), {})
+  await term.waitFor()
+  assert.equal(await term.innerText(), '趕上了')
+  await term.hover()
+  await page.waitForTimeout(1350)
+  assert.equal(await page.locator('.card').count(), 0)
+  await term.click()
+  assert.equal(await term.innerText(), '間に合った')
+  await page.getByRole('button', { name: 'Doesn’t fit here' }).click()
+  await term.waitFor({ state: 'hidden' })
+  assert.equal(await page.evaluate(() => state().history['in-time'].count), 1)
+  await page.evaluate(() => erase())
+  await term.waitFor()
+  assert.equal(await term.innerText(), '間に合った')
+  await term.click()
+  await page.getByRole('button', { name: 'Too easy' }).click()
+  await page.getByRole('button', { name: 'Undo' }).waitFor()
+  await page.evaluate(() => erase())
+  await page.getByRole('button', { name: 'Undo' }).waitFor({ state: 'hidden' })
+  await term.waitFor()
+  await page.keyboard.press('Escape')
+
+  // A clipped first fragment must not reroll the remaining expression marks
+  // or reset a source toggle. A repeated explanation stays in the same post.
+  await page.evaluate(async () => {
+    getSelection().removeAllRanges()
+    document.querySelector('#long').remove()
+    document.body.style.minHeight = '2500px'
+    const start = document.createElement('span'),
+      tail = document.createElement('span')
+    start.textContent = 'The train left the station after coffee. A book and a tree.'
+    tail.textContent =
+      'A bus. A ticket. A coffee. A train. A station. A coffee. A bus. A cat. A school. A friend. A house. A tree. A bicycle. A cup. A dog.'
+    start.style.display = tail.style.display = 'block'
+    document.querySelector('article p').replaceChildren(start, tail)
+    await update((s) => {
+      s.prefs.limit = 2
+      s.reverse = false
+    })
+    await settings({ type: 'language', lang: 'en' })
+  })
+  const markers = page.locator('.marker')
+  const dump = () =>
+    markers.evaluateAll((ms) =>
+      ms.map((m) => [m.dataset.source, m.textContent, m.getBoundingClientRect().top + scrollY]),
+    )
+  const toggleLast = async () => {
+    const rect = await markers.last().boundingBox()
+    await page.mouse.click(rect.x + rect.width / 2, rect.y + rect.height / 2)
+  }
+  const explainLast = async () => {
+    await page.getByRole('button', { name: 'Explain' }).click()
+    await page.keyboard.press('Escape')
+    await page.mouse.move(1, 1)
+  }
+  const scroll = async (y) => {
+    await page.evaluate((y) => scrollTo(0, y), y)
+    await page.waitForTimeout(550)
+  }
+  await mark.waitFor()
+  await page.waitForTimeout(350)
+  const originalMarks = await dump()
+  await toggleLast()
+  await explainLast()
+  const revealed = await dump()
+  assert.notDeepEqual(originalMarks, revealed)
+  const [partial, tailTop] = await page.evaluate(() =>
+    Array.from(document.querySelectorAll('article p span'), (el, i) => el.offsetTop + (i ? 0 : 15)),
+  )
+  await scroll(partial)
+  const tailMarks = revealed.filter(([, , y]) => y >= tailTop)
+  assert.ok(tailMarks.length)
+  assert.deepEqual(await dump(), tailMarks)
+  await scroll(0)
+  assert.deepEqual(await dump(), revealed)
+  await scroll(partial)
+  await toggleLast()
+  await explainLast()
+  await page.waitForFunction(() => Object.values(state().history)[0]?.count === 2)
+  assert.equal(await page.evaluate(() => Object.values(state().history)[0].posts), 1)
+  // A second paragraph in this article still has a slot, because the two
+  // lookups refer to one sentence. Lowering the cap prevents new placements.
+  await page.evaluate(() => {
+    const extra = document.createElement('p')
+    extra.style.marginTop = '850px'
+    extra.textContent = 'The train reached the station after coffee. '.repeat(6)
+    document.querySelector('article').append(extra)
+  })
+  await scroll(850)
+  await mark.waitFor()
+  const visible = await dump()
+  await page.evaluate(() =>
+    update((s) => {
+      s.prefs.limit = 1
+    }),
+  )
+  await mark.waitFor()
+  assert.deepEqual(await dump(), visible)
+  await page.evaluate(() => {
+    const extra = document.createElement('p')
+    extra.textContent = 'The train reached the station after coffee. '.repeat(6)
+    document.querySelector('article').append(extra)
+  })
+  await page.waitForTimeout(500)
+  assert.deepEqual(await dump(), visible)
+
+  // Measure first, then retrieve only visible characters, even if the node
+  // is several screens tall. Track direct reads on the external page node.
+  await page.evaluate(async () => {
+    scrollTo(0, 0)
+    const p = document.querySelector('article p')
+    p.textContent = 'The train reached the station after coffee. '.repeat(100)
+    const node = p.firstChild
+    window.reads = []
+    const native = node.substringData
+    node.substringData = function (start, count) {
+      reads.push([start, count, node.length])
+      return native.call(this, start, count)
+    }
+    for (const property of ['data', 'textContent', 'nodeValue'])
+      Object.defineProperty(node, property, {
+        get() {
+          throw new Error('Attempted full node read')
+        },
+      })
+    await update((s) => {
+      s.prefs.limit = null
+    })
+  })
+  await mark.waitFor()
+  await page.waitForTimeout(400)
+  assert.ok(
+    await page.evaluate(
+      () => reads.length > 0 && reads.every(([start, count, size]) => start === 0 && count < size),
+    ),
+  )
+  await toggleLast()
+  await page.keyboard.press('Escape')
+  await page.mouse.move(1, 1)
+  const tall = await dump()
+  await page.evaluate(() => {
+    reads.length = 0
+  })
+  await scroll(800)
+  await mark.waitFor()
+  assert.ok(
+    await page.evaluate(
+      () => reads.length > 0 && reads.every(([start, count, size]) => start > 0 && count < size),
+    ),
+  )
+  await scroll(0)
+  assert.deepEqual(await dump(), tall)
+  await page.evaluate(() => document.querySelector('article').setAttribute('data-private', 'true'))
+  await mark.waitFor({ state: 'hidden' })
+  await page.waitForTimeout(550)
+  assert.equal(await markers.count(), 0)
+  await page.evaluate(() => document.querySelector('article').removeAttribute('data-private'))
+  await mark.waitFor()
+  assert.deepEqual(await dump(), tall)
+  // Lower the sampling rate for new text, retaining existing highlights.
+  await page.evaluate(() => {
+    supply.charging = false
+    supply.dispatchEvent(new Event('chargingchange'))
+  })
+  await page.waitForTimeout(550)
+  assert.deepEqual(await dump(), tall)
+  await page.evaluate(() => {
+    document.querySelector('article p').textContent = 'The train reached the station after coffee. '.repeat(
+      100,
+    )
+  })
+  await page.waitForTimeout(550)
+  const reduced = await dump()
+  assert.ok(reduced.length > 0 && reduced.length < tall.length)
+  await page.evaluate(() => {
+    supply.charging = true
+    supply.dispatchEvent(new Event('chargingchange'))
+  })
+  await page.waitForTimeout(350)
+  assert.deepEqual(await dump(), reduced)
+  await page.evaluate(async () => {
+    granted = false
+    await chrome.storage.local.set({ grantChanged: 1 })
+  })
+  await mark.waitFor({ state: 'hidden' })
+  await page.evaluate(async () => {
+    granted = true
+    await chrome.storage.local.set({ grantChanged: 2 })
+  })
+  await mark.waitFor()
+  await page.evaluate(() => history.pushState({}, '', '/messages/42'))
+  await mark.waitFor({ state: 'hidden' })
+  assert.ok((await page.evaluate(() => readSelection('article p'))).error)
+  await page.evaluate(() => history.pushState({}, '', '/reading'))
+  await mark.waitFor()
+  await page.evaluate(() => document.querySelector('article').setAttribute('data-sensitive', ''))
+  await mark.waitFor({ state: 'hidden' })
+  await page.evaluate(() => document.querySelector('article').removeAttribute('data-sensitive'))
+  await mark.waitFor()
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })))
+  await mark.waitFor({ state: 'hidden' })
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })))
+  await mark.waitFor()
+  // Explicit sections share a counter. A long article without sections
+  // falls back to one counter per paragraph.
+  for (const sectioned of [true, false]) {
+    await page.evaluate(async (sectioned) => {
+      getSelection().removeAllRanges()
+      scrollTo(0, 0)
+      const article = document.createElement('article')
+      article.style.minHeight = '1800px'
+      const first = document.createElement('p'),
+        second = document.createElement('p')
+      first.textContent = second.textContent = 'The train reached the station after coffee. '.repeat(6)
+      second.style.marginTop = '850px'
+      const group = sectioned ? article.appendChild(document.createElement('section')) : article
+      group.append(first, second)
+      document.querySelector('article').replaceWith(article)
+      await update((s) => {
+        s.prefs.limit = 1
+      })
+    }, sectioned)
+    await mark.waitFor()
+    await page.waitForTimeout(250)
+    await toggleLast()
+    await explainLast()
+    await scroll(900)
+    assert.equal((await dump()).length === 0, sectioned)
+  }
   await page.evaluate(() => settings({ type: 'site', host: 'localhost', status: 'excluded' }))
   assert.ok((await page.evaluate(() => readSelection('#zh'))).error)
   assert.deepEqual(await page.evaluate(() => scripts), [])
@@ -272,7 +530,7 @@ try {
   assert.equal(await page.evaluate(() => state().sites['example.com'].status), 'excluded')
   assert.deepEqual(errors, [])
   console.log(
-    'PASS — extension manual reading, automatic overlays, timing, undo, stale text, site exclusions',
+    'PASS — extension manual reading, automatic overlays, timing, undo, stable scrolling, visibility, limits, reverse prompts, correction, erase, battery, lifecycle, grants and site exclusions',
   )
 } finally {
   await browser.close()

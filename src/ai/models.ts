@@ -63,12 +63,59 @@ async function transaction<T>(mode: IDBTransactionMode, op: (store: IDBObjectSto
     db.close()
   }
 }
+// File-backed storage allows random reads without keeping a second large blob
+// in memory. Older browsers and installations can continue to use IndexedDB.
+async function storageDirectory(create = false) {
+  try {
+    const root = await navigator.storage?.getDirectory?.()
+    return await root?.getDirectoryHandle('yomu-models', { create })
+  } catch {
+    return undefined
+  }
+}
+async function privateFile(id: ModelId) {
+  try {
+    const directory = await storageDirectory()
+    const handle = await directory?.getFileHandle(models[id].sha)
+    const file = await handle?.getFile()
+    if (file?.size === models[id].size) return file
+  } catch {
+    /* The file isn't installed in this storage backend. */
+  }
+}
+async function openWriter(id: ModelId) {
+  try {
+    const directory = await storageDirectory(true)
+    const handle = await directory?.getFileHandle(models[id].sha, { create: true })
+    return await handle?.createWritable()
+  } catch {
+    return undefined
+  }
+}
 export async function installed() {
   const keys = await transaction('readonly', (s) => s.getAllKeys())
-  return modelIds.filter((id) => keys.includes(models[id].sha))
+  const files = await Promise.all(modelIds.map(privateFile))
+  return modelIds.filter((id, i) => files[i] || keys.includes(models[id].sha))
 }
-export function readModel(id: ModelId): Promise<Blob | undefined> {
-  return transaction('readonly', (s) => s.get(models[id].sha))
+export async function readModel(id: ModelId): Promise<Blob | undefined> {
+  const file = await privateFile(id)
+  if (file) return file
+  const legacy: Blob | undefined = await transaction('readonly', (s) => s.get(models[id].sha))
+  if (!legacy) return
+  const writer = await openWriter(id)
+  if (writer) {
+    try {
+      await legacy.stream().pipeTo(writer)
+      const migrated = await privateFile(id)
+      if (migrated) {
+        await transaction('readwrite', (s) => s.delete(models[id].sha)).catch(() => {})
+        return migrated
+      }
+    } catch {
+      /* Keep using the original on low storage or unsupported filesystems. */
+    }
+  }
+  return legacy
 }
 export async function install(
   id: ModelId,
@@ -94,11 +141,13 @@ export async function install(
     ))
   if (!stream) throw new Error('No model data available.')
   const reader = stream.getReader()
+  const writer = await openWriter(id)
   const hash = sha256.create()
   let received = 0
-  // Flush small batches to browser-managed blob storage so large model
+  // Flush small batches to private storage so large model
   // downloads never accumulate the whole model on the JavaScript heap.
-  let chunks: BlobPart[] = []
+  const block = 8 * 1024 * 1024
+  const buffer = new Uint8Array(block)
   const parts: Blob[] = []
   let batch = 0
   try {
@@ -109,25 +158,39 @@ export async function install(
       received += value.length
       if (received > m.size) throw new Error('Unexpected model size.')
       hash.update(value)
-      chunks.push(value)
-      batch += value.length
-      if (batch >= 8 * 1024 * 1024) {
-        parts.push(new Blob(chunks))
-        chunks = []
-        batch = 0
-        await new Promise<void>((r) => setTimeout(r, 0))
+      for (let start = 0; start < value.length;) {
+        const count = Math.min(value.length - start, block - batch)
+        buffer.set(value.subarray(start, start + count), batch)
+        batch += count
+        start += count
+        if (batch === block) {
+          if (writer) await writer.write(buffer)
+          else parts.push(new Blob([buffer]))
+          batch = 0
+          await new Promise<void>((r) => setTimeout(r, 0))
+        }
       }
       report(Math.floor((received / m.size) * 100))
     }
+    if (received !== m.size || bytesToHex(hash.digest()) !== m.sha)
+      throw new Error('File verification failed. No model was saved.')
+    signal.throwIfAborted()
+    if (writer) {
+      if (batch) await writer.write(buffer.subarray(0, batch))
+      signal.throwIfAborted()
+      // A writable commits atomically on close. A failed import never replaces
+      // the last verified model, even on cancellation or storage exhaustion.
+      await writer.close()
+    } else {
+      if (batch) parts.push(new Blob([buffer.subarray(0, batch)]))
+      await transaction('readwrite', (s) => s.put(new Blob(parts), m.sha))
+    }
+  } catch (error) {
+    await writer?.abort().catch(() => {})
+    throw error
   } finally {
     await reader.cancel().catch(() => {})
   }
-  if (received !== m.size || bytesToHex(hash.digest()) !== m.sha)
-    throw new Error('File verification failed. No model was saved.')
-  signal.throwIfAborted()
-  // Store a private copy so deleting the original file cannot break offline inference.
-  if (chunks.length) parts.push(new Blob(chunks))
-  await transaction('readwrite', (s) => s.put(new Blob(parts), m.sha))
 }
 let active: { id: ModelId; instance: Wllama; url: string } | undefined
 let tail: Promise<unknown> = Promise.resolve()
@@ -152,6 +215,12 @@ export function release() {
 export function remove(id: ModelId) {
   return enqueue(async () => {
     if (active?.id === id) await unload()
+    const directory = await storageDirectory()
+    try {
+      await directory?.removeEntry(models[id].sha)
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === 'NotFoundError')) throw error
+    }
     await transaction('readwrite', (s) => s.delete(models[id].sha))
   })
 }
@@ -172,6 +241,9 @@ export function infer(id: ModelId, input: string | Message[], signal: AbortSigna
           { default: url },
           { suppressNativeLog: true, logger: { log: quiet, error: quiet, warn: quiet, debug: quiet } },
         )
+        // The runtime defaults to a remote compatibility worker on older
+        // browsers. Never fetch code from a CDN when the user selects local.
+        instance.setCompat(null)
         active = { id, instance, url }
         try {
           await instance.loadModel([blob], {

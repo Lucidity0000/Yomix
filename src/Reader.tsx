@@ -31,7 +31,7 @@ import { BookmarkButton, Density, Dialog, FontSize, Language, Levels, Limit, Men
 
 import type { Tab } from './Settings'
 import { suggestion as adapt } from './learning'
-import { useChecks } from './ai/validate'
+import { useAutomaticChecks, useChecks } from './ai/validate'
 import { Tutor } from './ai/Tutor'
 import { Ocr } from './Ocr'
 export interface Document {
@@ -39,7 +39,7 @@ export interface Document {
   unit: Unit
 }
 export function makeDocument(story: Story): Document {
-  return { story, unit: new Unit(story.text, story.lang, story.title) }
+  return { story, unit: new Unit(story.text, story.lang, story.title, story.category === 'My text') }
 }
 
 function QuickSettings({ open, unit }: { open: () => void; unit: Unit }) {
@@ -74,6 +74,7 @@ function QuickSettings({ open, unit }: { open: () => void; unit: Unit }) {
         <Limit p={p} set={set} />
         {unit.count > 0 && (
           <div className="count" role="status">
+            {unit.sections.partNumber && 'Part ' + unit.sections.partNumber + ' · '}
             {unit.count} {unit.count === 1 ? 'sentence' : 'sentences'} explained
             {p.limit != null && unit.count >= p.limit ? ' · New replacements paused' : ''}
           </div>
@@ -269,7 +270,7 @@ function NewText({
               onOpen({
                 id: 'custom-' + Date.now(),
                 title: title.trim() || (lang === 'en' ? 'My text' : '我的文章'),
-                category: 'My text',
+                category: selection.trim() ? 'Selection' : 'My text',
                 text: selection.trim() ? selection : value,
                 lang,
               })
@@ -351,17 +352,11 @@ function useReveal(shortcut: string) {
   }, [shortcut])
   return [reveal, hold] as const
 }
-function useVisible(
-  body: RefObject<HTMLDivElement | null>,
-  unit: Unit,
-  matches: Match[],
-  limit: number | null,
-) {
+function useVisible(body: RefObject<HTMLDivElement | null>, unit: Unit, matches: Match[]) {
   const [, update] = useReducer((n) => n + 1, 0)
-  const paused = limit !== null && unit.count >= limit
   const key = matches.map(rejectionKey).join(',')
   useLayoutEffect(() => {
-    if (!body.current || paused) return
+    if (!body.current) return
     const observer = new IntersectionObserver((items) => {
       let changed = false
       for (const item of items)
@@ -377,8 +372,7 @@ function useVisible(
     })
     body.current.querySelectorAll('[data-at]').forEach((el) => observer.observe(el))
     return () => observer.disconnect()
-  }, [unit, paused, key, body])
-  return paused
+  }, [unit, key, body])
 }
 
 export function Reader({
@@ -398,21 +392,24 @@ export function Reader({
   const [active, activate] = useState<Active>()
   const [reveal, hold] = useReveal(s.shortcut)
   const [selection, select] = useState('')
-  const [suggestion, suggest] = useState<Partial<Preferences>>()
+  const [offer, suggest] = useState<{ prefs: string; changes: Partial<Preferences> }>()
+  const prefsKey = JSON.stringify(s.prefs)
+  const suggestion = offer?.prefs === prefsKey ? offer.changes : undefined
+  useEffect(() => {
+    if (offer && (!suggestion || !s.adaptive)) suggest(undefined)
+  }, [offer, suggestion, s.adaptive])
   const body = useRef<HTMLDivElement>(null)
-  const matches = unit.getMatches(s)
+  const checking = useAutomaticChecks(s)
+  const matches = unit.getMatches(s, checking)
   const enabled = !s.paused && s.sites.reader.status === 'enabled'
   const lang = s.explainLang === 'source' ? story.lang : s.explainLang
-  const { pending, busy } = useChecks(
-    body,
-    unit,
-    s,
-    matches,
-    s.prefs.limit !== null && unit.count >= s.prefs.limit,
+  const eligible = matches.filter(
+    (m) => unit.appeared.has(m.start) || !unit.sections.atLimit(m, s.prefs.limit),
   )
-  const visibleMatches = matches.filter((m) => !pending(m))
-  const paused = useVisible(body, unit, visibleMatches, s.prefs.limit)
-  const available = visibleMatches.filter((m) => !paused || unit.appeared.has(m.start))
+  const { pending, busy } = useChecks(body, unit, s, eligible, !!modal || !!study, checking)
+  const available = eligible.filter((m) => !pending(m))
+  const allowed = new Set(eligible)
+  useVisible(body, unit, available)
   const byId = new Map<string, Match>()
   for (const m of available) if (!byId.has(m.entry.id)) byId.set(m.entry.id, m)
   const list = [...byId.values()]
@@ -443,15 +440,19 @@ export function Reader({
   useEffect(() => {
     if (reveal && active?.mode !== 'pinned') close()
   }, [reveal, active, close])
-  const live =
-    active && available.some((m) => rejectionKey(m) === rejectionKey(active.m)) ? active : undefined
+  const live = active && available.includes(active.m) ? active : undefined
+  const studying = study && available.includes(study)
+  useEffect(() => {
+    if (study && !studying) focusTerm(undefined)
+  }, [study, studying])
   useEffect(() => {
     if (active && !live) close()
   }, [live, active, close])
   function explain(m: Match) {
     unit.explain(m)
     redraw()
-    suggest(adapt(s, unit.count, m.entry.id))
+    const changes = adapt(s, unit.count, m.entry.id)
+    suggest(changes ? { prefs: prefsKey, changes } : undefined)
   }
   useEffect(() => {
     if (live?.mode !== 'preview') return
@@ -512,8 +513,8 @@ export function Reader({
     const { entry, start, end } = m
     const original = story.text.slice(start, end)
     originalRun(cursor, start)
-    const shown = !paused || unit.appeared.has(start)
-    if (pending(m)) {
+    const shown = allowed.has(m)
+    if (shown && pending(m)) {
       parts.push(
         <span key={'pending-' + start} data-check={start}>
           {original}
@@ -748,7 +749,11 @@ export function Reader({
                   : 'Try a narrower JLPT range?'}
               <button
                 onClick={() => {
-                  change({ prefs: { ...s.prefs, ...suggestion } })
+                  change((old) =>
+                    old.adaptive && JSON.stringify(old.prefs) === prefsKey
+                      ? { prefs: { ...old.prefs, ...suggestion } }
+                      : {},
+                  )
                   suggest(undefined)
                 }}
               >
@@ -867,7 +872,7 @@ export function Reader({
           />
         </Dialog>
       )}
-      {study && available.includes(study) && (
+      {study && studying && (
         <Tutor
           unit={unit}
           m={study}
@@ -928,21 +933,19 @@ export function Reader({
               Too easy
             </button>
             {live.mode === 'strip' && <BookmarkButton entry={live.m.entry} />}
-            {live.mode !== 'strip' && (
-              <button
-                className="flag-action"
-                title="Doesn’t fit here"
-                aria-label="Doesn’t fit here"
-                onClick={() => {
-                  unit.reject(live.m)
-                  close()
-                  notify('Original restored in this context for this session.')
-                }}
-              >
-                <Flag size={15} />
-                {live.mode === 'pinned' && 'Doesn’t fit here'}
-              </button>
-            )}
+            <button
+              className="flag-action"
+              title="Doesn’t fit here"
+              aria-label="Doesn’t fit here"
+              onClick={() => {
+                unit.reject(live.m)
+                close()
+                notify('Original restored in this context for this session.')
+              }}
+            >
+              <Flag size={15} />
+              {live.mode === 'pinned' && 'Doesn’t fit here'}
+            </button>
           </div>
         </Popup>
       )}

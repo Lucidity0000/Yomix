@@ -1,4 +1,5 @@
 import { examples, repetition, glossExample, mentionsTerm } from './examples'
+import { grammarReference, kanjiReference, memoryAid } from './grammar'
 import { readingQuestion } from '../learning'
 import { infer, release, type ModelId, type Message } from './models'
 import { plamoPrompt, endpointUrl, type Context } from './context'
@@ -40,7 +41,8 @@ export function selectEngine(config: Config) {
   // Credentials, remote addresses and cloud consent are strictly session only.
   for (const cb of subscribers) cb()
 }
-export const canTutor = (c: Config) => c.mode === 'qwen' || c.mode === 'cloud' || c.mode === 'local'
+export const canTutor = (c: Config) =>
+  c.mode === 'dictionary' || c.mode === 'qwen' || c.mode === 'cloud' || c.mode === 'local'
 export function engineName(c: Config) {
   return {
     dictionary: 'Dictionary only',
@@ -133,7 +135,27 @@ async function perform(ctx: Context, abort: AbortSignal, key: string) {
   const signal = withTimeout(abort, 90000)
   let result: string
   if (c.mode === 'plamo' || c.mode === 'plamo2') result = await infer(c.mode, plamoPrompt(ctx), signal, 36)
-  else if (c.mode === 'vox') {
+  else if (c.mode === 'qwen') {
+    const style = ctx.register === 'neutral' ? '' : ctx.register + ' '
+    result = await infer(
+      'qwen',
+      [
+        {
+          role: 'system',
+          content:
+            ctx.target.kind === 'word'
+              ? 'You are a Japanese translator. Give only one Japanese word, without any extra text.'
+              : 'Translate only the marked phrase into Japanese. Keep its tense and polarity. Return only the translation.',
+        },
+        {
+          role: 'user',
+          content: 'Context: ' + ctx.sentence + '\nTranslate into ' + style + 'Japanese: ' + ctx.source,
+        },
+      ],
+      signal,
+      36,
+    )
+  } else if (c.mode === 'vox') {
     const r = await fetch('http://127.0.0.1:17439/translate', {
       method: 'POST',
       credentials: 'omit',
@@ -174,6 +196,39 @@ export async function tutor(ctx: Context, lang: Lang, history: Message[], abort:
   const e = ctx.target
   if (readingQuestion(history.at(-1)?.content ?? ''))
     return (lang === 'zh' ? '字典讀音 · ' : 'Dictionary reading · ') + e.ja + '（' + e.kana + '）'
+  const question = history.at(-1)?.content ?? ''
+  signal.throwIfAborted()
+  const reference = grammarReference(question, lang)
+  if (reference) return reference
+  const parts = kanjiReference(question, lang, e.base)
+  if (parts) return parts + '\n' + e.ja + '（' + e.kana + '）· ' + e.meaning[lang]
+  if (current.mode === 'dictionary') {
+    const example = /example|例句/i.test(question)
+    const chosen = example
+      ? examples(
+          e,
+          history.map((m) => m.content),
+        )[0]
+      : undefined
+    if (chosen)
+      return [chosen.example, glossExample(chosen.example, lang), chosen.exampleCredit]
+        .filter(Boolean)
+        .join('\n')
+    const known = /example|meaning|usage|grammar|form|用法|意思|例句|文法/iu.test(question)
+    return [
+      known
+        ? ''
+        : lang === 'zh'
+          ? '離線字典無法回答這個問題。可以詢問讀音、用法或常見助詞。'
+          : 'The offline dictionary can help with readings, usage and common particles. For this question, choose a tutor in Settings.',
+      e.meaning[lang],
+      e.note[lang],
+      e.example,
+      e.exampleCredit,
+    ]
+      .filter(Boolean)
+      .join('\n')
+  }
   const info = {
     term: e.ja,
     reading: e.kana,
@@ -221,7 +276,27 @@ export async function tutor(ctx: Context, lang: Lang, history: Message[], abort:
         { role: 'user', content: chosen.example },
       ]
     : messages
-  const result = await query(current, input, signal, chosen ? 72 : 200)
+  // Short instructions and the most recent exchange fit small local models
+  // better than a long multilingual chat transcript.
+  const request: Message[] =
+    current.mode === 'qwen' && !chosen
+      ? [
+          {
+            role: 'system',
+            content:
+              (lang === 'zh' ? '用繁體中文簡短回答。' : 'Answer briefly in English. ') +
+              e.ja +
+              ' (' +
+              e.kana +
+              ') = ' +
+              e.meaning[lang] +
+              '. ' +
+              e.note[lang],
+          },
+          ...history.slice(-3).map((msg) => ({ ...msg, content: msg.content.slice(0, 360) })),
+        ]
+      : input
+  const result = await query(current, request, signal, chosen ? 72 : 200)
   signal.throwIfAborted()
   const zh = lang === 'zh'
   if (chosen) {
@@ -240,7 +315,17 @@ export async function tutor(ctx: Context, lang: Lang, history: Message[], abort:
         : (zh ? 'AI 翻譯 · ' : 'AI translation · ') + result)
     )
   }
-  if (repetition(result) || (simple && (!result.includes(e.ja) || !/[ぁ-ん]/u.test(result)))) {
+  if (current.mode === 'qwen') {
+    const aid = memoryAid(question, lang, e.base, e.meaning[lang], result)
+    if (aid) return aid
+  }
+  const wrongLanguage =
+    current.mode === 'qwen' && (zh ? !/[一-鿿]/u.test(result) : !/[a-z]{2,}/iu.test(result))
+  if (
+    wrongLanguage ||
+    repetition(result) ||
+    (simple && (!result.includes(e.ja) || !/[ぁ-ん]/u.test(result)))
+  ) {
     return (
       (zh ? '無法確認生成的內容。以下是字典說明。' : 'I couldn’t verify that answer. From the dictionary') +
       '\n' +

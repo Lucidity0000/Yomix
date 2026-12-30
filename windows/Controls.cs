@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
 
@@ -94,7 +95,7 @@ internal sealed class AccessDialog : Dialog
         }
         Draw();
         Body.Children.Add(Ui.Text("After selecting Add app, switch to a reading app within five seconds. Yomu identifies the process and asks for confirmation before inspecting any text."));
-        Body.Children.Add(Ui.Text("Ctrl+Shift+J   Read selected text in an approved app\nCtrl+Shift+P   Pause or resume desktop access", 13, false, Ui.Hint));
+        Body.Children.Add(Ui.Text("Ctrl+Shift+J   Read selected text in an approved app\nCtrl+Shift+K   Focus automatic highlights\nCtrl+Shift+P   Pause or resume desktop access", 13, false, Ui.Hint));
         var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         var done = Ui.Button("Done"); done.IsCancel = true;
         var add = Ui.Button("Add app", true);
@@ -124,7 +125,11 @@ internal sealed class Consent : Dialog
 
 internal sealed class PreferencesPanel : StackPanel
 {
-    readonly ComboBox language, register, density, length, topic;
+    readonly ComboBox language, register, density, minimum, maximum, limit;
+    readonly TextBox count = new() { Width = 115, Padding = new Thickness(5), HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(170,0,0,5) };
+    readonly Func<string[]?> kinds, topics;
+    readonly long? lastFinite;
+    static readonly string[] Levels = ["N5", "N4", "N3", "N2", "N1"];
     static readonly string[] Topics = ["Travel", "Daily life", "Food", "Nature", "Work", "Conversation", "Culture"];
     ComboBox Field(string label, params string[] values)
     {
@@ -132,6 +137,7 @@ internal sealed class PreferencesPanel : StackPanel
         var caption = Ui.Text(label, 13); caption.Width = 170;
         row.Children.Add(caption);
         var box = new ComboBox { MinWidth = 165, Padding = new Thickness(5), FontSize = 13 };
+        AutomationProperties.SetName(box, label);
         box.Items.Add("Use reader preference");
         foreach (string value in values) box.Items.Add(value);
         box.SelectedIndex = 0;
@@ -139,29 +145,79 @@ internal sealed class PreferencesPanel : StackPanel
         Children.Add(row);
         return box;
     }
+    Func<string[]?> Choices(string title, string[] labels, string[] keys, string[]? chosen)
+    {
+        var own = new CheckBox { Content = title, IsChecked = chosen != null, Margin = new Thickness(0, 7, 0, 4) };
+        var options = new WrapPanel { Margin = new Thickness(12, 0, 0, 5), IsEnabled = chosen != null };
+        var boxes = new List<CheckBox>();
+        for (int i=0; i<keys.Length; i++) {
+            var check = new CheckBox { Content=labels[i], Margin=new Thickness(6,4,8,3), IsChecked = chosen?.Contains(keys[i]) ?? false };
+            boxes.Add(check); options.Children.Add(check);
+        }
+        own.Click += (_,_) => options.IsEnabled = own.IsChecked == true;
+        Children.Add(own); Children.Add(options);
+        return () => own.IsChecked == true ? keys.Where((_,i) => boxes[i].IsChecked == true).ToArray() : null;
+    }
     internal PreferencesPanel(Profile? current)
     {
         Margin = new Thickness(6, 5, 8, 4);
         language = Field("Language", "English", "Traditional Chinese");
         register = Field("Register", "Neutral", "Casual", "Polite", "Formal");
         density = Field("Replacement density", Enumerable.Range(5, 26).Select(n => n + "%").ToArray());
-        length = Field("Replacement length", "Words", "Expressions", "All including clauses");
-        topic = Field("Preferred topic", Topics);
+        minimum = Field("Minimum JLPT", Levels);
+        maximum = Field("Maximum JLPT", Levels);
+        minimum.SelectionChanged += (_,_) => {
+            if (minimum.SelectedIndex == 0) maximum.SelectedIndex = 0;
+            else if (maximum.SelectedIndex == 0) maximum.SelectedIndex = Levels.Length;
+            else if (minimum.SelectedIndex > maximum.SelectedIndex) maximum.SelectedIndex = minimum.SelectedIndex;
+        };
+        maximum.SelectionChanged += (_,_) => {
+            if (maximum.SelectedIndex == 0) minimum.SelectedIndex = 0;
+            else if (minimum.SelectedIndex == 0) minimum.SelectedIndex = 1;
+            else if (maximum.SelectedIndex < minimum.SelectedIndex) minimum.SelectedIndex = maximum.SelectedIndex;
+        };
+        limit = Field("Sentence limit", "No limit", "Custom");
+        lastFinite = current?.Finite;
+        count.Text = lastFinite?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "2";
+        count.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetName(count, "Maximum unfamiliar sentences per paragraph");
+        limit.SelectionChanged += (_,_)=>count.Visibility = limit.SelectedIndex==2 ? Visibility.Visible : Visibility.Collapsed;
+        Children.Add(count);
+        kinds = Choices("Override replacement lengths", ["Words","Expressions","Short clauses"], ["word","expression","clause"], current?.Kinds);
+        topics = Choices("Override interests", Topics, Topics, current?.Topics);
         if (current != null)
         {
             language.SelectedIndex = current.Language switch { "en" => 1, "zh" => 2, _ => 0 };
             register.SelectedIndex = current.Register switch { "neutral" => 1, "casual" => 2, "polite" => 3, "formal" => 4, _ => 0 };
             density.SelectedIndex = current.Density is int value ? value - 4 : 0;
-            length.SelectedIndex = current.Length switch { "words" => 1, "expressions" => 2, "all" => 3, _ => 0 };
-            topic.SelectedIndex = Array.IndexOf(Topics, current.Topic) + 1;
+            minimum.SelectedIndex = Array.IndexOf(Levels, current.Min)+1;
+            maximum.SelectedIndex = Array.IndexOf(Levels, current.Max)+1;
+            limit.SelectedIndex = current.Limit switch { null => 0, 0 => 1, _ => 2 };
         }
     }
-    internal Profile Value => new(
-        language.SelectedIndex switch { 1 => "en", 2 => "zh", _ => null },
-        register.SelectedIndex > 0 ? register.SelectedItem.ToString()!.ToLowerInvariant() : null,
-        density.SelectedIndex > 0 ? density.SelectedIndex + 4 : null,
-        length.SelectedIndex switch { 1 => "words", 2 => "expressions", 3 => "all", _ => null },
-        topic.SelectedIndex > 0 ? topic.SelectedItem.ToString() : null);
+    internal Profile? TryRead()
+    {
+        long? cap = null;
+        if(limit.SelectedIndex==1) cap = 0;
+        if(limit.SelectedIndex==2) {
+            if(!long.TryParse(count.Text.Trim(),System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture,out var value) || value<=0 || value>9007199254740991L) {
+                MessageBox.Show(Window.GetWindow(this),"Enter a positive whole number or choose No limit.","Sentence limit");
+                count.Focus(); count.SelectAll();
+                return null;
+            }
+            cap=value;
+        }
+        var lengths=kinds();
+        if(lengths?.Length==0) {
+            MessageBox.Show(Window.GetWindow(this),"Select at least one length or use the reader preference.","Replacement lengths");
+            return null;
+        }
+        return new Profile(language.SelectedIndex switch { 1 => "en", 2 => "zh", _ => null },
+            register.SelectedIndex > 0 ? register.SelectedItem.ToString()!.ToLowerInvariant() : null,
+            density.SelectedIndex > 0 ? density.SelectedIndex + 4 : null,
+            lengths, topics(), minimum.SelectedIndex>0 ? Levels[minimum.SelectedIndex-1] : null,
+            maximum.SelectedIndex>0 ? Levels[maximum.SelectedIndex-1] : null, cap, cap > 0 ? cap : lastFinite);
+    }
 }
 
 internal sealed class ProfileDialog : Dialog
@@ -170,11 +226,15 @@ internal sealed class ProfileDialog : Dialog
     {
         Body.Children.Add(Ui.Text(grant.Name + "  ·  " + grant.Pid, 14, true, Ui.Hint));
         var preferences = new PreferencesPanel(grant.Profile);
-        Body.Children.Add(preferences);
+        Body.Children.Add(new ScrollViewer{Content=preferences,VerticalScrollBarVisibility=ScrollBarVisibility.Auto, MaxHeight=Math.Max(100,SystemParameters.WorkArea.Height-265)});
         var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         var cancel = Ui.Button("Cancel"); cancel.IsCancel = true;
-        var save = Ui.Button("Save", true); save.Click += (_, _) => { grant.Profile = preferences.Value; DialogResult = true; };
-        actions.Children.Add(cancel); actions.Children.Add(save);
+        var reset = Ui.Button("Use reader settings"); reset.Click += (_,_)=>{grant.Profile=null; DialogResult=true;};
+        var save = Ui.Button("Save", true); save.Click += (_, _) => {
+            if(preferences.TryRead() is not {} profile)return;
+            grant.Profile=profile; DialogResult=true;
+        };
+        actions.Children.Add(reset); actions.Children.Add(cancel); actions.Children.Add(save);
         Body.Children.Add(actions);
     }
 }

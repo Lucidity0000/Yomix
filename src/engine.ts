@@ -13,6 +13,7 @@ export interface SampleOptions {
   /** UTF-16 offsets into the original text, end exclusive. */
   range?: [number, number]
   now?: number
+  contextual?: boolean
   automatic?: boolean
   battery?: boolean
 }
@@ -87,7 +88,13 @@ function sentenceBreak(text: string, at: number): boolean {
 
 // Narrow checks for frequent ambiguous senses in this dictionary. If the
 // context is weak, skip it even if we fall short of the density target.
-function usableEnglish(source: string, before: string, after: string, capitalized: boolean): boolean {
+function usableEnglish(
+  source: string,
+  before: string,
+  after: string,
+  capitalized: boolean,
+  alternative = false,
+): boolean {
   if (capitalized && /\b(?:(?:dr|mr|mrs|ms|prof)\.?|miss|sir|uncle|aunt|called|named|met)\s+$/.test(before))
     return false
   if (/(?:\b(?:no|never|not)|n't)\s+(?:(?:really|very|quite)\s+)?$/.test(before)) return false
@@ -97,7 +104,16 @@ function usableEnglish(source: string, before: string, after: string, capitalize
   )
     return false
 
+  if (alternative) return true
   switch (source) {
+    case 'like':
+    case 'likes':
+      return (
+        /\b(?:i|we|you|they|he|she|who|would|do|does|really|also|both|still)\s+$/.test(before) &&
+        !/\b(?:would|look|looks|seem|seems|feel|feels|sound|sounds|taste|tastes)\s+(?:really\s+)?$/.test(
+          before,
+        )
+      )
     case 'bank':
       return !/\b(?:river|canal|water|lake|snow|blood|food|data|cloud|power|sand|stream|fishing|pond)\b/.test(
         inSentence(before, after),
@@ -179,6 +195,13 @@ function inSentence(before: string, after: string) {
 function usableChinese(source: string, before: string, after: string): boolean {
   if (/(?:不|沒|沒有|別|無|未|並非)\s*$/.test(before)) return false
   if (/[ぁ-ヿ]$/.test(before) || /^[ぁ-ヿ]/.test(after)) return false
+  if (
+    /^(?:吃飯|吃過飯|吃了飯)/.test(source) &&
+    (/(?:靠|指望|憑)[^。！？\n]{0,12}$/.test(before) || after.startsWith('的傢伙'))
+  )
+    return false
+  if (source === '改變' && !/^(?:自己|現狀|想法|主意|世界|計畫|計劃|方向|習慣)/.test(after)) return false
+  if (source === '真的' && /^嗎/.test(after)) return false
   if (source === '朋友' && /[小男女]$/.test(before)) return false
   if (source === '蘋果' && /^(?:公司|電腦|手機|商店|專賣店|日報|手錶)/.test(after)) return false
   if (source === '點了' && /^(?:頭|點頭|讚|個讚|火|燈|開|進|選|連結|按鈕)/.test(after)) return false
@@ -193,10 +216,12 @@ function safeContext(
   start: number,
   end: number,
   entry: Entry,
+  alternative = false,
 ): boolean {
   const before = text.slice(Math.max(0, start - 70), start)
   const after = text.slice(end, end + 70)
   const source = text.slice(start, end)
+  if (lang === 'zh' && entry.uncertainChinese) return false
   if (entry.extended && lang === 'en' && entry.noun) {
     // Be conservative about English noun/verb homographs and proper names.
     if (/\b(?:i|you|we|they|he|she|can|will|must|should|would|could|please|'ll)\s+$/.test(before))
@@ -219,7 +244,43 @@ function safeContext(
   }
   return lang === 'zh'
     ? usableChinese(source, before, after)
-    : usableEnglish(source, before, after, /[A-Z]/.test(original[start]))
+    : usableEnglish(source, before, after, /[A-Z]/.test(original[start]), alternative)
+}
+
+// Only a context check may introduce these alternate readings. A model must
+// independently produce the exact Japanese form. Never insert free-form text.
+const alternateIds = new Map<string, [string, RegExp]>([
+  ['bank', ['jm-1390060-1', /\b(?:river|stream|creek|fishing|canoe|rowing|current)\b/]],
+  [
+    'fan',
+    ['jm-1390760-1', /\b(?:motor|oscillating|desk|plug|plugged|speed|cool|cooling|airflow|switched)\b/],
+  ],
+  ['hot', ['jm-1343460-1', /\b(?:summer|outside|temperature|day|heat|humid|afternoon)\b/]],
+  [
+    'company',
+    ['jm-1218190-1', /\b(?:business|industry|enterprise|corporate|company|investment|stock|management)\b/],
+  ],
+  ['公司', ['jm-1218190-1', /經營|投資|上市|創業|企業|產業/]],
+  ['汽車', ['jm-1318400-1', /工廠|產業|生產|製造|發明|引擎|電動/]],
+])
+const alternateEntries = new Map<string, Entry>()
+function contextualEntry(text: string, lang: Lang, start: number, end: number) {
+  const source = text.slice(start, end)
+  const choice = alternateIds.get(source)
+  if (
+    !choice ||
+    !choice[1].test(inSentence(text.slice(Math.max(0, start - 65), start), text.slice(end, end + 65)))
+  )
+    return
+  if (!alternateEntries.has(source)) {
+    const entry = dictionary.find((e) => e.id === choice[0])
+    if (!entry) return
+    alternateEntries.set(source, {
+      ...entry,
+      source: { ...entry.source, [lang]: [...entry.source[lang], source] },
+    })
+  }
+  return alternateEntries.get(source)
 }
 
 /** Greedy longest matches, before sampling. No input text is retained. */
@@ -273,10 +334,13 @@ export function candidates(
       node = node.children.get(normalized[i])
     }
     if (!entries.length) continue
-    const entry = variant(entries, prefs.register)
+    const primary = variant(entries, prefs.register)
+    const extra = options.contextual ? contextualEntry(normalized, lang, start, end) : undefined
+    let chosen: Match | undefined
     // Do not split a recognized phrase into weaker, possibly misleading,
     // individual pieces when the phrase itself has been excluded.
-    if (entry && !learning.easy[entry.id] && prefs.kinds.includes(entry.kind)) {
+    for (const entry of extra ? [primary, extra] : [primary]) {
+      if (!entry || learning.easy[entry.id] || !prefs.kinds.includes(entry.kind)) continue
       // One-character words carry a high risk of splitting unrelated words,
       // e.g. 熊貓 (panda) or 熱狗 (hot dog). Skip them without a word segmenter.
       if (lang === 'zh' && end === start + 1) {
@@ -291,11 +355,13 @@ export function candidates(
         (level < 0 ? min === 0 && max === 4 : level >= min && level <= max) &&
         !options.rejected?.has(rejectionKey(match)) &&
         !wasRejected(text, match, lang) &&
-        safeContext(normalized, text, lang, start, end, entry)
+        safeContext(normalized, text, lang, start, end, entry, entry === extra)
       ) {
-        matches.push(match)
+        if (chosen) chosen.alternatives = [entry]
+        else chosen = match
       }
     }
+    if (chosen) matches.push(chosen)
     start = end - 1
   }
   return matches

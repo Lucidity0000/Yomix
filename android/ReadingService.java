@@ -47,6 +47,7 @@ public final class ReadingService extends AccessibilityService implements Shared
     private FloatingControls ui;
     private WebView engine;
     private boolean ready, economy;
+    private String battery = "auto";
     private int generation, window = -1;
     private String app;
     private VisibleText page;
@@ -79,7 +80,10 @@ public final class ReadingService extends AccessibilityService implements Shared
             try {
                 engine = LocalPage.make(this, new LocalPage() {
                     @Override public void onPageFinished(WebView view, String url) {
-                        if (view == engine && BASE.equals(url)) ready = true;
+                        if (view == engine && BASE.equals(url) && !ready) {
+                            ready = true;
+                            if (app != null) main.postDelayed(ReadingService.this::begin, 245);
+                        }
                     }
                 });
                 engine.loadDataWithBaseURL(LocalPage.BASE, LocalPage.html(this, "overlay.html"),
@@ -98,6 +102,17 @@ public final class ReadingService extends AccessibilityService implements Shared
     private boolean lowPower() {
         return power.isPowerSaveMode() || Build.VERSION.SDK_INT >= 29
             && power.getCurrentThermalStatus() >= PowerManager.THERMAL_STATUS_MODERATE;
+    }
+
+    private boolean automatic() {
+        String mode = prefs.getString(app + ":mode", "");
+        if ("Automatic".equals(mode)) return true;
+        if ("Tap to read".equals(mode)) return false;
+        return prefs.getBoolean("auto", false);
+    }
+
+    private boolean conserve() {
+        return "on".equals(battery) || "auto".equals(battery) && lowPower();
     }
 
     @SuppressWarnings("deprecation")
@@ -152,9 +167,9 @@ public final class ReadingService extends AccessibilityService implements Shared
     }
 
     @Override public void onAccessibilityEvent(AccessibilityEvent event) {
-        if (!connected || !ready || event == null) return;
+        if (!connected || event == null || engine == null) return;
         if (event.getEventType() == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
-            if (app != null && !foreground()) invalidate();
+            if (ready && app != null && !foreground()) invalidate();
             return;
         }
         // Do not access event text, source nodes, input edits or code fields here.
@@ -163,9 +178,9 @@ public final class ReadingService extends AccessibilityService implements Shared
         invalidate();
         app = pkg.toString();
         window = event.getWindowId();
-        economy = lowPower();
+        economy = conserve();
         // Each reflow, scroll or window switch cancels all previous work.
-        main.postDelayed(this::begin, economy ? 580 : 245);
+        if (ready) main.postDelayed(this::begin, economy ? 580 : 245);
     }
 
     private final Runnable watch = new Runnable() {
@@ -175,6 +190,17 @@ public final class ReadingService extends AccessibilityService implements Shared
             // A missed host change should also retire a stale marker. Rotate a single
             // geometry check, avoiding any rescans or translations during this poll.
             if ((++tick % 3) == 0 && !ui.validMarker()) { invalidate(); return; }
+            if (tick % 8 == 0) {
+                call(request("sync"), result -> {
+                    if (result.optBoolean("dirty")) {
+                        generation++;
+                        ui.clear();
+                        if (page != null) page.close();
+                        page = null;
+                        status(automatic());
+                    } else economy = conserve();
+                });
+            }
             main.postDelayed(this, economy ? 250 : 125);
         }
     };
@@ -182,11 +208,14 @@ public final class ReadingService extends AccessibilityService implements Shared
     private void begin() {
         if (!foreground()) { invalidate(); return; }
         main.post(watch);
-        status(prefs.getBoolean("auto", false));
+        status(automatic());
     }
 
     private void status(boolean read) {
         call(request("status"), result -> {
+            ui.appearance(result);
+            battery = result.optString("battery", "auto");
+            economy = conserve();
             if (read) scan();
             else ui.tools(true); // no text retrieval until the reader explicitly taps
         });
@@ -199,7 +228,7 @@ public final class ReadingService extends AccessibilityService implements Shared
 
     private JSONObject overrides() throws JSONException {
         JSONObject values = new JSONObject();
-        for (String name : new String[]{"language", "density", "kinds", "register"}) {
+        for (String name : OverlaySettingsActivity.PROFILE_KEYS) {
             values.put(name, prefs.getString(app + ":" + name, ""));
         }
         return values;
@@ -213,18 +242,19 @@ public final class ReadingService extends AccessibilityService implements Shared
             if (page != null) page.close();
             page = VisibleText.scan(getRootInActiveWindow(), window, app, display());
             if (page == null) {
-                if (!prefs.getBoolean("auto", false)) message("No eligible article text. Select and share a passage.");
+                if (!automatic()) message("No eligible article text. Select and share a passage.");
                 invalidate();
                 return;
             }
             JSONObject command = request("plan").put("rows", page.payload()).put("profile", overrides())
-                .put("auto", prefs.getBoolean("auto", false)).put("low", lowPower());
+                .put("auto", automatic()).put("low", lowPower());
             call(command, this::render);
         } catch (RuntimeException | JSONException stale) { invalidate(); }
     }
 
     private void render(JSONObject result) throws JSONException {
         economy = result.optBoolean("battery");
+        ui.appearance(result);
         JSONArray matches = result.getJSONArray("matches");
         for (int i = 0; i < matches.length() && ui.count() < 8; i++) {
             JSONObject token = matches.getJSONObject(i);
@@ -283,8 +313,16 @@ public final class ReadingService extends AccessibilityService implements Shared
 
     void pause(boolean all) {
         if (app == null) return;
-        prefs.edit().putBoolean(all ? "active" : app, false).apply();
+        if (all) prefs.edit().putBoolean("active", false).apply();
+        else prefs.edit().putBoolean(app + ":paused", true).apply();
         message("Paused. Resume in Yomu → Settings → Apps & sites.");
+    }
+
+    void pauseEverywhere() {
+        call(request("pause"), result -> {
+            invalidate();
+            message("Paused everywhere. Resume in Yomu → Settings → Apps & sites.");
+        });
     }
 
     private JSONObject request(String op) {

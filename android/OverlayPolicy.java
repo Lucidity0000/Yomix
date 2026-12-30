@@ -1,5 +1,6 @@
 package app.yomu.reader.debug;
 
+import java.util.Locale;
 import java.util.regex.Pattern;
 
 /** Strict screen filters and line geometry, independent of Android for deterministic tests. */
@@ -22,6 +23,54 @@ final class OverlayPolicy {
 
     static boolean sensitive(String text) {
         return PRIVATE_TEXT.matcher(text).find();
+    }
+
+    private static final Pattern RESTRICTED_APP = Pattern.compile(
+        "^(?:android|com[.]android|app[.]yomu)(?:[.]|$)|"
+        + "messag|chat|mail|whatsapp|telegram|signal|social|video|browser|chrome|firefox|opera|"
+        + "bank|financial|pay|wallet|money|credit|trade|crypto|auth|password|vault|secure|private|"
+        + "health|medic|patient|keyboard|dialer|contacts|settings|launcher|incognito|vpn|"
+        + "camera|gallery|photos|files|drive|document|office|notes|calendar");
+    private static final Pattern READING_APP = Pattern.compile(
+        "read|books?|news|feed|rss|wiki|learn|journal|magazine|article|novel|library|stories|press|literature");
+
+    static boolean readingPackage(String app) {
+        if (app == null || app.length() > 200 || !app.matches("[a-zA-Z][a-zA-Z0-9_]*(?:[.][a-zA-Z][a-zA-Z0-9_]*)+"))
+            return false;
+        String name = app.toLowerCase(Locale.ROOT);
+        return !RESTRICTED_APP.matcher(name).find() && READING_APP.matcher(name).find();
+    }
+
+    /** For subrequests of the opt-in reader only. No WebView navigation or remote scripts. */
+    static boolean readerRequest(String scheme, String host, String path, String method, boolean mainFrame) {
+        if (mainFrame || !"https".equals(scheme) || host == null || path == null) return false;
+        host = host.toLowerCase(Locale.ROOT);
+        if ("GET".equals(method)) {
+            return host.equals("huggingface.co") && path.contains("/resolve/") && path.endsWith(".gguf")
+                || host.endsWith(".hf.co") || host.endsWith(".huggingface.co");
+        }
+        return ("POST".equals(method) || "OPTIONS".equals(method))
+            && path.endsWith("/chat/completions") && host.matches("(?:[a-z0-9-]+[.])+[a-z][a-z0-9-]*")
+            && !host.endsWith(".localhost") && !host.endsWith(".local") && !host.equals("appassets.androidplatform.net");
+    }
+
+    // Android node equality and hashCode are based on the accessibility source, not its coordinates.
+    // Prefer app-provided stable identifiers, then collection indices and a relative child path.
+    static String rowId(int window, String uniqueId, String item, int source) {
+        String identity = uniqueId != null && !uniqueId.isEmpty() ? "u" + uniqueId
+            : item != null ? "i" + item : "n" + source;
+        return window + "/" + identity;
+    }
+
+    /** Clamp a card around the selected span, switching sides if it cannot fit below. */
+    static int[] placement(int left, int top, int right, int bottom, int center, int start, int end,
+                           int width, int desired, int gap) {
+        int above = Math.max(0, start - top - gap);
+        int below = Math.max(0, bottom - end - gap);
+        int height = Math.min(desired, Math.max(above, below));
+        int x = Math.max(left, Math.min(right - width, center - width / 2));
+        int y = below >= height ? end + gap : start - gap - height;
+        return new int[]{x, y, height};
     }
 
     /** Keep only finite, ordered, contiguous, single-line character rectangles. */

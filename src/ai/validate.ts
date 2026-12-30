@@ -1,7 +1,6 @@
 import { useEffect, useReducer, useState, type RefObject } from 'react'
 import type { Match, State } from '../types'
 import type { Unit } from '../session'
-import { rejectionKey } from '../engine'
 import { align, contextFor } from './context'
 import { getEngine, useEngine, translate } from './service'
 import { release } from './models'
@@ -14,7 +13,7 @@ function useSavings(choice: State['battery']) {
     const api = navigator as Navigator & { getBattery?: () => Promise<Battery> }
     let battery: Battery | undefined
     let closed = false
-    const check = () => update(!!battery && !battery.charging && battery.level < 0.2)
+    const check = () => update(!!battery && !battery.charging && battery.level <= 0.2)
     api
       .getBattery?.()
       .then((v) => {
@@ -38,7 +37,13 @@ function useSavings(choice: State['battery']) {
   return saving
 }
 
-// Observe only the original text of unrated spans. Never enqueue an entire
+export function useAutomaticChecks(s: State) {
+  const c = useEngine()
+  const save = useSavings(s.battery)
+  return c.automatic && (c.mode === 'plamo' || c.mode === 'plamo2' || c.mode === 'qwen') && !save
+}
+
+// Observe only the original text of eligible spans. Never enqueue an entire
 // article. The observer, timers and worker requests belong to this revision.
 export function useChecks(
   root: RefObject<HTMLElement | null>,
@@ -46,24 +51,24 @@ export function useChecks(
   s: State,
   matches: Match[],
   paused: boolean,
+  active: boolean,
 ) {
   const c = useEngine()
-  const save = useSavings(s.battery)
-  const active = c.automatic && (c.mode === 'plamo' || c.mode === 'plamo2' || c.mode === 'qwen') && !save
   const key = JSON.stringify([
     s.prefs,
     s.wishlist,
     s.reverse,
     s.paused,
     s.sites.reader.status,
-    matches.map(rejectionKey),
+    Object.keys(s.easy),
+    matches.map((m) => m.start),
   ])
   const [results] = useState(() => new WeakMap<Match, { engine: typeof c; accepted: boolean }>())
   const [, redraw] = useReducer((n) => n + 1, 0)
   const [busy, status] = useState(false)
   function pending(m: Match) {
     const result = results.get(m)
-    return active && m.entry.level === 'Unrated' && (result?.engine !== c || !result.accepted)
+    return active && (result?.engine !== c || !result.accepted)
   }
   useEffect(() => {
     status(false)
@@ -84,10 +89,14 @@ export function useChecks(
       jobs.set(el, work)
       status(true)
       const timer = window.setTimeout(async () => {
-        let accepted = false
+        let approved: Match['entry'] | undefined
         try {
           const text = await translate(ctx, work.signal)
-          accepted = !!align(ctx, text, s.prefs, s.easy)
+          approved = align(ctx, text, s.prefs, s.easy)
+          for (const target of m.alternatives ?? []) {
+            if (approved) break
+            approved = align({ ...ctx, target }, text, s.prefs, s.easy)
+          }
         } catch {
           /* Keep the original on error, without retrying every scroll. */
         }
@@ -96,7 +105,7 @@ export function useChecks(
         jobs.delete(el)
         status(jobs.size > 0)
         if (document.hidden || pos.bottom <= 0 || pos.top >= innerHeight) return
-        results.set(m, { engine: c, accepted })
+        results.set(m, { engine: c, accepted: !!approved && unit.resolve(m, approved) })
         redraw()
       }, 400)
       work.signal.addEventListener('abort', () => clearTimeout(timer), { once: true })
@@ -114,10 +123,21 @@ export function useChecks(
       if (!document.hidden)
         root.current?.querySelectorAll('[data-check]').forEach((el) => observer.observe(el))
     }
+    let settled: number | undefined
+    function scroll() {
+      clearTimeout(settled)
+      observer.disconnect()
+      for (const el of jobs.keys()) cancel(el)
+      status(false)
+      settled = window.setTimeout(sync, 160)
+    }
     sync()
+    window.addEventListener('scroll', scroll, { passive: true })
     document.addEventListener('visibilitychange', sync)
     return () => {
       closed = true
+      clearTimeout(settled)
+      window.removeEventListener('scroll', scroll)
       document.removeEventListener('visibilitychange', sync)
       observer.disconnect()
       for (const el of jobs.keys()) cancel(el)

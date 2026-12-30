@@ -18,13 +18,18 @@ import java.util.Collections;
 class LocalPage extends WebViewClient {
     static final String BASE = "https://appassets.androidplatform.net/";
 
+    private boolean readerNetwork;
+
     static WebView make(Context context, LocalPage client) {
         WebView view = new WebView(context);
         view.setSaveEnabled(false);
         WebSettings settings = view.getSettings();
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
-        settings.setBlockNetworkLoads(true);
+        client.readerNetwork = context instanceof ReaderActivity
+            && "app.yomu.reader.network.debug".equals(context.getPackageName());
+        settings.setBlockNetworkLoads(!client.readerNetwork);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
         settings.setDomStorageEnabled(true);
         settings.setJavaScriptEnabled(true);
@@ -71,6 +76,9 @@ class LocalPage extends WebViewClient {
                     200, "OK", Collections.singletonMap("Cache-Control", "no-store"), stream);
             } catch (IOException ignored) { }
         }
+        if (readerNetwork && url.getUserInfo() == null && OverlayPolicy.readerRequest(
+                url.getScheme(), url.getHost(), path, request.getMethod(), request.isForMainFrame()))
+            return null; // The reader controls consent. WebView enforces TLS, CSP and CORS.
         return new WebResourceResponse("text/plain", "UTF-8", 404, "Not found", null,
             new ByteArrayInputStream(new byte[0]));
     }

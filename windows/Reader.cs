@@ -23,7 +23,7 @@ internal sealed class Reader : Window
 
     static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     const string Host = "yomu.local", Url = "https://yomu.local/index.html";
-    const int SelectionKey = 0x1111, PauseKey = 0x1112;
+    const int SelectionKey = 0x1111, PauseKey = 0x1112, FocusKey=0x1113;
     readonly WebView2 browser = new();
     readonly TextBlock status = new() { VerticalAlignment = VerticalAlignment.Center, Text = "Opening offline reader…", Foreground = Ui.Ink };
     readonly Button pause = Ui.Button("Pause desktop");
@@ -33,12 +33,13 @@ internal sealed class Reader : Window
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(60) };
     readonly Layer layer;
     bool ready, paused, pausedGlobally = true, picking, busy, selecting, closing;
-    bool selectionHotkey, pauseHotkey;
+    bool selectionHotkey, pauseHotkey, focusHotkey, focusRequested;
+    long epoch;
     volatile int revision;
     int counter, shortcut = 0x12;
     nint main, tracked, keyWindow;
     Native.Bounds bounds;
-    long lastCheck, began, scanStarted;
+    long lastCheck, began, scanStarted, lastPrune;
     string lastTag = "", observedTag = "", battery = "auto";
 
     public Reader()
@@ -148,8 +149,12 @@ internal sealed class Reader : Window
                     battery = e.TryGetProperty("battery", out var b) ? b.GetString() ?? "auto" : "auto";
                     shortcut = e.TryGetProperty("shortcut", out var k) ? k.GetString() switch { "Control" => 0x11, "Shift" => 0x10, _ => 0x12 } : 0x12;
                     layer.Dark = e.TryGetProperty("theme", out var t) && t.GetString() == "dark";
+                    layer.Size = e.TryGetProperty("size", out var size) && size.TryGetInt32(out int pixels) ? Math.Clamp(pixels, 14, 36) : 19;
+                    long erase = e.TryGetProperty("epoch",out var at) && at.TryGetInt64(out long n) ? n : 0;
+                    if(epoch != erase) { epoch = erase; Reset(); layer.Forget(""); }
                     ready = true; setup.IsEnabled = pause.IsEnabled = true;
-                    if (pausedGlobally) Reset(); else Refresh(); Summary(); break;
+                    if (pausedGlobally) Reset(); else if(!layer.KeyboardOpen) Refresh();
+                    Summary(); break;
                 case "response":
                     var result = e.Deserialize<Response>(Json);
                     if (result != null && waiting.Remove(result.Request, out var tcs)) tcs.TrySetResult(result);
@@ -179,10 +184,13 @@ internal sealed class Reader : Window
     {
         try
         {
-            if (!ready || pausedGlobally || paused || tracked == 0 || !allowed.TryGetValue(Native.ProcessId(tracked), out var app) || !app.Current(tracked))
+            bool keyboard = layer.KeyboardOpen;
+            if (!ready || pausedGlobally || paused || tracked == 0 || !allowed.TryGetValue(Native.ProcessId(tracked), out var app)
+                || !app.Automatic || !item.Unit.StartsWith(app.Scope, StringComparison.Ordinal)
+                || (keyboard ? !layer.CanActOn(item) || !app.Owns(tracked) : !app.Current(tracked)))
                 return new Response(0, Error: "Passage no longer active.");
             var reply = await Ask("action", item.Unit, text: action == "reject" ? item.Paragraph : "", key: item.Word.Key, command: action);
-            if (reply.Error == null && action != "explain") Refresh();
+            if (!keyboard && reply.Error == null && action != "explain") Refresh();
             return reply;
         }
         catch { return new Response(0, Error: "Could not update this item. Try again."); }
@@ -192,7 +200,8 @@ internal sealed class Reader : Window
     {
         if (selectionHotkey) Native.UnregisterHotKey(main, SelectionKey);
         if (pauseHotkey) Native.UnregisterHotKey(main, PauseKey);
-        selectionHotkey = pauseHotkey = false;
+        if (focusHotkey) Native.UnregisterHotKey(main, FocusKey);
+        selectionHotkey = pauseHotkey = focusHotkey = focusRequested = false;
         keyWindow = 0;
     }
 
@@ -200,22 +209,26 @@ internal sealed class Reader : Window
     // This leaves Ctrl+Shift+J and Ctrl+Shift+P available in browsers and IDEs.
     void SyncKeys(nint hwnd, Grant? grant)
     {
-        if (keyWindow == hwnd) return;
+        bool focusAllowed = !paused && tracked == hwnd && grant?.Automatic==true && layer.HasMarkers;
+        if (keyWindow == hwnd && focusAllowed == focusRequested && grant?.Current(hwnd) == true) return;
         ClearKeys();
         if (grant == null || !grant.Current(hwnd) || pausedGlobally || picking) return;
         keyWindow = hwnd;
+        focusRequested = focusAllowed;
         if (!paused) selectionHotkey = Native.RegisterHotKey(main, SelectionKey, 0x4006, 0x4A);
         pauseHotkey = Native.RegisterHotKey(main, PauseKey, 0x4006, 0x50);
-        if (!paused && (!selectionHotkey || !pauseHotkey)) status.Text = "One or more shortcuts are in use. Check other apps.";
+        if (focusAllowed) focusHotkey = Native.RegisterHotKey(main, FocusKey, 0x4006, 0x4B);
+        if (!pauseHotkey || (!paused && (!selectionHotkey || (focusAllowed && !focusHotkey)))) status.Text = "One or more shortcuts are in use. Check other apps.";
     }
     void Summary()
     {
         ClearKeys();
         pause.Content = paused ? "Resume desktop" : "Pause desktop";
+        pause.IsEnabled = ready && !pausedGlobally;
         int count = allowed.Values.Count(a => !a.Paused);
         status.Text = pausedGlobally ? "Paused everywhere. Resume in Settings → Apps & sites." :
             paused ? "Desktop access paused" : count == 0 ? "Desktop access off  ·  Add a trusted reading app to begin." :
-            $"{count} enabled  ·  Ctrl+Shift+J  Read selection  ·  Ctrl+Shift+P  Pause";
+            $"{count} enabled  ·  Ctrl+Shift+J  Selection  ·  Ctrl+Shift+K  Highlights  ·  Ctrl+Shift+P  Pause";
         status.ToolTip = status.Text;
     }
     void Pause() { paused = !paused; Reset(); Summary(); }
@@ -225,6 +238,16 @@ internal sealed class Reader : Window
         if (keyWindow != Native.GetForegroundWindow()) return 0;
         if (key == PauseKey) { handled = true; Pause(); }
         if (key == SelectionKey) { handled = true; ReadSelection(); }
+        if (key == FocusKey && focusHotkey && ready && !paused && !pausedGlobally && layer.HasMarkers &&
+            keyWindow==tracked && allowed.TryGetValue(Native.ProcessId(tracked),out var app) && app.Current(tracked) && app.Automatic)
+        {
+            handled=true;
+            // Discard any pending UIA scan and stop all host shortcuts before
+            // activating a focusable keyboard surface for the existing markers.
+            revision++;
+            ClearKeys();
+            try { layer.FocusMarkers(Reset); } catch { Reset(); }
+        }
         return 0;
     }
     async void ReadSelection()
@@ -253,6 +276,7 @@ internal sealed class Reader : Window
     {
         if (picking || !ready || closing) return;
         picking = true; Reset(); ClearKeys();
+        var before = allowed.Values.Select(g=>g.Scope).ToHashSet();
         try
         {
             while (!closing)
@@ -279,11 +303,18 @@ internal sealed class Reader : Window
             }
             // App permissions only last for this Yomu session. Revoke cached
             // paragraph IDs when permissions change, never erase learning history.
-            Post(new { type = "discard" });
+            before.ExceptWith(allowed.Values.Select(g=>g.Scope));
+            Forget(before.ToArray());
         }
         finally { picking = false; if (!closing) Summary(); }
     }
 
+    void Forget(string[] revoked)
+    {
+        if (revoked.Length == 0) return;
+        foreach (var scope in revoked) layer.Forget(scope);
+        Post(new { type = "discard", revoked });
+    }
     void Reset()
     {
         tracked = 0; Refresh(); layer.DismissNotice();
@@ -291,7 +322,28 @@ internal sealed class Reader : Window
     void Refresh() { revision++; lastTag = observedTag = ""; lastCheck = 0; layer.Clear(); }
     void Tick()
     {
-        if (!ready || pausedGlobally || selecting || picking || closing || allowed.Count == 0) return;
+        if (!ready || selecting || picking || closing || allowed.Count == 0) return;
+        if (Environment.TickCount64 - lastPrune > 2000)
+        {
+            lastPrune = Environment.TickCount64;
+            var expired = allowed.Values.Where(g => !g.Alive()).ToArray();
+            if (expired.Length > 0)
+            {
+                foreach (var app in expired) allowed.Remove(app.Pid);
+                if (!allowed.ContainsKey(Native.ProcessId(tracked))) Reset();
+                Forget(expired.Select(g => g.Scope).ToArray());
+                Summary();
+            }
+        }
+        if (pausedGlobally || allowed.Count == 0) return;
+        if (layer.KeyboardOpen)
+        {
+            // The keyboard window owns focus. Check only process identity and
+            // window bounds until the user leaves it, never read background text.
+            if (!layer.KeyboardActive || paused || !allowed.TryGetValue(Native.ProcessId(tracked),out var source)
+                || !source.Owns(tracked) || !Native.GetWindowRect(tracked,out var box) || !box.Equals(bounds)) Reset();
+            return;
+        }
         var hwnd = Native.GetForegroundWindow();
         allowed.TryGetValue(Native.ProcessId(hwnd), out var grant);
         SyncKeys(hwnd, grant);
@@ -311,7 +363,7 @@ internal sealed class Reader : Window
         if (layer.Open && Native.GetAsyncKeyState(0x1B) < 0) layer.CloseCard();
         bool saver = battery == "on" || (battery == "auto" && Native.SavingPower());
         if (busy && time - scanStarted > 1000 && layer.HasMarkers) Refresh();
-        if (!busy && time - began > 220 && time - lastCheck >= (saver ? 600 : 250))
+        if (!busy && !layer.Held && time - began > 220 && time - lastCheck >= (saver ? 600 : 250))
         {
             lastCheck = scanStarted = time;
             Scan(grant, hwnd, revision, saver);
@@ -340,17 +392,22 @@ internal sealed class Reader : Window
                 return;
             }
             var parts = new List<(Slice, Word[])>();
+            var analyses = new Dictionary<string,int>();
             foreach (var slice in page.Slices)
             {
                 if (!Current(grant, hwnd, ticket)) return;
                 var response = await Ask("analyze", slice.Unit, slice.Text, saver, profile: grant.Profile);
+                analyses[slice.Unit]=response.Request;
                 if (response.Words?.Length > 0) parts.Add((slice, response.Words));
             }
             if (!Current(grant, hwnd, ticket)) return;
             var anchors = await Task.Run(() => Surface.Place(page, parts, () => revision != ticket));
             if (!Current(grant, hwnd, ticket) || Environment.TickCount64 - scanStarted > 1200) return;
+            if(layer.Held) return;
+            var visible=layer.Draw(anchors).Select(a=>new {unit=a.Unit,key=a.Word.Key,analysis=analyses[a.Unit]}).ToArray();
+            if(!Current(grant,hwnd,ticket)) { layer.Clear(); return; }
+            if(visible.Length>0)Post(new {type="shown",visible});
             lastTag = tag;
-            layer.Draw(anchors);
         }
         catch { if (ticket == revision) Refresh(); }
         finally { busy = false; }

@@ -5,8 +5,6 @@ import { existsSync, readFileSync } from 'node:fs'
 import { strFromU8, unzipSync } from 'fflate'
 import { chromium } from 'playwright'
 
-const files = unzipSync(readFileSync('artifacts/Yomu-debug.apk'))
-const html = strFromU8(files['assets/index.html'])
 const executablePath =
   process.env.CHROMIUM_PATH || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined)
 const browser = await chromium.launch({ executablePath })
@@ -23,7 +21,16 @@ const mime = {
   '.png': 'image/png',
   '.bin': 'application/octet-stream',
 }
-try {
+async function fixture(network) {
+  const apk = network ? 'artifacts/Yomu-network-debug.apk' : 'artifacts/Yomu-debug.apk'
+  const files = unzipSync(readFileSync(apk))
+  const html = strFromU8(files['assets/index.html'])
+  const offline = strFromU8(files['assets/overlay.html'])
+  assert.equal(html.includes('<meta name="yomu-network" content="opt-in">'), network)
+  assert.equal(html.includes("connect-src 'self' blob: data: https:;"), network)
+  assert.match(offline, /default-src 'none'; script-src 'self'/)
+  assert.doesNotMatch(offline, /yomu-network|connect-src|https:/)
+  console.log('Testing ' + apk)
   const context = await browser.newContext({
     viewport: { width: 390, height: 860 },
     isMobile: true,
@@ -88,6 +95,42 @@ try {
     origin + 'overlays',
   )
 
+  await page.getByRole('button', { name: 'Translation & tutor', exact: true }).click()
+  const downloads = page.getByRole('button', { name: 'Download', exact: true })
+  const setup = page.getByRole('button', { name: 'Set up', exact: true })
+  assert.equal(await downloads.count(), network ? 3 : 0)
+  assert.equal(await setup.count(), network ? 1 : 0)
+  assert.equal(await page.getByRole('button', { name: 'Import GGUF' }).count(), 3)
+  assert.equal(await page.getByText('Local server', { exact: true }).count(), 0)
+  if (network) {
+    await downloads.first().click()
+    const agree = page.getByRole('checkbox')
+    const begin = page.getByRole('button', { name: /from Hugging Face/ })
+    assert.equal(await begin.isEnabled(), false)
+    await agree.check()
+    assert.equal(await begin.isEnabled(), true)
+    await page.keyboard.press('Escape')
+    await setup.click()
+    await page.getByLabel('API base URL').fill('http://provider.example/v1')
+    await page.getByLabel('Model name').fill('test-model')
+    const enable = page.getByRole('button', { name: 'Enable for this session' })
+    assert.equal(await enable.isEnabled(), false)
+    await agree.check()
+    await enable.click()
+    await page
+      .getByText(/cloud service requires HTTPS/i)
+      .first()
+      .waitFor()
+    await page.getByLabel('API base URL').fill('https://provider.example/v1')
+    await page.getByLabel('Session API key').fill('session-only-secret')
+    await enable.click()
+    await page.getByText('test-model', { exact: true }).first().waitFor()
+    assert.equal(
+      await page.evaluate(() => JSON.stringify(localStorage).includes('session-only-secret')),
+      false,
+    )
+  }
+  console.log('PASS — import, download and cloud consent gates, no remote startup requests')
   const plain = '趕上了！</template><script>window.unexpected = true</script>'
   const encoded = plain.replaceAll('<', '&lt;').replaceAll('>', '&gt;')
   document = html.replace('<body>', '<body><template id="shared">' + encoded + '</template>')
@@ -155,13 +198,130 @@ try {
   assert.equal((await run('undo')).ok, true)
   await page.waitForFunction(() => !JSON.parse(localStorage.getItem('yomu-v1'))?.easy?.['in-time'])
   assert.deepEqual((await state()).easy, {})
+  const change = async (patch) => {
+    await page.evaluate((patch) => {
+      const state = JSON.parse(localStorage.getItem('yomu-v1'))
+      localStorage.setItem('yomu-v1', JSON.stringify({ ...state, ...patch }))
+    }, patch)
+    await engine.waitForFunction(() => window.yomuOverlay({ op: 'sync', app: 'org.wikipedia' }).dirty)
+  }
+  await change({ theme: 'dark', size: 31 })
+  const profiled = await run('plan', {
+    rows,
+    profile: {
+      min: 'N4',
+      max: 'N4',
+      explain: 'Traditional Chinese',
+      limit: '25',
+      kinds: 'Expressions and clauses',
+    },
+  })
+  assert.equal(profiled.size, 31)
+  assert.equal(profiled.theme, 'dark')
+  assert.match(profiled.matches[0].meaning, /趕上/)
+  assert.equal((await run('explain', { token: profiled.matches[0].token })).limit, 25)
+  assert.equal((await state()).prefs.limit, 2)
+  assert.equal((await state()).language, 'en')
+  for (const min of [5, 4, 3, 2, 1])
+    for (let max = min; max >= 1; max--) {
+      const filtered = await run('plan', {
+        rows,
+        profile: { min: 'N' + min, max: 'N' + max, kinds: 'Expressions' },
+      })
+      assert.equal(
+        filtered.matches.some((x) => x.id === 'in-time'),
+        min >= 4 && max <= 4,
+      )
+    }
+  const labeled = [...rows, { id: 'new-2', text: rows[0].text }]
+  const twins = await run('plan', { rows: labeled })
+  const [one, two] = twins.matches
+  assert.ok((await run('toggle', { token: one.token })).original)
+  assert.equal((await run('explain', { token: two.token })).count, 1)
+  assert.equal((await run('explain', { token: one.token })).count, 1)
+  const posts = async () =>
+    engine.evaluate(() => JSON.parse(localStorage.getItem('yomu-v1')).history['in-time'].posts)
+  assert.equal(await posts(), 2)
+  assert.equal((await run('toggle', { app: 'org.readera', token: two.token })).ok, false)
+  const reversed = await run('plan', { rows: [...labeled].reverse() })
+  assert.deepEqual(
+    reversed.matches.map((x) => x.original),
+    [false, true],
+  )
+  await run('toggle', { token: reversed.matches[1].token })
+  const duplicates = await run('plan', { rows: [rows[0], rows[0]] })
+  for (const item of duplicates.matches) await run('explain', { token: item.token })
+  assert.equal(await posts(), 3)
+  await engine.evaluate((text) => {
+    for (let i = 0; i < 160; i++)
+      window.yomuOverlay({ app: 'org.wikipedia', op: 'plan', rows: [{ id: 'scroll-' + i, text }] })
+  }, rows[0].text)
+  const again = await run('plan', { rows: labeled })
+  await run('explain', { token: again.matches[1].token })
+  assert.equal(await posts(), 3)
+  const post = (id, unit = 'post-A', limit = '1') =>
+    run('plan', { rows: [{ id, unit, text: rows[0].text }], profile: { limit } })
+  const visible = await post('line-1')
+  await run('displayed', { visible: [visible.matches[0].token] })
+  const count = await run('explain', { token: visible.matches[0].token })
+  assert.equal(count.limit, 1)
+  assert.equal(count.count, 1)
+  assert.equal((await post('line-2')).matches.length, 0)
+  assert.equal((await post('line-1')).matches.length, 1)
+  assert.equal((await post('line-2', 'post-B')).matches.length, 1)
+  const resumed = await post('line-3', 'post-A', 'No limit')
+  const result = await run('explain', { token: resumed.matches[0].token })
+  assert.equal(result.count, 2)
+  assert.equal(result.limit, null)
+  assert.equal((await post('line-3', 'post-A', '2')).matches.length, 0)
+  assert.equal((await post('line-4', 'post-A', '3')).matches.length, 1)
+  const multi = (id, text, unit) =>
+    run('plan', {
+      rows: [{ id, text, unit }],
+      profile: { density: '30%', limit: '1', kinds: 'Words', topics: 'Travel,Daily life' },
+    })
+  const paragraph = await multi('paragraph', 'A bus, car and bicycle.\n\nA hotel, ticket and airport.')
+  assert.equal(paragraph.matches.length, 2)
+  for (const m of paragraph.matches) assert.equal((await run('explain', { token: m.token })).count, 1)
+  const combo = await multi('sentence', 'A bus, car, bicycle, hotel, ticket and airport.', 'heading/1')
+  assert.equal(combo.matches.length, 2)
+  const [a, b] = combo.matches
+  const upcoming = () => multi('other-line', 'The train!', 'heading/1')
+  await run('displayed', { visible: [a.token, b.token] })
+  for (const m of [a, b]) assert.equal((await run('explain', { token: m.token })).count, 1)
+  assert.equal((await run('master', { token: a.token })).ok, true)
+  assert.equal((await upcoming()).matches.length, 0)
+  const rerendered = await multi('sentence', 'A bus, car, bicycle, hotel, ticket and airport.')
+  assert.deepEqual(
+    rerendered.matches.map((m) => m.id),
+    [b.id],
+  )
+  assert.equal((await run('master', { token: rerendered.matches[0].token })).ok, true)
+  assert.equal((await upcoming()).matches.length, 1)
+  assert.equal((await run('undo')).ok, true)
+  assert.equal((await upcoming()).matches.length, 0)
+  const changed = await run('plan', { rows: [{ id: 'new-1', text: 'The train!' }] })
+  assert.equal(changed.matches[0].id, 'train')
+  assert.equal((await run('reject', { token: changed.matches[0].token, text: rows[0].text })).ok, false)
+  assert.ok((await run('reject', { token: changed.matches[0].token, text: 'The train!' })).ok)
+  assert.equal((await state()).history.train, undefined)
+  assert.equal((await run('plan', { rows: [{ id: 'new-1', text: 'The train!' }] })).matches.length, 0)
+  await change({ eraseRevision: 1, history: {}, easy: {} })
+  assert.equal((await run('plan', { rows: [{ id: 'new-1', text: 'The train!' }] })).matches.length, 1)
+  const restarted = await post('line-2')
+  assert.equal(restarted.matches.length, 1)
+  await run('explain', { token: restarted.matches[0].token })
+  assert.equal(await posts(), 1)
+  console.log(
+    'PASS — 15 profile ranges, appearance, distinct rows, 160 scrolls, post limits, revisions, correction without lookup and erase',
+  )
   await page.evaluate(() => {
     const s = JSON.parse(localStorage.getItem('yomu-v1'))
     s.reverse = true
     s.history['in-time'].due = 0
     localStorage.setItem('yomu-v1', JSON.stringify(s))
   })
-  await engine.waitForFunction(() => window.yomuOverlay({ op: 'status', app: 'org.wikipedia' }).dirty)
+  await engine.waitForFunction(() => window.yomuOverlay({ op: 'sync', app: 'org.wikipedia' }).dirty)
   const due = await run('plan', { rows: [{ ...rows[0], id: 'due' }] })
   assert.equal(due.matches[0].original, true)
   const repeated = await run('plan', { rows })
@@ -172,17 +332,19 @@ try {
   assert.equal((await run('plan', { rows: [{ ...rows[0], id: 'another' }] })).matches.length, 0)
   assert.equal((await run('plan', { rows: [{ ...rows[0], id: 'due' }] })).matches.length, 0)
   assert.ok(!JSON.stringify(await state()).includes(rows[0].text))
-  await page.evaluate(() => {
-    const s = JSON.parse(localStorage.getItem('yomu-v1'))
-    localStorage.setItem('yomu-v1', JSON.stringify({ ...s, paused: true }))
-  })
-  await engine.waitForFunction(() => JSON.parse(localStorage.getItem('yomu-v1'))?.paused)
+  assert.equal((await run('pause')).ok, true)
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem('yomu-v1'))?.paused)
   assert.equal((await run('status')).ok, false)
   assert.equal((await run('plan', { rows })).ok, false)
   assert.deepEqual(errors, [])
   console.log(
     'PASS — overlay profiles, matching, stale revision, lookups, toggles, mastery, undo, correction, shared storage and pause',
   )
+  await context.close()
+}
+try {
+  await fixture(false)
+  await fixture(true)
 } finally {
   await browser.close()
 }

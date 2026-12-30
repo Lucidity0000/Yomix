@@ -20,18 +20,18 @@ internal sealed class Float : Window
     [DllImport("user32.dll")] static extern nint MonitorFromPoint(PointPx point, uint flags);
     [DllImport("user32.dll", EntryPoint = "GetMonitorInfoW")] static extern bool GetMonitorInfo(nint monitor, ref Screen screen);
 
-    internal Float(UIElement content)
+    internal Float(UIElement content, bool keyboard = false)
     {
         Title = "Yomu";
         Content = content; WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize;
         FontFamily = new FontFamily("Segoe UI");
-        ShowActivated = false; Topmost = true; ShowInTaskbar = false; AllowsTransparency = true;
+        ShowActivated = keyboard; Topmost = true; ShowInTaskbar = false; AllowsTransparency = true;
         Background = Brushes.Transparent; WindowStartupLocation = WindowStartupLocation.Manual;
-        Focusable = false; SizeToContent = SizeToContent.WidthAndHeight;
+        Focusable = keyboard; SizeToContent = SizeToContent.WidthAndHeight;
         SourceInitialized += (_, _) =>
         {
             var handle = new WindowInteropHelper(this).Handle;
-            Native.SetStyle(handle, -20, Native.GetStyle(handle, -20) | 0x08000080); // no activation, tool window
+            Native.SetStyle(handle, -20, Native.GetStyle(handle, -20) | (keyboard ? 0x80 : 0x08000080)); // tool window, no focus unless explicitly requested
         };
     }
     // UIA returns physical screen pixels. Place before revealing the window
@@ -67,7 +67,7 @@ internal sealed class Float : Window
     }
 }
 
-internal sealed class Layer(Func<Anchor, string, Task<Response>> act, Action pause)
+internal sealed partial class Layer(Func<Anchor, string, Task<Response>> act, Action pause)
 {
     sealed class Marker(Anchor data, Float window, Border panel)
     {
@@ -85,6 +85,9 @@ internal sealed class Layer(Func<Anchor, string, Task<Response>> act, Action pau
     Float? card, notice;
     bool pinned, held, counted, initialized;
     internal bool Dark;
+    internal int Size=19;
+    internal bool Held => held;
+    internal void Forget(string prefix) => flipped.RemoveWhere(v=>v.StartsWith(prefix, StringComparison.Ordinal));
     internal bool HasMarkers => markers.Count > 0;
     internal bool Open => card != null;
     Brush Paper => Dark ? Ui.Night : Ui.Paper;
@@ -118,7 +121,7 @@ internal sealed class Layer(Func<Anchor, string, Task<Response>> act, Action pau
     }
     internal void Clear()
     {
-        CloseCard();
+        StopKeyboard(); CloseCard();
         foreach (var m in markers) m.Window.Close();
         markers.Clear();
     }
@@ -155,13 +158,13 @@ internal sealed class Layer(Func<Anchor, string, Task<Response>> act, Action pau
             if (held) m.Window.Hide(); else m.Window.Show();
         }
     }
-    internal void Draw(IEnumerable<Anchor> items)
+    internal IEnumerable<Anchor> Draw(IEnumerable<Anchor> items)
     {
         if (!initialized) Setup();
-        if (flipped.Count > 2048) flipped.Clear();
+        var visible = new List<Anchor>();
         foreach (var item in items)
         {
-            var label = new TextBlock { Text = item.Word.Ja, FontSize = 18, Foreground = Accent, FontWeight = FontWeights.SemiBold };
+            var label = new TextBlock { Text = item.Word.Ja, FontSize = Size, Foreground = Accent, FontWeight = FontWeights.SemiBold };
             var panel = new Border
             {
                 BorderThickness = new Thickness(0, 0, 0, 1.5),
@@ -172,7 +175,7 @@ internal sealed class Layer(Func<Anchor, string, Task<Response>> act, Action pau
             var m = new Marker(item, window, panel);
             panel.MouseEnter += (_, _) =>
             {
-                if (pinned || held) return;
+                if (pinned || held || keyboard != null || m.Data.Word.Original && !flipped.Contains(Key(m))) return;
                 leaving.Stop();
                 if (active == m && card != null) return;
                 CloseCard(); active = m; preview.Start();
@@ -194,8 +197,17 @@ internal sealed class Layer(Func<Anchor, string, Task<Response>> act, Action pau
             markers.Add(m);
             Paint(m);
             window.Place(item.Bounds, true);
-            if (held) window.Hide();
+            var box = item.Bounds;
+            if (held || !window.IsVisible || !Native.GetWindowRect(new WindowInteropHelper(window).Handle, out var placed)
+                || Math.Abs(placed.Left-box.Left)>1 || Math.Abs(placed.Top-box.Top)>1
+                || Math.Abs(placed.Right-box.Right)>1.5 || Math.Abs(placed.Bottom-box.Bottom)>1.5)
+            {
+                markers.Remove(m); window.Close();
+                continue;
+            }
+            visible.Add(item);
         }
+        return visible;
     }
 
     async Task Count(Marker m)
@@ -235,7 +247,7 @@ internal sealed class Layer(Func<Anchor, string, Task<Response>> act, Action pau
         if (full)
         {
             body.Width = 350;
-            body.Children.Add(Ui.Text(word.Ja + "  " + word.Kana, 19, true, Ink));
+            body.Children.Add(Ui.Text(word.Ja + "  " + word.Kana, Size, true, Ink));
             body.Children.Add(Ui.Text(word.Level + "   ·   " + word.Meaning, 14, true, Accent));
             body.Children.Add(Ui.Text(word.Note, 14, false, Ink));
             body.Children.Add(Ui.Text(word.Example, 15, false, Ink));
@@ -247,7 +259,7 @@ internal sealed class Layer(Func<Anchor, string, Task<Response>> act, Action pau
             pinned = true; ShowCard(m, true); await Count(m);
         }, true));
         buttons.Children.Add(Command("Too easy", () => _ = Modify(m, "master")));
-        if (full) buttons.Children.Add(Command("Doesn’t fit here", () => _ = Modify(m, "reject")));
+        buttons.Children.Add(Command("Doesn’t fit here", () => _ = Modify(m, "reject")));
         buttons.Children.Add(Command("Pause app", pause));
         buttons.Children.Add(Command("Close", CloseCard));
         body.Children.Add(buttons);
