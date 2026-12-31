@@ -9,6 +9,22 @@ const browser = await chromium.launch({
 })
 const context = await browser.newContext()
 const p = await context.newPage()
+await p.addInitScript(() => {
+  // Keep only URLs and sizes, never retain the actual model or worker blob.
+  const create = URL.createObjectURL.bind(URL)
+  const revoke = URL.revokeObjectURL.bind(URL)
+  const blobs = new Map()
+  URL.createObjectURL = (blob) => {
+    const url = create(blob)
+    blobs.set(url, [blob.type, blob.size])
+    return url
+  }
+  URL.revokeObjectURL = (url) => {
+    blobs.delete(url)
+    revoke(url)
+  }
+  window.liveModelAssets = () => [...blobs.values()]
+})
 const btn = (name) => p.getByRole('button', { name, exact: true })
 p.setDefaultTimeout(20000)
 const errors = []
@@ -203,6 +219,7 @@ try {
   await btn('Remove model').click()
   await model.getByText('Import GGUF').waitFor()
   assert.equal(p.workers().length, 0, 'Removing a model releases its worker')
+  assert.deepEqual(await p.evaluate(() => window.liveModelAssets()), [], 'Worker and WASM URLs released')
   assert.equal(
     await p.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('yomu-v1')).history).length),
     1,
