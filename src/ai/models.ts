@@ -255,6 +255,21 @@ export function remove(id: ModelId) {
   })
 }
 export type Message = { role: 'system' | 'user' | 'assistant'; content: string }
+const qwenContext = 1536
+
+// The tutor sends a system turn, at most one earlier exchange and a new
+// question. Rare kanji can cost several tokens each. Reserve the answer and
+// ChatML framing before deciding whether to keep that earlier exchange.
+async function fitConversation(model: Wllama, messages: Message[], maxTokens: number) {
+  if (messages.length <= 2) return messages
+  const budget = qwenContext - maxTokens - 8 * (messages.length + 1)
+  const text = messages.map((m) => m.content).join('\n')
+  // UTF-8 bytes bound the token count for this byte-level tokenizer.
+  if (new TextEncoder().encode(text).length <= budget) return messages
+  const tokens = await model.tokenize(text, { parseSpecial: false })
+  return tokens.length <= budget ? messages : [messages[0], messages[messages.length - 1]]
+}
+
 async function runtime(id: ModelId, signal: AbortSignal) {
   if (active?.id === id) return active.instance
   await unload()
@@ -278,7 +293,7 @@ async function runtime(id: ModelId, signal: AbortSignal) {
       await instance.loadModel([blob], {
         // Only Qwen needs a multi-turn conversation. Translators receive a
         // clipped sentence, a short fragment and at most two glossary entries.
-        n_ctx: id === 'qwen' ? 1536 : 1024,
+        n_ctx: id === 'qwen' ? qwenContext : 1024,
         n_threads: 1,
         n_parallel: 1,
         n_gpu_layers: 0,
@@ -363,9 +378,11 @@ export function infer(
           },
         })
       } else {
+        const messages = id === 'qwen' && !forms ? await fitConversation(model, input, maxTokens) : input
+        signal.throwIfAborted()
         await model.createChatCompletion({
           ...options,
-          messages: input,
+          messages,
           onData: (chunk) => {
             const choice = chunk.choices[0]
             append(choice?.delta?.content ?? '', choice?.finish_reason === 'length')

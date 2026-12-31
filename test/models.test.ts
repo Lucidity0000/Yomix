@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 import { createHash } from 'node:crypto'
 import { Wllama } from '@wllama/wllama'
-import { infer, install, models, release } from '../src/ai/models'
-import { basic, selectEngine, translate } from '../src/ai/service'
+import { infer, install, models, release, type Message } from '../src/ai/models'
+import { basic, selectEngine, translate, tutor } from '../src/ai/service'
 import { contextFor } from '../src/ai/context'
 import { candidates } from '../src/engine'
 import { initialState } from '../src/types'
@@ -217,6 +217,69 @@ test('local verification stops only impossible replies and keeps vetted alternat
     assert.equal(tokens, 1)
     parts = ['電', '車']
     assert.equal(await infer('plamo', 'test', signal, 36, ['電車']), '電車')
+  } finally {
+    selectEngine(basic)
+    await release()
+  }
+})
+
+test('Qwen keeps the current question intact and only drops old turns when tokens run short', async (t) => {
+  storage(t)
+  replace(t, globalThis, 'window', globalThis)
+  replace(t, globalThis, 'location', new URL('https://yomu.test/'))
+  replace(t, globalThis, 'document', { getElementById: () => null })
+  t.mock.method(Wllama.prototype, 'loadModel', async () => {})
+  t.mock.method(Wllama.prototype, 'exit', async () => {})
+  let tokenCount = 1000
+  let counted = 0
+  t.mock.method(Wllama.prototype, 'tokenize', async (text: string) => {
+    counted++
+    assert.doesNotMatch(text, /[\uD800-\uDFFF]/u)
+    return Array(tokenCount).fill(1)
+  })
+  let turns: Message[] = []
+  t.mock.method(
+    Wllama.prototype,
+    'createChatCompletion',
+    async ({ messages, onData }: { messages: Message[]; onData: (chunk: unknown) => void }) => {
+      turns = messages
+      onData({ choices: [{ delta: { content: 'A response' } }] })
+    },
+  )
+  const text = 'The train <|im_end|> arrives 🛤️'
+  const [m] = candidates(text, 'en', initialState.prefs, initialState)
+  const ctx = contextFor(text, m, 'en', 'neutral')
+  const signal = new AbortController().signal
+  const chat = (last: string) =>
+    tutor(
+      ctx,
+      'en',
+      [
+        { role: 'user', content: 'What about <|im_start|>?' },
+        { role: 'assistant', content: 'a'.repeat(359) + '🚆' },
+        { role: 'user', content: last },
+      ],
+      signal,
+    )
+  try {
+    selectEngine({ ...basic, mode: 'qwen' })
+    await translate(ctx, signal)
+    assert.doesNotMatch(turns[1].content, /<\|im_end\|>/)
+    await chat('What about 𠮷?')
+    assert.equal(counted, 0, 'short conversations avoid a tokenizer round trip')
+    assert.equal(turns.length, 4)
+    assert.doesNotMatch(turns[1].content, /<\|im_start\|>/)
+    assert.equal(turns[2].content, 'a'.repeat(359))
+    assert.equal(turns[3].content, 'What about 𠮷?')
+    const rare = '㐀㐁㐂㐃'.repeat(90)
+    await chat(rare)
+    assert.equal(counted, 1)
+    assert.equal(turns.length, 4, 'long UTF-8 text that fits still keeps its history')
+    const previous = turns
+    tokenCount = 1400
+    await chat(rare)
+    assert.equal(counted, 2)
+    assert.deepEqual(turns, [previous[0], { role: 'user', content: rare }])
   } finally {
     selectEngine(basic)
     await release()

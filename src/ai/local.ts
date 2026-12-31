@@ -1,5 +1,5 @@
 import { infer } from './models'
-import { hyPrompt, plamoPrompt } from './context'
+import { hyPrompt, escapeChatMarkers, plamoPrompt } from './context'
 import type { OverlayRunner } from './overlay'
 
 // This entry point accepts only on-device model identifiers. It has no
@@ -29,7 +29,13 @@ export const runOverlay: OverlayRunner = async (model, ctx, signal) => {
         },
         {
           role: 'user',
-          content: 'Context: ' + ctx.sentence + '\nTranslate into ' + style + 'Japanese: ' + ctx.source,
+          content:
+            'Context: ' +
+            escapeChatMarkers(ctx.sentence) +
+            '\nTranslate into ' +
+            style +
+            'Japanese: ' +
+            escapeChatMarkers(ctx.source),
         },
       ],
       signal,

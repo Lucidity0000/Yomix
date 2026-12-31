@@ -36,6 +36,19 @@ test('clip the context, preserve the span and select the requested PLaMo form', 
   assert.match(anchored, /glossary/)
   assert.ok(!anchored.includes('間に合った'))
 })
+test('context windows keep whole Unicode characters and exact offsets around the source', () => {
+  const padding = '𠮷'.repeat(46) + ' '
+  const at = '🎫'.length + padding.length
+  const source = 'train'
+  const passage = '🎫' + padding + source + padding + '🚆'
+  const window = contextFor(passage, { ...m, start: at, end: at + source.length }, 'en', 'neutral')
+  assert.equal(window.sentence, (padding + source + padding).trim())
+  assert.equal(window.source, source)
+  for (const prompt of [plamoPrompt(window), hyPrompt(window)]) {
+    assert.doesNotMatch(prompt, /[\uD800-\uDFFF]/u)
+    assert.match(prompt, /𠮷/u)
+  }
+})
 test('only allow aligned grammar, polarity and sense within current user settings', () => {
   assert.equal(align(ctx, '間に合った。', prefs, {}), m.entry)
   for (const bad of [
