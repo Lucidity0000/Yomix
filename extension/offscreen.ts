@@ -1,7 +1,15 @@
 import { voice } from './voice'
-import { release } from '../src/ai/models'
-import { runOverlay } from '../src/ai/local'
 import type { LocalRequest, LocalVoiceRequest } from './relay'
+
+// Speech uses the same offscreen document. Loading the model bundle for
+// pronunciation alone would also expand a second dictionary in this realm.
+let runtime: Promise<typeof import('./inference')> | undefined
+function load() {
+  return (runtime ??= import(chrome.runtime.getURL('inference.js')).catch((error) => {
+    runtime = undefined
+    throw error
+  }))
+}
 
 // Only the internal extension worker can request inference. No requests from
 // tabs, no downloaded code and no network fallback. Shared model storage lives
@@ -17,7 +25,7 @@ chrome.runtime.onMessage.addListener((request: LocalRequest | LocalVoiceRequest,
   if (request.type === 'localVoice' || request.type === 'localQuiet') return voice(request, reply)
   if (request.type === 'release') {
     for (const controller of work.values()) controller.abort()
-    void release()
+    void runtime?.then((api) => api.release()).catch(() => {})
     return false
   }
   const { id } = request
@@ -29,7 +37,8 @@ chrome.runtime.onMessage.addListener((request: LocalRequest | LocalVoiceRequest,
   const controller = new AbortController()
   work.set(id, controller)
   const timeout = setTimeout(() => controller.abort(), 90000)
-  runOverlay(request.model, request.ctx, controller.signal)
+  load()
+    .then((api) => api.runOverlay(request.model, request.ctx, controller.signal))
     .then(
       (text) => reply(controller.signal.aborted ? null : text),
       () => reply(null),

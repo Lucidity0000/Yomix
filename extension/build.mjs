@@ -7,21 +7,25 @@ await Promise.all(['index.html', 'icon-192.png'].map((name) => access(outdir + '
 for (const file of ['manifest.json', 'popup.html', 'popup.css', 'offscreen.html']) {
   await copyFile('extension/' + file, outdir + '/' + file)
 }
+const common = {
+  outdir,
+  target: 'chrome111',
+  platform: 'browser',
+  bundle: true,
+  minify: true,
+  legalComments: 'eof',
+}
 await build({
+  ...common,
   entryPoints: [
     'extension/worker.ts',
     'extension/popup.ts',
     'extension/content.ts',
     'extension/offscreen.ts',
   ],
-  outdir,
-  target: 'chrome111',
-  platform: 'browser',
-  bundle: true,
   format: 'iife',
-  minify: true,
-  legalComments: 'eof',
   loader: { '.css': 'text' },
 })
+await build({ ...common, entryPoints: ['extension/inference.ts'], format: 'esm' })
 await packageWorker(outdir)
 console.log('Yomu extension built in ' + outdir)

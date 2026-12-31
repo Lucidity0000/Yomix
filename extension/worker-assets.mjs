@@ -45,7 +45,7 @@ export async function packageWorker(outdir) {
     .filter((name) => name.endsWith('.js'))
     .map((name) => join('assets', name))
   const factory = 'new Worker("./' + filename + '",{type:"module"})'
-  for (const group of [['offscreen.js'], assets]) {
+  for (const group of [['inference.js'], assets]) {
     let found = false
     for (const file of group) {
       const path = join(outdir, file)

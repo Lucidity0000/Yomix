@@ -7,7 +7,8 @@ import { partAt, type Caption } from '../src/media/captions'
 import { OverlayChecks, overlayModel } from '../src/ai/overlay'
 import type { CheckRequest } from './relay'
 import { recallOpportunities, rememberRejection, wasRejected, resetCorrections } from '../src/learning'
-import { candidates, rejectionKey, sample } from '../src/engine'
+import { candidates, clearCache, rejectionKey, sample, sampleCandidates, wishlistKey } from '../src/engine'
+import { releaseDictionary } from '../src/dictionary'
 import { normalizeState, type State, type Match, type Lang } from '../src/types'
 import { allowed, read, key, change } from './shared'
 import {
@@ -41,6 +42,13 @@ type Block = Progress & {
   sessions?: Map<string, Unit>
 }
 type Journal = Progress & { chosen: Map<string, boolean>; sentences: Map<string, number> }
+type SavedCaption = Pick<Block, 'id' | 'signature' | 'language' | 'matches'> & {
+  displayed?: string[]
+  originals?: string[]
+  recall?: string[]
+  rejected?: Set<string>
+  hidden?: Set<string>
+}
 type Token = {
   block: Block
   match: Match
@@ -237,16 +245,16 @@ function install() {
       density,
       register,
       topics,
-      state.wishlist,
+      wishlistKey(state.wishlist),
       state.reverse,
     ])
   }
 
-  function progress(session: Unit): Progress {
+  function progress(session: Unit, plan = signature()): Progress {
     return {
       unit: session,
       id: sequence++,
-      signature: signature(),
+      signature: plan,
       rejected: new Set(),
       originals: new Set(),
       recall: new Set(),
@@ -255,9 +263,10 @@ function install() {
     }
   }
   function manualBlock(text: string, existing?: Block): Block {
-    if (existing?.signature === signature()) return existing
-    const b: Block = existing ?? { ...progress(unit()), text, language: state.language, matches: [] }
-    b.signature = signature()
+    const plan = signature()
+    if (existing?.signature === plan) return existing
+    const b: Block = existing ?? { ...progress(unit(), plan), text, language: state.language, matches: [] }
+    b.signature = plan
     // Mask each speaker label with equal-length whitespace for matching
     // only. Preserve the original labels, offsets and line breaks.
     const source = b.caption
@@ -282,7 +291,11 @@ function install() {
   // A paragraph's visible fragments change as it scrolls. Keep its original
   // sampling decisions, reveal state and sentence IDs keyed by source node and
   // UTF-16 offset. No page content is retained in this journal.
-  function automaticBlock({ parent, unit: section, text, pieces }: Paragraph) {
+  function automaticBlock(
+    { parent, unit: section, text, pieces }: Paragraph,
+    plan: string,
+    preferences: State['prefs'],
+  ) {
     // Feed entries keep a common limit. For a standalone long article
     // without explicit section boundaries, use each paragraph. Freeze the
     // initial classification so resizing or appending text won't reset it.
@@ -301,12 +314,12 @@ function install() {
     units.set(section, session)
     let journal = cache.get(parent)
     if (!journal || journal.unit !== session) {
-      journal = { ...progress(session), chosen: new Map(), sentences: new Map() }
+      journal = { ...progress(session, plan), chosen: new Map(), sentences: new Map() }
       cache.set(parent, journal)
     }
     const j = journal
-    if (j.signature !== signature()) {
-      j.signature = signature()
+    if (j.signature !== plan) {
+      j.signature = plan
       j.chosen.clear()
       j.originals.clear()
       j.recall.clear()
@@ -319,7 +332,8 @@ function install() {
     const rows: { match: Match; piece: Fragment; key: string }[] = []
     const grouping = new Map<number, number>()
     let pieceIndex = 0
-    for (const match of candidates(text, language, prefs(), state)) {
+    const eligible = candidates(text, language, preferences, state)
+    for (const match of eligible) {
       while (pieces[pieceIndex]?.end <= match.start) pieceIndex++
       const piece = pieces[pieceIndex]
       if (!piece || match.start < piece.start || match.end > piece.end) continue
@@ -338,16 +352,16 @@ function install() {
     // transition and lookups cannot shuffle decisions already made.
     if (rows.some((r) => !j.chosen.has(r.key))) {
       const seed = String(j.id)
-      const sampled = sample(text, language, prefs(), state, {
+      const sampled = sampleCandidates(eligible, text, preferences, state, {
         seed,
         automatic: true,
         battery: savings(),
       })
-      const selected = new Set(sampled.map(rejectionKey))
+      const selected = new Set(sampled)
       const prompts = recallOpportunities(sampled, state, seed)
       for (const { match, key } of rows) {
         if (j.chosen.has(key)) continue
-        j.chosen.set(key, selected.has(rejectionKey(match)))
+        j.chosen.set(key, selected.has(match))
         if (prompts.has(match.start)) {
           j.recall.add(key)
           j.originals.add(key)
@@ -365,6 +379,21 @@ function install() {
         block.matches.push(match)
         keys.set(match, key)
         chosen.push(row)
+      }
+    }
+    // Some feeds replace the contents of one long-lived paragraph forever.
+    // Bound its journal without dropping any currently visible decision.
+    if (j.sentences.size > 4096) {
+      const live = new Set(rows.map((row) => row.key))
+      for (const key of j.sentences.keys()) {
+        if (live.has(key)) continue
+        j.sentences.delete(key)
+        j.chosen.delete(key)
+        j.displayed.delete(key)
+        j.originals.delete(key)
+        j.recall.delete(key)
+        j.rejected.delete(key)
+        if (j.sentences.size <= 3072) break
       }
     }
     return { block, chosen }
@@ -694,24 +723,63 @@ function install() {
   }
   function startCaptions() {
     closePanel()
-    const blocks = new WeakMap<Frame, Block>()
+    // The player can own every VTTCue until the video closes. Weak keys
+    // alone would keep a fully populated reading panel for each visited cue.
+    const blocks = new Map<Frame, Block>()
+    const saved = new WeakMap<Frame, SavedCaption>()
     const sessions = new Map<string, Unit>()
     const empty = manualBlock('')
     manual = empty
-    function update(frame?: Frame, interrupt = false) {
-      let block = empty
-      if (frame) {
-        block = blocks.get(frame) ?? {
-          ...progress(unit()),
+    function readFrame(frame: Frame) {
+      let block = blocks.get(frame)
+      blocks.delete(frame)
+      if (!block) {
+        const old = saved.get(frame)
+        saved.delete(frame)
+        block = {
+          ...progress(empty.unit, ''),
           text: frame.text,
           language: state.language,
-          signature: '',
           matches: [],
           caption: frame.caption,
           sessions,
         }
-        blocks.set(frame, block)
+        if (old) {
+          block.id = old.id
+          block.signature = old.signature
+          block.language = old.language
+          block.matches = old.matches
+          if (old.matches.length) block.unit = session(block, old.matches[0])
+          if (old.displayed) block.displayed = new Set(old.displayed)
+          if (old.originals) block.originals = new Set(old.originals)
+          if (old.recall) block.recall = new Set(old.recall)
+          if (old.rejected) block.rejected = old.rejected
+          if (old.hidden) block.hidden = old.hidden
+        }
       }
+      blocks.set(frame, block)
+      if (blocks.size > 64) {
+        for (const [prior, b] of blocks) {
+          if (b === manual || b === deferred) continue
+          blocks.delete(prior)
+          saved.set(prior, {
+            id: b.id,
+            signature: b.signature,
+            language: b.language,
+            matches: b.matches.slice(),
+            displayed: b.displayed.size ? [...b.displayed] : undefined,
+            originals: b.originals.size ? [...b.originals] : undefined,
+            recall: b.recall.size ? [...b.recall] : undefined,
+            rejected: b.rejected.size ? b.rejected : undefined,
+            hidden: b.hidden.size ? b.hidden : undefined,
+          })
+          break
+        }
+      }
+      return block
+    }
+    function update(frame?: Frame, interrupt = false) {
+      const block = frame ? readFrame(frame) : empty
       // The host remains in control. While the reader examines a word, freeze
       // the panel only. A seek or track change invalidates even a pinned cue.
       if (pinned && !interrupt) deferred = block
@@ -824,8 +892,9 @@ function install() {
     const model = overlayModel(state, batteryLow)
     const scopes = new Set<string>()
     const preferences = prefs()
+    const plan = signature()
     for (const paragraph of visibleParagraphs()) {
-      const { block, chosen } = automaticBlock(paragraph)
+      const { block, chosen } = automaticBlock(paragraph, plan, preferences)
       for (const { match, piece } of chosen) {
         if (!available(block, match)) continue
         const { node, bg, start } = piece
@@ -869,6 +938,12 @@ function install() {
     tokens.length = 0
     content.replaceChildren()
   }
+  let dormant: number | undefined
+  function releaseLookups() {
+    clearTimeout(dormant)
+    clearCache()
+    releaseDictionary()
+  }
   function forget() {
     cancelChecks(true)
     clearTimeout(debounce)
@@ -889,7 +964,10 @@ function install() {
     if (captions && !captions.valid()) closePanel()
     if (!eligible()) {
       cancelChecks(true)
-      if (!document.hidden) closePanel()
+      if (!document.hidden) {
+        closePanel()
+        releaseLookups()
+      }
       host.remove()
       return
     }
@@ -1031,14 +1109,20 @@ function install() {
   window.addEventListener('hashchange', settle)
   window.navigation?.addEventListener('currententrychange', settle)
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) settle()
-    else reload()
+    clearTimeout(dormant)
+    if (document.hidden) {
+      settle()
+      // A quick tab switch should stay warm. Keep the journal but discard
+      // the shared lookup tables when the user is reading elsewhere.
+      dormant = window.setTimeout(releaseLookups, 60_000)
+    } else reload()
   })
   window.addEventListener('pagehide', () => {
     generation++
     ready = false
     observer.disconnect()
     forget()
+    releaseLookups()
     host.remove()
   })
   window.addEventListener('pageshow', (event) => {
@@ -1138,8 +1222,10 @@ function install() {
     if (
       state &&
       (state.overlayCacheRevision !== next.overlayCacheRevision || state.overlayModel !== next.overlayModel)
-    )
+    ) {
       cancelChecks(true)
+      if (state.overlayCacheRevision !== next.overlayCacheRevision) clearCache()
+    }
     const erased = state && state.eraseRevision !== next.eraseRevision
     const selectionText = !captions && erased && currentUrl === origin ? manual?.text : undefined
     if (

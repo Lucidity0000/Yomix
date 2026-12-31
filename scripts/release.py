@@ -86,7 +86,7 @@ def main():
         manifest = json.loads(z.read("manifest.json"))
         check(manifest["version"] == version and not manifest.get("host_permissions"),
               "Wrong extension version or unexpected host permissions")
-        check({"offscreen.js", "worker.js", "wllama-worker.js", "content.js"} <= set(z.namelist()),
+        check({"offscreen.js", "inference.js", "worker.js", "wllama-worker.js", "content.js"} <= set(z.namelist()),
               "Missing extension scripts")
         # The unpacked extension has its own worker adaptation for Manifest V3.
         unpacked = root / "dist-extension"

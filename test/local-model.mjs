@@ -2,14 +2,17 @@
 import { chromium } from 'playwright'
 import { existsSync } from 'node:fs'
 import assert from 'node:assert/strict'
+import { checkOffscreenModel } from '../extension/offscreen-smoke.mjs'
 const browser = await chromium.launch({
   executablePath:
     process.env.CHROMIUM_PATH ?? (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined),
 })
-const p = await browser.newPage()
+const context = await browser.newContext()
+const p = await context.newPage()
 const btn = (name) => p.getByRole('button', { name, exact: true })
 p.setDefaultTimeout(20000)
-p.on('pageerror', (e) => console.log('Error', e.message.slice(0, 300)))
+const errors = []
+p.on('pageerror', (e) => errors.push(e.message.slice(0, 300)))
 p.on('console', (e) => {
   if (['error', 'warning'].includes(e.type())) console.log(e.text().slice(0, 240))
 })
@@ -19,7 +22,8 @@ const settings = async () => {
 }
 const model = p.locator('.model').filter({ hasText: 'Qwen' })
 try {
-  const portable = process.argv.includes('--portable')
+  const offscreen = process.argv.includes('--offscreen')
+  const portable = offscreen || process.argv.includes('--portable')
   if (portable) {
     await p.context().setOffline(true)
     await p.route('https://yomu.test/Yomu.html', (route) =>
@@ -33,36 +37,38 @@ try {
   await settings()
   await model.getByText('Import GGUF').click()
   await p.getByRole('checkbox').check()
+  const legacy = process.argv.includes('--legacy')
+  // Exercise the real IndexedDB fallback in this profile. Reloading restores
+  // OPFS, so the first inference also exercises streaming migration.
+  if (legacy)
+    await p.evaluate(() => {
+      Object.defineProperty(navigator.storage, 'getDirectory', { value: undefined })
+    })
+  const legacyFiles = () =>
+    p.evaluate(
+      () =>
+        new Promise((resolve, reject) => {
+          const req = indexedDB.open('yomu-models-v1', 1)
+          req.onsuccess = () => {
+            const tx = req.result.transaction('files')
+            const count = tx.objectStore('files').count()
+            tx.oncomplete = () => {
+              req.result.close()
+              resolve(count.result)
+            }
+            tx.onabort = () => reject(tx.error)
+          }
+          req.onerror = () => reject(req.error)
+        }),
+    )
   console.time('Install')
   await p.getByLabel('Local GGUF file').setInputFiles(process.env.MODEL_FILE || 'artifacts/models/qwen.gguf')
   await model.getByText('Use model').or(p.locator('[role="alert"]')).first().waitFor({ timeout: 120000 })
   if (await p.locator('[role="alert"]').count())
     throw new Error(await p.locator('[role="alert"]').first().textContent())
   console.timeEnd('Install')
-  const legacy = process.argv.includes('--legacy')
-  // Simulate an existing 2.0 install. Only this disposable profile is modified.
-  if (legacy)
-    await p.evaluate(async () => {
-      const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle('yomu-models')
-      const [sha] = await Array.fromAsync(directory.keys())
-      const file = await (await directory.getFileHandle(sha)).getFile()
-      const copy = new Blob([await file.arrayBuffer()])
-      await new Promise((resolve, reject) => {
-        const req = indexedDB.open('yomu-models-v1', 1)
-        req.onsuccess = () => {
-          const tx = req.result.transaction('files', 'readwrite')
-          tx.objectStore('files').put(copy, sha)
-          tx.oncomplete = () => {
-            req.result.close()
-            resolve()
-          }
-          tx.onabort = () => reject(tx.error)
-        }
-        req.onerror = () => reject(req.error)
-      })
-      await directory.removeEntry(sha)
-      // A real pre-upgrade blob owns its bytes independently of the newer file.
-    })
+  if (offscreen) await checkOffscreenModel(p.context(), 'dist-extension', new URL(p.url()).origin)
+  if (legacy) assert.equal(await legacyFiles(), 1, 'Unavailable OPFS falls back to IndexedDB')
   await p.reload()
   await settings()
   await model.getByText('Use model').click()
@@ -152,11 +158,22 @@ try {
   await passage('The hospital.')
   await p.locator('[data-check]').waitFor()
   await p.getByText(/Checking visible phrases/).waitFor()
+  await p.waitForTimeout(475)
+  // Rapidly re-enter the same visible phrase while the old check is stopping.
+  await p.evaluate(() => window.dispatchEvent(new Event('scroll')))
+  await p.getByText(/Checking visible phrases/).waitFor({ state: 'hidden' })
+  await p.getByText(/Checking visible phrases/).waitFor()
   await p.getByText(/Checking visible phrases/).waitFor({ state: 'hidden', timeout: 95000 })
   const n5 = await p.locator('.prose').textContent()
   assert.equal(n5, 'The 病院.')
   console.log('N5-only verification:', n5)
-  if (legacy)
+  await passage('The hospital. '.repeat(20))
+  await p.waitForFunction(() => document.querySelectorAll('.prose .word').length === 2)
+  assert.equal(await p.locator('[data-check]').count(), 0)
+  assert.equal((await p.locator('.prose').textContent()).match(/病院/g)?.length, 2)
+  console.log('Repeated visible checks reuse the verified phrase.')
+  if (legacy) {
+    assert.equal(await legacyFiles(), 0, 'Migration removes the old database copy')
     assert.equal(
       await p.evaluate(async () => {
         const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle('yomu-models')
@@ -164,6 +181,8 @@ try {
       }),
       1,
     )
+    console.log('Verified IndexedDB fallback and migration to one private file.')
+  }
   await passage('The coffee.')
   await p.getByText(/Checking visible phrases/).waitFor()
   await p.waitForTimeout(420)
@@ -183,10 +202,12 @@ try {
   await model.getByRole('button', { name: /Remove/ }).click()
   await btn('Remove model').click()
   await model.getByText('Import GGUF').waitFor()
+  assert.equal(p.workers().length, 0, 'Removing a model releases its worker')
   assert.equal(
     await p.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('yomu-v1')).history).length),
     1,
   )
+  assert.deepEqual(errors, [])
   console.log('Verified offline install, restart, generation, removal and retention of history.')
 } finally {
   await browser.close()
