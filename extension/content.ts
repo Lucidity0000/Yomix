@@ -8,7 +8,6 @@ import { OverlayChecks, overlayModel } from '../src/ai/overlay'
 import type { CheckRequest } from './relay'
 import { recallOpportunities, rememberRejection, wasRejected, resetCorrections } from '../src/learning'
 import { candidates, clearCache, rejectionKey, sample, sampleCandidates, wishlistKey } from '../src/engine'
-import { releaseDictionary } from '../src/dictionary'
 import { normalizeState, type State, type Match, type Lang } from '../src/types'
 import { allowed, read, key, change } from './shared'
 import {
@@ -942,7 +941,6 @@ function install() {
   function releaseLookups() {
     clearTimeout(dormant)
     clearCache()
-    releaseDictionary()
   }
   function forget() {
     cancelChecks(true)

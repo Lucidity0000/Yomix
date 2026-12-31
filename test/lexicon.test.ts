@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { dictionary, releaseDictionary, topics } from '../src/dictionary'
+import { dictionary, topics } from '../src/dictionary'
+import { blockSize } from '../lexicon/data'
 import { foldSearch, vocabulary } from '../src/catalog'
-import { displayed, listings, searchValues } from '../src/lexicon'
+import { displayed, extraExamples, listings, releaseDetails, searchValues } from '../src/lexicon'
 import { candidates, clearCache } from '../src/engine'
 import { initialState, levels } from '../src/types'
 
@@ -61,7 +62,6 @@ test('unrated entries stay out of restricted JLPT ranges', () => {
 
 test('compact listings preserve every level, filter and normalized search term before and after lookup', () => {
   clearCache()
-  releaseDictionary()
   const entries = [...listings()]
   assert.equal(entries.length, extended.length)
   assert.ok(entries.filter((word) => 'index' in word).length > 10000)
@@ -75,7 +75,15 @@ test('compact listings preserve every level, filter and normalized search term b
     assert.deepEqual(new Set(searchValues(item).map(foldSearch)), aliases, item.id)
     const word = displayed(item)
     assert.deepEqual(word, original)
+    if (i % blockSize === 0) releaseDetails()
     assert.equal(headwords.get(item.id), word)
     assert.deepEqual(new Set(searchValues(item).map(foldSearch)), aliases)
+  }
+  releaseDetails()
+  for (const term of ['電車', '便利', '大丈夫', '動画']) {
+    assert.deepEqual(
+      [...extraExamples(term)],
+      extended.filter((entry) => entry.example.includes(term)),
+    )
   }
 })

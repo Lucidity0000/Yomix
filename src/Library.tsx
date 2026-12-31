@@ -1,5 +1,5 @@
 import { AddToCollection, CollectionFilter } from './Collections'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   BookOpen,
   CalendarDays,
@@ -15,7 +15,7 @@ import {
   X,
 } from 'lucide-react'
 import { foldSearch, vocabulary } from './catalog'
-import { displayed, searchValues, type Listing } from './lexicon'
+import { displayed, releaseDetails, searchValues, type Listing } from './lexicon'
 import { levels, type Entry } from './types'
 import { BookmarkButton, Dialog, useWordPage } from './ui'
 import { useData, change, notify, restore } from './store'
@@ -47,6 +47,7 @@ export function WordCollection({ view }: { view: View }) {
     easy ? s.easy[id]?.date : view === 'Saved' ? s.saved[id] : s.history[id]?.last
   const lang = s.explainLang === 'source' ? s.language : s.explainLang
   const browse = view === 'Dictionary'
+  useEffect(() => (browse ? releaseDetails : undefined), [browse])
   const due = view === 'Review'
   const term = foldSearch(query.trim())
   const { headwords, forms } = vocabulary()

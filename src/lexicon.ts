@@ -1,23 +1,15 @@
 import { strFromU8, unzlibSync } from 'fflate'
 import { assetBytes } from './base64'
-import packed from '../lexicon/data'
+import { blockSize, directory, examples, words } from '../lexicon/data'
 import type { Entry, Lang, Level } from './types'
 
 type Category = 'noun' | 'suru' | 'godan' | 'ichidan' | 'verb' | 'phrase' | 'adv' | 'na' | 'iadj'
-type Row = [
-  sequence: number,
-  sense: number,
-  ja: string,
-  kana: string,
-  level: number,
-  category: Category,
-  english: string,
-  chinese: string,
-  sentenceId: number,
-  example: string,
-  author: string,
-  confidence: string,
-]
+type Words = {
+  ja: string[]
+  kana: string[]
+  confidence: string[]
+}
+type Examples = { id: number[]; text: string[]; author: string[] }
 
 // POS tags come from the specific JMdict sense. A bilingual hint is shared by
 // every word with the same use unless we can give its actual inflection.
@@ -107,25 +99,21 @@ const topics: [string, RegExp][] = [
   ],
 ]
 
-// Only these reviewed senses have additional spellings or definitions.
-// Expand them up front so lookup, search and display use exactly the same data.
+// Reviewed secondary spellings must match even before the entry itself
+// is needed. Keep these in one place for both lookup and search.
+const extra = new Map<string, Partial<Record<Lang, string[]>>>([
+  ['jm-1053280-1', { zh: ['便利商店', '超商'] }],
+  ['jm-1420900-1', { en: ['metro'], zh: ['捷運'] }],
+  ['jm-1153670-1', { en: ['cheap'], zh: ['便宜'] }],
+  ['jm-1283190-2', { zh: ['很貴'] }],
+  ['jm-1343460-1', { zh: ['很熱', '好熱'] }],
+  ['jm-1277450-1', { en: ['like', 'likes', 'to like'], zh: ['喜歡', '喜愛'] }],
+  ['jm-1328190-1', { en: ['to help'], zh: ['幫忙'] }],
+  ['jm-1510650-1', { en: ['to change'], zh: ['改變'] }],
+])
 const edits: Record<string, (e: Entry) => void> = {
   'jm-2848696-1': (e) => {
     e.uncertainChinese = false
-  },
-  'jm-1053280-1': (e) => {
-    e.source.zh.push('便利商店', '超商')
-  },
-  'jm-1420900-1': (e) => {
-    e.source.en.push('metro')
-    e.source.zh.push('捷運')
-  },
-  'jm-1153670-1': (e) => {
-    e.source.en.push('cheap')
-    e.source.zh.push('便宜')
-  },
-  'jm-1283190-2': (e) => {
-    e.source.zh.push('很貴')
   },
   'jm-1277000-1': (e) => {
     e.meaning = { en: 'A row, a heated argument', zh: '爭吵、口角' }
@@ -136,85 +124,102 @@ const edits: Record<string, (e: Entry) => void> = {
   'jm-1108540-1': (e) => {
     e.meaning = { en: 'A fan, an admirer', zh: '粉絲、崇拜者' }
   },
-  'jm-1343460-1': (e) => {
-    e.source.zh.push('很熱', '好熱')
-  },
   'jm-1277450-1': (e) => {
-    e.source.en.push('like', 'likes', 'to like')
-    e.source.zh.push('喜歡', '喜愛')
     e.meaning = { en: 'To like, to be fond of', zh: '喜歡、喜愛' }
     e.note = {
       en: '好き is a な-adjective. Use が for the thing you like, as in 猫が好きです.',
       zh: '好き 是な形容詞。喜歡的對象用 が 標示，例如 猫が好きです。',
     }
   },
-  'jm-1328190-1': (e) => {
-    e.source.en.push('to help')
-    e.source.zh.push('幫忙')
-  },
-  'jm-1510650-1': (e) => {
-    e.source.en.push('to change')
-    e.source.zh.push('改變')
-  },
 }
 
 const wordLevel = (level: number): Entry['level'] => (level ? (`N${level}` as Level) : 'Unrated')
 const wordKind = (group: Category): Entry['kind'] => (group === 'phrase' ? 'expression' : 'word')
-const wordId = (row: Row) => `jm-${row[0]}-${row[1]}`
 
-function expand(row: Row): Entry {
-  const [sequence, sense, ja, reading, level, group, en, zh, sentence, example, author, confidence] = row
-  const kana = reading.replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 96))
+function expand(index: number): Entry {
+  const strings = spellings()
+  const id = strings.ids[index]
+  const en = strings.en[index]
+  const zh = strings.zh[index]
+  const at = index % blockSize
+  const word = details.get(index)
+  const evidence = sentences.get(index)
+  const ja = word.ja[at]
+  const group = strings.group[index]
+  const author = evidence.author[at]
+  const kana = word.kana[at].replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 96))
   const entry: Entry = {
-    uncertainChinese: confidence === 'gloss',
-    id: `jm-${sequence}-${sense}`,
+    uncertainChinese: word.confidence[at] === 'gloss',
+    id,
     extended: true,
     noun: group === 'noun' || group === 'suru',
     ja,
     kana,
     base: ja,
     reading: kana,
-    level: wordLevel(level),
+    level: wordLevel(strings.level[index]),
     kind: wordKind(group),
     source: { en: [en], zh: [zh] },
     meaning: { en: en[0].toUpperCase() + en.slice(1), zh },
     note: hint(group, ja),
     topic: topics.find(([, test]) => test.test(en))?.[0] ?? 'Daily life',
-    example,
-    exampleCredit: `Tatoeba #${sentence}${author ? ' · ' + author : ''}`,
+    example: evidence.text[at],
+    exampleCredit: `Tatoeba #${evidence.id[at]}${author ? ' · ' + author : ''}`,
   }
-  edits[entry.id]?.(entry)
+  const aliases = extra.get(id)
+  if (aliases?.en) entry.source.en.push(...aliases.en)
+  if (aliases?.zh) entry.source.zh.push(...aliases.zh)
+  edits[id]?.(entry)
   if (entry.uncertainChinese) entry.note = approximate(entry.note)
   return entry
 }
 
-// Keep each row compact until a match needs the full entry. Replacing it
-// in place gives both languages, flashcards and open dialogs the same entry.
-let rows: (Row | Entry)[] | undefined
-let byId: Map<string, number> | undefined
-function lexicon() {
-  if (!rows) {
-    const data: (Row | Entry)[] = JSON.parse(strFromU8(unzlibSync(assetBytes(packed))))
-    for (let i = 0; i < data.length; i++) {
-      const row = data[i]
-      if (Array.isArray(row) && Object.hasOwn(edits, wordId(row))) data[i] = expand(row)
-    }
-    rows = data
-  }
-  return rows
+// Lookup needs just the directory. Dictionary search can read the Japanese
+// spellings without unpacking thousands of sentences and their credits.
+function unpack<T>(data: string): T {
+  return JSON.parse(strFromU8(unzlibSync(assetBytes(data))))
 }
+function blocks<T>(packed: string[]) {
+  const cache: T[] = []
+  return {
+    get(index: number) {
+      const block = Math.floor(index / blockSize)
+      return (cache[block] ??= unpack<T>(packed[block]))
+    },
+    clear() {
+      cache.length = 0
+    },
+  }
+}
+type Spellings = { ids: string[]; en: string[]; zh: string[]; level: number[]; group: Category[] }
+let strings: Spellings | undefined
+const details = blocks<Words>(words)
+const sentences = blocks<Examples>(examples)
+const entries: Entry[] = []
+let byId: Map<string, number> | undefined
 
+function spellings() {
+  return (strings ??= unpack<Spellings>(directory))
+}
+// Leaving Dictionary can free the blocks that were only needed for the
+// search index. Keep the spellings and already displayed entries ready.
+export function releaseDetails() {
+  details.clear()
+  sentences.clear()
+}
 export function releaseLexicon() {
-  rows = undefined
+  releaseDetails()
+  strings = undefined
+  entries.length = 0
   byId = undefined
 }
 
 export function visitSpellings(lang: Lang, add: (spelling: string, index: number) => void) {
-  const data = lexicon()
-  for (let i = 0; i < data.length; i++) {
-    const row = data[i]
-    if (Array.isArray(row)) add(row[lang === 'en' ? 6 : 7], i)
-    else for (const source of row.source[lang]) add(source, i)
+  const data = spellings()
+  for (let i = 0; i < data.ids.length; i++) {
+    add(data[lang][i], i)
+    const aliases = extra.get(data.ids[i])?.[lang]
+    if (aliases) for (const alias of aliases) add(alias, i)
   }
 }
 
@@ -222,40 +227,36 @@ export function extendedIndex(id: string) {
   if (!id.startsWith('jm-')) return
   if (!byId) {
     const index = new Map<string, number>()
-    lexicon().forEach((row, i) => index.set(Array.isArray(row) ? wordId(row) : row.id, i))
+    spellings().ids.forEach((key, i) => index.set(key, i))
     byId = index
   }
   return byId.get(id)
 }
 
 export function extendedEntry(index: number): Entry {
-  const data = lexicon()
-  const row = data[index]
-  if (!Array.isArray(row)) return row
-  return (data[index] = expand(row))
+  // Preserve identity across languages, flashcards and open dialogs.
+  return (entries[index] ??= expand(index))
 }
 
 export function expandDictionary(): Entry[] {
-  return lexicon().map((_, i) => extendedEntry(i))
+  return spellings().ids.map((_, i) => extendedEntry(i))
 }
 
 export function* extraExamples(term: string) {
-  const data = lexicon()
-  for (let i = 0; i < data.length; i++) {
-    const row = data[i]
-    if ((Array.isArray(row) ? row[9] : row.example).includes(term)) yield extendedEntry(i)
+  const { ids } = spellings()
+  for (let i = 0; i < ids.length; i += blockSize) {
+    const { text } = sentences.get(i)
+    for (let j = 0; j < text.length; j++) if (text[j].includes(term)) yield extendedEntry(i + j)
   }
 }
 
 // Browse with just the filter keys. Only the visible page needs full entries.
 export type Listing = Entry | (Pick<Entry, 'level' | 'kind' | 'id'> & { index: number })
 export function* listings(): Generator<Listing> {
-  const data = lexicon()
-  for (let i = 0; i < data.length; i++) {
-    const row = data[i]
-    if (Array.isArray(row))
-      yield { index: i, id: wordId(row), level: wordLevel(row[4]), kind: wordKind(row[5]) }
-    else yield row
+  const { ids, level, group } = spellings()
+  for (let i = 0; i < ids.length; i++) {
+    const id = ids[i]
+    yield entries[i] ?? { index: i, id, level: wordLevel(level[i]), kind: wordKind(group[i]) }
   }
 }
 export function displayed(item: Listing) {
@@ -263,12 +264,25 @@ export function displayed(item: Listing) {
 }
 
 export function searchValues(item: Listing) {
-  const row = 'index' in item ? lexicon()[item.index] : item
   // Regular extended rows use their two source strings as glosses too.
   // The search field folds case and kana for both forms of a reading.
-  if (Array.isArray(row)) return [row[2], row[3], row[6], row[7]]
-  const values = [row.ja, row.kana, row.meaning.en, row.meaning.zh, ...row.source.en, ...row.source.zh]
-  if (row.base !== row.ja) values.push(row.base)
-  if (row.reading !== row.kana) values.push(row.reading)
+  if ('index' in item && !extra.has(item.id) && !Object.hasOwn(edits, item.id)) {
+    const { index } = item
+    const at = index % blockSize
+    const word = details.get(index)
+    const data = spellings()
+    return [word.ja[at], word.kana[at], data.en[index], data.zh[index]]
+  }
+  const entry = displayed(item)
+  const values = [
+    entry.ja,
+    entry.kana,
+    entry.meaning.en,
+    entry.meaning.zh,
+    ...entry.source.en,
+    ...entry.source.zh,
+  ]
+  if (entry.base !== entry.ja) values.push(entry.base)
+  if (entry.reading !== entry.kana) values.push(entry.reading)
   return values
 }

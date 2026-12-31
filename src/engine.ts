@@ -1,5 +1,5 @@
 import { fingerprint, nextStep, wasRejected } from './learning'
-import { entryById, visitDictionary } from './dictionary'
+import { entryById, releaseDictionary, visitDictionary } from './dictionary'
 import { extendedEntry } from './lexicon'
 import { levels } from './types'
 import type { Entry, Lang, Learning, Match, Preferences, Register } from './types'
@@ -70,6 +70,7 @@ export function clearCache(): void {
   delete indexes.zh
   alternateEntries.clear()
   segmenter = undefined
+  releaseDictionary()
 }
 
 function index(lang: Lang): Index {
