@@ -113,7 +113,7 @@ export function enclosed(dark: Uint8Array, width: number, height: number) {
   return boxes.sort((a, b) => a.y - b.y || a.x - b.x).slice(0, 32)
 }
 
-export function crop(bitmap: ImageBitmap, box: Box, vertical: boolean) {
+export function crop(bitmap: HTMLCanvasElement, box: Box, vertical: boolean) {
   const { width, height } = bitmap
   const w = box.w * width,
     h = box.h * height

@@ -340,8 +340,41 @@ try {
     }
     return c.toDataURL().split(',')[1]
   })
+  await p.evaluate((fallback) => {
+    const decode = window.createImageBitmap.bind(window)
+    window.createImageBitmap = async (...args) => {
+      window.decoded = await decode(...args)
+      window.createImageBitmap = decode
+      return window.decoded
+    }
+    if (fallback) {
+      const getContext = HTMLCanvasElement.prototype.getContext
+      HTMLCanvasElement.prototype.getContext = function (kind, ...args) {
+        return kind === 'bitmaprenderer' ? null : getContext.call(this, kind, ...args)
+      }
+    }
+  }, process.argv.includes('--portable'))
+  const aligned = () =>
+    p.evaluate(() => {
+      const frame = document.querySelector('.manga-image')
+      const canvas = frame.querySelector('canvas')
+      const a = frame.getBoundingClientRect()
+      const b = canvas.getBoundingClientRect()
+      return (
+        canvas === window.pageSurface &&
+        ['left', 'top', 'width', 'height'].every((key) => Math.abs(a[key] - b[key]) < 1)
+      )
+    })
   await load('Open image', 'image.png', 'image/png', Buffer.from(png, 'base64'))
   await btn('Select bubble 2').click()
+  assert.deepEqual(
+    await p.evaluate(() => {
+      const canvas = (window.pageSurface = document.querySelector('.manga-image canvas'))
+      return [window.decoded.width, canvas.width, canvas.height]
+    }),
+    [0, 1080, 600],
+  )
+  assert.ok(await aligned())
   await btn('Scan bubble').click()
   await p.waitForFunction(
     () => document.querySelector('.manga-edit textarea')?.value.toLowerCase().includes('train'),
@@ -359,7 +392,9 @@ try {
   await btn('Rotate page').click()
   await btn('Zoom in').click()
   await wait('1 sentence explained')
+  assert.ok(await aligned())
   await p.setViewportSize({ width: 390, height: 750 })
+  assert.ok(await aligned())
   await p.getByLabel('Review bubble text').fill('The train. '.repeat(50))
   await btn('Update bubble').click()
   await p.locator('.media-linked .word').first().waitFor()
@@ -389,6 +424,11 @@ try {
   })
   await load('Change image', 'vertical.png', 'image/png', Buffer.from(vertical, 'base64'))
   await btn('Select whole image').click()
+  await p.waitForFunction(() => window.pageSurface.width === 0)
+  await p.evaluate(() => (window.pageSurface = document.querySelector('.manga-image canvas')))
+  assert.ok(await aligned())
+  await btn('Rotate page').click()
+  assert.ok(await aligned())
   await p.getByLabel(/Vertical text/).check()
   await btn('Scan bubble').click()
   await p.waitForFunction(() => document.querySelector('.manga-edit textarea')?.value, null, {
@@ -397,6 +437,7 @@ try {
   assert.equal(await p.locator('.manga-box .word').count(), 0)
   assert.match(await p.getByLabel('Review bubble text').inputValue(), /[\p{Script=Han}]/u)
   await btn('Close Manga mode').click()
+  await p.waitForFunction(() => window.pageSurface.width === 0)
   assert.deepEqual(errors, [])
   console.log('✓ Bubble detection, OCR, correction, rotation, zoom, linked text and mobile layout')
 } catch (e) {

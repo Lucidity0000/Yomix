@@ -142,6 +142,15 @@
   position: relative;
   margin: auto;
 }
+.manga-artwork {
+  position: relative;
+  overflow: hidden;
+}
+.manga-artwork canvas {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+}
 .manga-box,
 .manga-draw,
 .manga-draw span {
