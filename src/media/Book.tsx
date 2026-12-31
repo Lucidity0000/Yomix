@@ -76,10 +76,10 @@ function LoadBook({ file, ...props }: { file: File } & ViewProps) {
     async function load() {
       try {
         if (file.size > 128 * 1024 * 1024) throw new Error('Choose a book under 128 MB.')
-        // Keep the exact fingerprint for old resume records. Only PDF.js
-        // takes ownership of a contiguous array. EPUB reads slices on demand.
+        // Keep the exact fingerprint for old resume records. Reuse the first
+        // slice to start PDF.js without collecting a second copy of the book.
         const pdf = /\.pdf$/i.test(file.name) || file.type === 'application/pdf'
-        const bytes = pdf ? new Uint8Array(file.size) : undefined
+        let header: Uint8Array | undefined
         const hash = await fileHash(file.size)
         const step = 256 * 1024
         let id: string
@@ -88,16 +88,20 @@ function LoadBook({ file, ...props }: { file: File } & ViewProps) {
             const chunk = new Uint8Array(await file.slice(pos, pos + step).arrayBuffer())
             if (closed) return
             hash.update(chunk)
-            bytes?.set(chunk, pos)
+            if (pdf && !pos) header = chunk
           }
           id = 'yomu-book-' + hash.digest()
         } finally {
           hash.destroy?.()
         }
         let data: BookData
-        if (bytes) {
-          reader = pdfLoader()
-          data = await reader.load(bytes)
+        if (pdf) {
+          reader = pdfLoader((message) => {
+            closed = true
+            set(undefined)
+            fail(message)
+          })
+          data = await reader.load(file, header ?? new Uint8Array())
         } else data = await readEpub(file, () => closed)
         if (!closed) set({ data, id, resume: saved(id, data.total) })
       } catch (e) {

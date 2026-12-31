@@ -176,25 +176,67 @@ function library() {
   }
   return pdfLibrary
 }
-export function pdfLoader() {
+
+// PDF.js owns transferred buffers. Supply only the requested file ranges so
+// large image and font streams on unread pages need not become resident.
+function pdfSource(
+  lib: typeof import('pdfjs-dist'),
+  file: Blob,
+  header: Uint8Array,
+  interrupt: (message: string) => void,
+) {
+  if (file.size === header.length) return { data: header }
+  class FileRanges extends lib.PDFDataRangeTransport {
+    stopped = false
+    override abort() {
+      this.stopped = true
+    }
+    override async requestDataRange(begin: number, end: number) {
+      try {
+        const part = await file.slice(begin, end).arrayBuffer()
+        if (this.stopped) return
+        if (part.byteLength !== end - begin) throw new Error('Incomplete PDF range')
+        this.onDataRange(begin, new Uint8Array(part))
+      } catch {
+        // PDFDataRangeTransport has no error channel. Terminate the whole
+        // document if the source disappears, even after the first render.
+        if (!this.stopped) interrupt('Could not read this PDF. Reopen the file to continue.')
+      }
+    }
+  }
+  return {
+    range: new FileRanges(file.size, header, true),
+    rangeChunkSize: header.length,
+    disableStream: true,
+  }
+}
+
+export function pdfLoader(onError: (message: string) => void) {
   let task: PDFDocumentLoadingTask | undefined
   let worker: Worker | undefined, pdfWorker: PDFWorker | undefined
   let closed = false
   let path = ''
-  async function load(data: Uint8Array): Promise<BookData> {
+  async function load(file: Blob, header: Uint8Array): Promise<BookData> {
     const lib = await library()
     if (closed) throw new Error('Closed')
     path = assetURL('ocr/pdf.worker.js', 'text/javascript')
     worker = new Worker(path, { type: 'module' })
-    // A failed worker import never resolves the PDF.js document promise.
+    // A failed worker import or lost file never resolves the PDF.js promise.
+    let interrupt!: (message: string) => void
     const unavailable = new Promise<never>((_, reject) => {
-      worker!.addEventListener('error', () => reject(new Error('Unable to start the local PDF reader.')), {
-        once: true,
-      })
+      interrupt = (message) => {
+        if (closed) return
+        reject(new Error(message))
+        close()
+        onError(message)
+      }
+    })
+    worker.addEventListener('error', () => interrupt('Unable to run the local PDF reader.'), {
+      once: true,
     })
     pdfWorker = lib.PDFWorker.create({ port: worker })
     task = lib.getDocument({
-      data,
+      ...pdfSource(lib, file, header, interrupt),
       worker: pdfWorker,
       useWorkerFetch: false,
       useWasm: false,

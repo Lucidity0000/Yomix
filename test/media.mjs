@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { zipSync, strToU8 } from 'fflate'
+import { rangedPdf } from './pdf.mjs'
 
 const browser = await chromium.launch({
   executablePath:
@@ -269,6 +270,40 @@ try {
   assert.equal(await p.locator('.book-page').count(), 0)
   await load('Change book', 'broken.pdf', 'application/pdf', Buffer.from('%PDF-1.7\nbroken'))
   await p.getByText(/This PDF is protected or unreadable/).waitFor()
+  const ranged = rangedPdf()
+  const readPage = async (num, text) => {
+    await p.getByLabel('PDF page ' + num, { exact: true }).waitFor()
+    await p.locator('.book-page .prose').waitFor()
+    await p.keyboard.down('Alt')
+    assert.equal(await p.locator('.book-page .prose').textContent(), text)
+    await p.keyboard.up('Alt')
+  }
+  await load('Change book', 'large.pdf', 'application/pdf', ranged)
+  await readPage(1, 'The airport is quiet.')
+  await btn('Next page').click()
+  await readPage(2, 'I made it in time for the train.')
+  const bookmark = 'yomu-book-' + createHash('sha256').update(ranged).digest('hex')
+  assert.equal(await p.evaluate((key) => JSON.parse(localStorage.getItem(key)).page, bookmark), 1)
+  await load('Change book', 'lost.pdf', 'application/pdf', ranged)
+  await btn('Start over').click()
+  await readPage(1, 'The airport is quiet.')
+  // Revoke access after opening. The second page should need another slice
+  // and report failure rather than leaving a permanently pending render.
+  await p.evaluate(() => {
+    const slice = File.prototype.slice
+    File.prototype.slice = function (...args) {
+      if (this.name === 'lost.pdf') throw new DOMException('File moved', 'NotReadableError')
+      return slice.apply(this, args)
+    }
+  })
+  await btn('Next page').click()
+  await p.getByText(/Could not read this PDF/).waitFor()
+  await p.evaluate(() => delete File.prototype.slice)
+  assert.equal(await p.locator('.book-page').count(), 0)
+  await load('Change book', 'recovered.pdf', 'application/pdf', ranged)
+  await btn('Resume reading').click()
+  await readPage(2, 'I made it in time for the train.')
+  console.log('✓ Local PDF ranges, source text, file loss and recovery at the saved page')
   const fixture = await browser.newPage()
   await fixture.setContent(
     '<div style="display:flex;justify-content:space-between"><p>I made it in time for the train.</p><p>The station.</p></div>',
