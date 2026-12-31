@@ -1,5 +1,5 @@
-import { expandDictionary } from './lexicon'
-import type { Entry, Kind, Level, Register } from './types'
+import { expandDictionary, extendedEntry, extendedIndex, releaseLexicon, visitSpellings } from './lexicon'
+import type { Entry, Kind, Lang, Level, Register } from './types'
 
 // Original bilingual glosses, examples and usage notes. JLPT bands are estimates.
 // Entries sharing a sense ID share learning history, even across inflections.
@@ -420,7 +420,18 @@ for(const [plain,ja,kana,example] of politeForms){
  curated.push({...word,ja,kana,example,register:'polite',note:{en:'A polite form of '+plain+'. Use it with people you do not know well.',zh:plain+' 的禮貌說法，可用於和不熟的人說話。'}})
 }
 
-// Keep hand-written entries first when looking up alternate senses.
+// Hand-written forms come first. A number refers to a compact lexicon row.
+export function visitDictionary(lang: Lang, add: (source: string, ref: Entry | number) => void) {
+  for (const entry of curated) for (const source of entry.source[lang]) add(source, entry)
+  visitSpellings(lang, add)
+}
+
+export const handwritten: readonly Entry[] = curated
+export function entryById(id: string) {
+  const index = extendedIndex(id)
+  return index !== undefined ? extendedEntry(index) : curated.find((entry) => entry.id === id)
+}
+
 let expanded: Entry[] | undefined
 export function getDictionary() {
   return (expanded ??= curated.concat(expandDictionary()))
@@ -430,8 +441,9 @@ export function getDictionary() {
 // Existing highlights and open panels retain just their selected entries.
 export function releaseDictionary() {
   expanded = undefined
+  releaseLexicon()
 }
 
-// Preserve the array export for data tools. Bundled readers use getDictionary
-// so a tab without a reading grant need not inflate the entire lexicon.
+// Preserve the array export for data tools. The production reader uses
+// compact rows and expands only the entries it needs.
 export const dictionary = /* @__PURE__ */ getDictionary()

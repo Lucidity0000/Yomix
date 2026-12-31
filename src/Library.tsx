@@ -14,7 +14,8 @@ import {
   Undo2,
   X,
 } from 'lucide-react'
-import { vocabulary } from './catalog'
+import { foldSearch, vocabulary } from './catalog'
+import { displayed, searchValues, type Listing } from './lexicon'
 import { levels, type Entry } from './types'
 import { BookmarkButton, Dialog } from './ui'
 import { useData, change, notify, restore } from './store'
@@ -22,16 +23,8 @@ import { StudyPath } from './StudyPath'
 import { parseLesson, reviewLater } from './learning'
 import { Gloss } from './Gloss'
 
-const fold = (s: string) =>
-  s
-    .normalize('NFKC')
-    .toLowerCase()
-    .replace(/[ァ-ヶ]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 96))
-function aliases(e: Entry) {
-  const values = [e.ja, e.kana, e.meaning.en, e.meaning.zh, ...e.source.en, ...e.source.zh]
-  if (e.base !== e.ja) values.push(e.base)
-  if (e.reading !== e.kana) values.push(e.reading)
-  return { e, values: values.map(fold) }
+function aliases(e: Listing) {
+  return { e, values: searchValues(e).map(foldSearch) }
 }
 type View = 'Saved' | 'History' | 'Dictionary' | 'Review' | 'Too easy'
 let formatter: Intl.DateTimeFormat | undefined
@@ -58,7 +51,7 @@ export function WordCollection({ view }: { view: View }) {
   const n = page.key === pageKey ? page.n : 40
   const browse = view === 'Dictionary'
   const due = view === 'Review'
-  const term = fold(query.trim())
+  const term = foldSearch(query.trim())
   const { headwords, forms } = vocabulary()
   const records = browse ? undefined : easy ? s.easy : view === 'Saved' ? s.saved : s.history
   const all = useMemo(() => {
@@ -81,7 +74,7 @@ export function WordCollection({ view }: { view: View }) {
     if (!term) return
     // Keep the matching inflection for exact searches, or null for a partial
     // match. Shared aliases such as readings prefer the headword.
-    const found = new Map<string, Entry | null>()
+    const found = new Map<string, Listing | null>()
     for (const { e, values } of searchIndex) {
       if (values.includes(term)) {
         if (!found.get(e.id) || e === headwords.get(e.id)) found.set(e.id, e)
@@ -94,8 +87,8 @@ export function WordCollection({ view }: { view: View }) {
   const members = filter ? new Set(filter.ids) : undefined
   // Dictionary order is already stable. Collect exact matches first without
   // sorting or making a mapped copy of the entire dictionary per keystroke.
-  const exact: Entry[] = []
-  const rest: Entry[] = []
+  const exact: Listing[] = []
+  const rest: Listing[] = []
   for (const entry of eligible) {
     if (members && !members.has(entry.id)) continue
     const match = hits?.get(entry.id)
@@ -109,6 +102,7 @@ export function WordCollection({ view }: { view: View }) {
   const items = exact.length ? exact.concat(rest) : rest
   if (!browse)
     items.sort((a, b) => (due ? s.history[a.id].due - s.history[b.id].due : when(b.id) - when(a.id)))
+  const currentPage = items.slice(0, n).map(displayed)
   const ids = easy ? items.map((e) => e.id) : []
   const selection = new Set(checked)
   const active = ids.filter((id) => selection.has(id))
@@ -160,7 +154,7 @@ export function WordCollection({ view }: { view: View }) {
           <small>These items also get priority in new passages. Open one to check your recall.</small>
         </div>
       )}
-      {items.slice(0, n).map((e) => (
+      {currentPage.map((e) => (
         <div className="collection-row" key={e.id}>
           {easy && (
             <input

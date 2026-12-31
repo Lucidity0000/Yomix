@@ -1,7 +1,7 @@
 import { strFromU8, unzlibSync } from 'fflate'
 import { assetBytes } from './base64'
 import packed from '../lexicon/data'
-import type { Entry, Level } from './types'
+import type { Entry, Lang, Level } from './types'
 
 type Category = 'noun' | 'suru' | 'godan' | 'ichidan' | 'verb' | 'phrase' | 'adv' | 'na' | 'iadj'
 type Row = [
@@ -107,80 +107,168 @@ const topics: [string, RegExp][] = [
   ],
 ]
 
+// Only these reviewed senses have additional spellings or definitions.
+// Expand them up front so lookup, search and display use exactly the same data.
+const edits: Record<string, (e: Entry) => void> = {
+  'jm-2848696-1': (e) => {
+    e.uncertainChinese = false
+  },
+  'jm-1053280-1': (e) => {
+    e.source.zh.push('便利商店', '超商')
+  },
+  'jm-1420900-1': (e) => {
+    e.source.en.push('metro')
+    e.source.zh.push('捷運')
+  },
+  'jm-1153670-1': (e) => {
+    e.source.en.push('cheap')
+    e.source.zh.push('便宜')
+  },
+  'jm-1283190-2': (e) => {
+    e.source.zh.push('很貴')
+  },
+  'jm-1277000-1': (e) => {
+    e.meaning = { en: 'A row, a heated argument', zh: '爭吵、口角' }
+  },
+  'jm-1392020-1': (e) => {
+    e.meaning.en = 'The bow of a ship'
+  },
+  'jm-1108540-1': (e) => {
+    e.meaning = { en: 'A fan, an admirer', zh: '粉絲、崇拜者' }
+  },
+  'jm-1343460-1': (e) => {
+    e.source.zh.push('很熱', '好熱')
+  },
+  'jm-1277450-1': (e) => {
+    e.source.en.push('like', 'likes', 'to like')
+    e.source.zh.push('喜歡', '喜愛')
+    e.meaning = { en: 'To like, to be fond of', zh: '喜歡、喜愛' }
+    e.note = {
+      en: '好き is a な-adjective. Use が for the thing you like, as in 猫が好きです.',
+      zh: '好き 是な形容詞。喜歡的對象用 が 標示，例如 猫が好きです。',
+    }
+  },
+  'jm-1328190-1': (e) => {
+    e.source.en.push('to help')
+    e.source.zh.push('幫忙')
+  },
+  'jm-1510650-1': (e) => {
+    e.source.en.push('to change')
+    e.source.zh.push('改變')
+  },
+}
+
+const wordLevel = (level: number): Entry['level'] => (level ? (`N${level}` as Level) : 'Unrated')
+const wordKind = (group: Category): Entry['kind'] => (group === 'phrase' ? 'expression' : 'word')
+const wordId = (row: Row) => `jm-${row[0]}-${row[1]}`
+
+function expand(row: Row): Entry {
+  const [sequence, sense, ja, reading, level, group, en, zh, sentence, example, author, confidence] = row
+  const kana = reading.replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 96))
+  const entry: Entry = {
+    uncertainChinese: confidence === 'gloss',
+    id: `jm-${sequence}-${sense}`,
+    extended: true,
+    noun: group === 'noun' || group === 'suru',
+    ja,
+    kana,
+    base: ja,
+    reading: kana,
+    level: wordLevel(level),
+    kind: wordKind(group),
+    source: { en: [en], zh: [zh] },
+    meaning: { en: en[0].toUpperCase() + en.slice(1), zh },
+    note: hint(group, ja),
+    topic: topics.find(([, test]) => test.test(en))?.[0] ?? 'Daily life',
+    example,
+    exampleCredit: `Tatoeba #${sentence}${author ? ' · ' + author : ''}`,
+  }
+  edits[entry.id]?.(entry)
+  if (entry.uncertainChinese) entry.note = approximate(entry.note)
+  return entry
+}
+
+// Keep each row compact until a match needs the full entry. Replacing it
+// in place gives both languages, flashcards and open dialogs the same entry.
+let rows: (Row | Entry)[] | undefined
+let byId: Map<string, number> | undefined
+function lexicon() {
+  if (!rows) {
+    const data: (Row | Entry)[] = JSON.parse(strFromU8(unzlibSync(assetBytes(packed))))
+    for (let i = 0; i < data.length; i++) {
+      const row = data[i]
+      if (Array.isArray(row) && Object.hasOwn(edits, wordId(row))) data[i] = expand(row)
+    }
+    rows = data
+  }
+  return rows
+}
+
+export function releaseLexicon() {
+  rows = undefined
+  byId = undefined
+}
+
+export function visitSpellings(lang: Lang, add: (spelling: string, index: number) => void) {
+  const data = lexicon()
+  for (let i = 0; i < data.length; i++) {
+    const row = data[i]
+    if (Array.isArray(row)) add(row[lang === 'en' ? 6 : 7], i)
+    else for (const source of row.source[lang]) add(source, i)
+  }
+}
+
+export function extendedIndex(id: string) {
+  if (!id.startsWith('jm-')) return
+  if (!byId) {
+    const index = new Map<string, number>()
+    lexicon().forEach((row, i) => index.set(Array.isArray(row) ? wordId(row) : row.id, i))
+    byId = index
+  }
+  return byId.get(id)
+}
+
+export function extendedEntry(index: number): Entry {
+  const data = lexicon()
+  const row = data[index]
+  if (!Array.isArray(row)) return row
+  return (data[index] = expand(row))
+}
+
 export function expandDictionary(): Entry[] {
-  const rows: Row[] = JSON.parse(strFromU8(unzlibSync(assetBytes(packed))))
-  return rows.map(
-    ([sequence, sense, ja, reading, level, group, en, zh, sentence, example, author, confidence]) => {
-      const kana = reading.replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 96))
-      const entry: Entry = {
-        uncertainChinese: confidence === 'gloss',
-        id: `jm-${sequence}-${sense}`,
-        extended: true,
-        noun: group === 'noun' || group === 'suru',
-        ja,
-        kana,
-        base: ja,
-        reading: kana,
-        level: level ? (`N${level}` as Level) : 'Unrated',
-        kind: group === 'phrase' ? 'expression' : 'word',
-        source: { en: [en], zh: [zh] },
-        meaning: { en: en[0].toUpperCase() + en.slice(1), zh },
-        note: hint(group, ja),
-        topic: topics.find(([, test]) => test.test(en))?.[0] ?? 'Daily life',
-        example,
-        exampleCredit: `Tatoeba #${sentence}${author ? ' · ' + author : ''}`,
-      }
-      // Extra vetted everyday senses. Keep the same IDs as earlier releases.
-      switch (entry.id) {
-        case 'jm-2848696-1':
-          entry.uncertainChinese = false
-          break
-        case 'jm-1053280-1':
-          entry.source.zh.push('便利商店', '超商')
-          break
-        case 'jm-1420900-1':
-          entry.source.en.push('metro')
-          entry.source.zh.push('捷運')
-          break
-        case 'jm-1153670-1':
-          entry.source.zh.push('便宜')
-          entry.source.en.push('cheap')
-          break
-        case 'jm-1283190-2':
-          entry.source.zh.push('很貴')
-          break
-        case 'jm-1277000-1':
-          entry.meaning = { en: 'A row, a heated argument', zh: '爭吵、口角' }
-          break
-        case 'jm-1392020-1':
-          entry.meaning.en = 'The bow of a ship'
-          break
-        case 'jm-1108540-1':
-          entry.meaning = { en: 'A fan, an admirer', zh: '粉絲、崇拜者' }
-          break
-        case 'jm-1343460-1':
-          entry.source.zh.push('很熱', '好熱')
-          break
-        case 'jm-1277450-1':
-          entry.source.en.push('like', 'likes', 'to like')
-          entry.source.zh.push('喜歡', '喜愛')
-          entry.meaning = { en: 'To like, to be fond of', zh: '喜歡、喜愛' }
-          entry.note = {
-            en: '好き is a な-adjective. Use が for the thing you like, as in 猫が好きです.',
-            zh: '好き 是な形容詞。喜歡的對象用 が 標示，例如 猫が好きです。',
-          }
-          break
-        case 'jm-1328190-1':
-          entry.source.en.push('to help')
-          entry.source.zh.push('幫忙')
-          break
-        case 'jm-1510650-1':
-          entry.source.en.push('to change')
-          entry.source.zh.push('改變')
-          break
-      }
-      if (entry.uncertainChinese) entry.note = approximate(entry.note)
-      return entry
-    },
-  )
+  return lexicon().map((_, i) => extendedEntry(i))
+}
+
+export function* extraExamples(term: string) {
+  const data = lexicon()
+  for (let i = 0; i < data.length; i++) {
+    const row = data[i]
+    if ((Array.isArray(row) ? row[9] : row.example).includes(term)) yield extendedEntry(i)
+  }
+}
+
+// Browse with just the filter keys. Only the visible page needs full entries.
+export type Listing = Entry | (Pick<Entry, 'level' | 'kind' | 'id'> & { index: number })
+export function* listings(): Generator<Listing> {
+  const data = lexicon()
+  for (let i = 0; i < data.length; i++) {
+    const row = data[i]
+    if (Array.isArray(row))
+      yield { index: i, id: wordId(row), level: wordLevel(row[4]), kind: wordKind(row[5]) }
+    else yield row
+  }
+}
+export function displayed(item: Listing) {
+  return 'index' in item ? extendedEntry(item.index) : item
+}
+
+export function searchValues(item: Listing) {
+  const row = 'index' in item ? lexicon()[item.index] : item
+  // Regular extended rows use their two source strings as glosses too.
+  // The search field folds case and kana for both forms of a reading.
+  if (Array.isArray(row)) return [row[2], row[3], row[6], row[7]]
+  const values = [row.ja, row.kana, row.meaning.en, row.meaning.zh, ...row.source.en, ...row.source.zh]
+  if (row.base !== row.ja) values.push(row.base)
+  if (row.reading !== row.kana) values.push(row.reading)
+  return values
 }

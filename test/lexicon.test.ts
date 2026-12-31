@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { dictionary, topics } from '../src/dictionary'
-import { candidates } from '../src/engine'
+import { dictionary, releaseDictionary, topics } from '../src/dictionary'
+import { foldSearch, vocabulary } from '../src/catalog'
+import { displayed, listings, searchValues } from '../src/lexicon'
+import { candidates, clearCache } from '../src/engine'
 import { initialState, levels } from '../src/types'
 
 const extended = dictionary.filter((e) => e.extended)
@@ -55,4 +57,25 @@ test('unrated entries stay out of restricted JLPT ranges', () => {
   const [match] = candidates(word, 'en', prefs, initialState)
   assert.equal(match.entry.level, 'Unrated')
   assert.deepEqual(candidates(word, 'en', { ...prefs, max: 'N2' }, initialState), [])
+})
+
+test('compact listings preserve every level, filter and normalized search term before and after lookup', () => {
+  clearCache()
+  releaseDictionary()
+  const entries = [...listings()]
+  assert.equal(entries.length, extended.length)
+  assert.ok(entries.filter((word) => 'index' in word).length > 10000)
+  const { headwords } = vocabulary()
+  for (const [i, item] of entries.entries()) {
+    const original = extended[i]
+    assert.equal(item.id, original.id)
+    assert.equal(item.level, original.level)
+    assert.equal(item.kind, original.kind)
+    const aliases = new Set(searchValues(original).map(foldSearch))
+    assert.deepEqual(new Set(searchValues(item).map(foldSearch)), aliases, item.id)
+    const word = displayed(item)
+    assert.deepEqual(word, original)
+    assert.equal(headwords.get(item.id), word)
+    assert.deepEqual(new Set(searchValues(item).map(foldSearch)), aliases)
+  }
 })

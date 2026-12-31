@@ -1,5 +1,6 @@
 import { fingerprint, nextStep, wasRejected } from './learning'
-import { getDictionary } from './dictionary'
+import { entryById, visitDictionary } from './dictionary'
+import { extendedEntry } from './lexicon'
 import { levels } from './types'
 import type { Entry, Lang, Learning, Match, Preferences, Register } from './types'
 
@@ -34,7 +35,8 @@ function fold(text: string): string {
 
 // Most spellings have a single entry. Only allocate a list for actual
 // collisions (e.g. register variants), never for intermediate prefixes.
-type Forms = Entry | Entry[]
+type Forms = number | Entry | Entry[]
+const resolveEntry = (ref: Entry | number) => (typeof ref === 'number' ? extendedEntry(ref) : ref)
 type Index = { words: Map<string, Forms>; lengths: Map<string, number[]> }
 const indexes: Partial<Record<Lang, Index>> = {}
 let segmenter: Intl.Segmenter | undefined
@@ -61,26 +63,25 @@ function index(lang: Lang): Index {
   if (existing) return existing
   const words = new Map<string, Forms>()
   const lengths = new Map<string, number[]>()
-  for (const entry of getDictionary()) {
-    for (const source of entry.source[lang]) {
-      const key = fold(source)
-      const forms = words.get(key)
-      if (Array.isArray(forms)) forms.push(entry)
-      else if (forms) words.set(key, [forms, entry])
-      else words.set(key, entry)
-      const end = prefixEnd(key, 0, lang)
-      if (key.length === end) continue
-      const prefix = key.slice(0, end)
-      const sizes = lengths.get(prefix)
-      if (!sizes) lengths.set(prefix, [key.length])
-      else if (!sizes.includes(key.length)) sizes.push(key.length)
-    }
-  }
+  visitDictionary(lang, (source, entry) => {
+    const key = fold(source)
+    const forms = words.get(key)
+    if (Array.isArray(forms)) forms.push(resolveEntry(entry))
+    else if (forms !== undefined) words.set(key, [resolveEntry(forms), resolveEntry(entry)])
+    else words.set(key, entry)
+    const end = prefixEnd(key, 0, lang)
+    if (key.length === end) return
+    const prefix = key.slice(0, end)
+    const sizes = lengths.get(prefix)
+    if (!sizes) lengths.set(prefix, [key.length])
+    else if (!sizes.includes(key.length)) sizes.push(key.length)
+  })
   for (const sizes of lengths.values()) sizes.sort((a, b) => b - a)
   return (indexes[lang] = { words, lengths })
 }
 
 function variant(entries: Forms, register: Register): Entry | undefined {
+  if (typeof entries === 'number') return extendedEntry(entries)
   if (!Array.isArray(entries))
     return !entries.register ||
       entries.register === 'neutral' ||
@@ -359,7 +360,7 @@ function contextualEntry(text: string, lang: Lang, start: number, end: number) {
   )
     return
   if (!alternateEntries.has(source)) {
-    const entry = getDictionary().find((e) => e.id === choice[0])
+    const entry = entryById(choice[0])
     if (!entry) return
     alternateEntries.set(source, {
       ...entry,
@@ -420,14 +421,14 @@ export function candidates(
         const i = start + size
         if (i > limit || (lang === 'en' && wordChar.test(normalized[i] ?? ''))) continue
         entries = root.words.get(normalized.slice(start, i))
-        if (entries) {
+        if (entries !== undefined) {
           end = i
           break
         }
       }
     }
     entries ??= root.words.get(prefix)
-    if (!entries) continue
+    if (entries === undefined) continue
     const primary = variant(entries, prefs.register)
     const extra = options.contextual ? contextualEntry(normalized, lang, start, end) : undefined
     let chosen: Match | undefined
