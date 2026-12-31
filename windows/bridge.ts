@@ -119,6 +119,7 @@ function silence() {
   stopSpeech()
 }
 function stop(clear = false) {
+  endScan()
   silence()
   proposals.clear()
   scopes.clear()
@@ -127,6 +128,7 @@ function stop(clear = false) {
 }
 function viewport(q: Request) {
   if (q.page === undefined || !Number.isSafeInteger(q.page) || q.page < page) return
+  endScan()
   if (q.page !== page) stop()
   proposals.clear()
   page = q.page
@@ -136,8 +138,31 @@ function viewport(q: Request) {
 }
 const store = 'yomu-v1'
 let lifecycle = ''
-function read(): State {
-  const s = normalizeState(JSON.parse(localStorage.getItem(store) || 'null'))
+// WPF asks about each visible paragraph separately. Recheck storage before
+// each one, but parse a large history only once per unchanged viewport.
+// Actions and placement checks always read a fresh, independent state.
+let scan: { raw: string | null; state: State; remaining: number; timer: number } | undefined
+function endScan() {
+  clearTimeout(scan?.timer)
+  scan = undefined
+}
+function scanSettings() {
+  if (units.size <= 1) return read()
+  const raw = localStorage.getItem(store)
+  if (!scan || raw !== scan.raw) {
+    endScan()
+    const state = read(raw)
+    // Native scans expire after 1.2 seconds, including abandoned scans.
+    scan = { raw, state, remaining: units.size, timer: window.setTimeout(endScan, 1200) }
+  }
+  const state = scan.state
+  if (--scan.remaining <= 0) endScan()
+  return state
+}
+function read(raw = localStorage.getItem(store)): State {
+  const value = JSON.parse(raw ?? 'null')
+  if (value != null && (typeof value !== 'object' || Array.isArray(value))) throw new SyntaxError()
+  const s = normalizeState(value)
   const lifecycleKey = JSON.stringify([
     s.eraseRevision,
     s.overlayCacheRevision,
@@ -499,10 +524,12 @@ desktop.addEventListener('message', async ({ data: q }) => {
       return
     }
     if (q.type === 'shown') {
+      endScan()
       acknowledge(q)
       return
     }
     if (q.type === 'discard') {
+      endScan()
       silence()
       if (q.revoked) {
         const expired = (unit: string) => q.revoked!.some((prefix) => unit.startsWith(prefix))
@@ -528,7 +555,7 @@ desktop.addEventListener('message', async ({ data: q }) => {
     }
     const result =
       q.type === 'analyze'
-        ? analyze(q, read())
+        ? analyze(q, scanSettings())
         : q.type === 'placeable'
           ? placeable(q, read())
           : await action(q)

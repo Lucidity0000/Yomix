@@ -156,6 +156,56 @@ export async function verifyJobs(p, wire, change, acknowledge) {
   })
   await p.reload()
   await p.waitForFunction(() => window.requests.some((q) => q.type === 'status'))
+  const settingsRead = await p.evaluate(
+    ({ profile, text }) => {
+      const key = 'yomu-v1'
+      const history = Object.fromEntries(
+        Array.from({ length: 5000 }, (_, i) => ['fixture-' + i, { count: 1, posts: 1, last: 1, due: 2 }]),
+      )
+      const raw = JSON.stringify({ history })
+      const parse = JSON.parse
+      let parses = 0
+      try {
+        localStorage.setItem(key, raw)
+        JSON.parse = function (input, ...args) {
+          if (input === raw) parses++
+          return parse(input, ...args)
+        }
+        const units = ['one', 'two', 'three']
+        window.deliver({ type: 'viewport', page: 0, units })
+        for (const [i, unit] of units.entries()) {
+          // Another writer may pause before the storage event has arrived.
+          if (i === 2) localStorage.setItem(key, JSON.stringify({ paused: true }))
+          window.deliver({ type: 'analyze', page: 0, request: -10 - i, unit, profile, text })
+        }
+        return {
+          parses,
+          counts: units.map((_, i) => window.requests.find((q) => q.request === -10 - i).words.length),
+        }
+      } finally {
+        JSON.parse = parse
+        localStorage.removeItem(key)
+        window.dispatchEvent(new StorageEvent('storage', { key }))
+      }
+    },
+    { profile, text },
+  )
+  assert.equal(settingsRead.parses, 1)
+  assert.ok(settingsRead.counts[0] > 0 && settingsRead.counts[1] > 0)
+  assert.equal(settingsRead.counts[2], 0)
+  const protectedState = await p.evaluate(() => {
+    const key = 'yomu-v1'
+    const statuses = []
+    for (const raw of ['[]', 'false', '']) {
+      localStorage.setItem(key, raw)
+      window.dispatchEvent(new StorageEvent('storage', { key }))
+      statuses.push(window.requests.filter((q) => q.type === 'status').at(-1).paused)
+    }
+    localStorage.removeItem(key)
+    window.dispatchEvent(new StorageEvent('storage', { key }))
+    return statuses
+  })
+  assert.deepEqual(protectedState, [true, true, true])
   const unit = '42:11:first',
     twin = '42:11:second'
   const q = request(1, unit)
