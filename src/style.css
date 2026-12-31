@@ -1988,3 +1988,22 @@ dialog .outline[aria-pressed='true'] {
   color: var(--accent);
   border-color: currentColor;
 }
+
+.startup {
+  max-width: 28rem;
+  margin: 15vh auto;
+  padding: 1.5rem;
+  font-size: 1rem;
+  color: var(--ink);
+  text-align: center;
+}
+.startup p {
+  margin-top: 0.75rem;
+  color: var(--sub);
+  animation: startup-help 0s 5s backwards;
+}
+@keyframes startup-help {
+  from {
+    visibility: hidden;
+  }
+}

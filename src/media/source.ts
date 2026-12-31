@@ -10,7 +10,7 @@ export function ocrCodes(lang: Lang, autoLanguage: boolean) {
 }
 
 export function cleanScan(text: string) {
-  return text.replace(/(?<=\p{Script=Han})[ \t]+(?=[\p{Script=Han}。！？、，；：!?.,;:])/gu, '').trim()
+  return text.replace(/(\p{Script=Han})[ \t]+(?=[\p{Script=Han}。！？、，；：!?.,;:])/gu, '$1').trim()
 }
 
 // Speaker labels can use a different script from their dialogue. Exclude

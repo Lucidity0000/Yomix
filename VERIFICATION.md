@@ -20,6 +20,12 @@ This evaluation build combines the proposed 3.1, 3.2 and 4.0 milestones in [FEAT
 | Packages | The browser extension fixture exercised selection, caption and paragraph detection, cancellation, pronunciation, grant checks and language overrides. Both debug Android packages passed signature checks. Chromium fixtures exercised the packaged Android and Windows documents and simulated overlay events. |
 | Hardware | Audio output on real phones, Japanese voice availability, native overlay placement and signed production builds remain unverified. |
 
+### Mobile startup repair
+
+The main script no longer uses a regular expression that fails to parse on Safari through 16.3. The reader shows a startup message if the script cannot load. A failed optional download no longer prevents a fresh reader installation. Online navigation checks the host for current content and sign-in requirements. A network failure can fall back to the cached reader, including when the link has a query string.
+
+The mobile Chromium fixture in `test/availability.mjs` returned a 503 for the extension download and verified offline launch. The same fixture checked that an online 401 reached the browser, then verified recovery after the simulated session was restored. Actual older Safari devices and private account sign-in on the user's phone were not tested.
+
 ## Archived 4.0.1 evaluation
 
 The results below are from the previous release candidate. They include checks that were outside the scope of the pronunciation and language update.
