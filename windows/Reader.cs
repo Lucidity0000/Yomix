@@ -87,6 +87,7 @@ internal sealed class Reader : Window
             // Only register these while a process has an active user grant.
         };
         Loaded += async (_, _) => await Start();
+        StateChanged += (_, _) => UpdateMemoryTarget();
         Closed += (_, _) =>
         {
             closing = true; timer.Stop(); Reset(); ClearKeys();
@@ -144,7 +145,7 @@ internal sealed class Reader : Window
             web.NavigationStarting += (_, e) =>
             {
                 if (e.Uri != Url) { e.Cancel = true; return; }
-                ready = false; ClearKeys(); Reset();
+                ready = false; timer.Stop(); ClearKeys(); Reset();
             };
             web.NavigationCompleted += (_, e) => { if (!e.IsSuccess) status.Text = "Reader unavailable. Restart Yomu or open the portable reader."; };
             web.NewWindowRequested += (_, e) =>
@@ -168,7 +169,7 @@ internal sealed class Reader : Window
             web.ProcessFailed += (_, e) =>
             {
                 if (closing) return;
-                ready = false; ClearKeys(); Reset();
+                ready = false; timer.Stop(); ClearKeys(); Reset();
                 allowed.Clear(); layer.Forget("");
                 setup.IsEnabled = pause.IsEnabled = false;
                 if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited)
@@ -184,7 +185,6 @@ internal sealed class Reader : Window
                 else status.Text = "Browser stopped. Restart Yomu.";
             };
             web.Navigate(Url);
-            timer.Start();
         }
         catch
         {
@@ -304,12 +304,33 @@ internal sealed class Reader : Window
         if (focusAllowed) focusHotkey = Native.RegisterHotKey(main, FocusKey, 0x4006, 0x4B);
         if (!pauseHotkey || (!paused && (!selectionHotkey || (focusAllowed && !focusHotkey)))) status.Text = "One or more shortcuts are in use. Check other apps.";
     }
+    void UpdateMemoryTarget()
+    {
+        if (!ready || closing) return;
+        // Minimized windows can still be serving overlays and hotkeys.
+        // Avoid paging out the engine while another app is reading.
+        bool idle = WindowState == WindowState.Minimized &&
+            (paused || pausedGlobally || !allowed.Values.Any(app => !app.Paused));
+        try
+        {
+            browser.CoreWebView2.MemoryUsageTargetLevel = idle
+                ? CoreWebView2MemoryUsageTargetLevel.Low : CoreWebView2MemoryUsageTargetLevel.Normal;
+        }
+        catch (NotImplementedException) { } // Older WebView2 runtimes
+        catch (InvalidOperationException) { } // Renderer shutting down
+        catch (System.Runtime.InteropServices.COMException) { }
+    }
     void Summary()
     {
         ClearKeys();
         pause.Content = paused ? "Resume desktop" : "Pause desktop";
         pause.IsEnabled = ready && !pausedGlobally;
         int count = allowed.Values.Count(a => !a.Paused);
+        // With no grants there is no foreground window or shortcut to check.
+        // Paused processes still need occasional expiry checks.
+        timer.Interval = TimeSpan.FromMilliseconds(pausedGlobally || count == 0 ? 2000 : 60);
+        timer.IsEnabled = ready && !closing && allowed.Count != 0;
+        UpdateMemoryTarget();
         status.Text = pausedGlobally ? "Paused everywhere. Resume in Settings → Apps & sites." :
             paused ? "Desktop access paused" : count == 0 ? "Desktop access off  ·  Add a trusted reading app to begin." :
             $"{count} enabled  ·  Ctrl+Shift+J  Selection  ·  Ctrl+Shift+K  Highlights  ·  Ctrl+Shift+P  Pause";

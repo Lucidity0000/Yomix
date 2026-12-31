@@ -45,6 +45,14 @@ try {
   const button = (name) => page.getByRole('button', { name, exact: true })
   await button('Settings').click()
   await button('Apps & sites').click()
+  const pause = page.getByRole('switch', { name: 'Pause everywhere' })
+  for (const paused of [true, false]) {
+    await pause.click()
+    await page.waitForFunction(
+      (value) => window.requests.filter((r) => r.type === 'status').at(-1).paused === value,
+      paused,
+    )
+  }
   await button('Manage apps').click()
   assert.ok(await page.evaluate(() => window.requests.some((q) => q.type === 'configure')))
   await page.evaluate(() =>

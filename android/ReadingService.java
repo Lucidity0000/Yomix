@@ -48,7 +48,7 @@ public final class ReadingService extends AccessibilityService implements Shared
     private SharedPreferences prefs;
     private FloatingControls ui;
     private WebView engine;
-    private boolean ready, economy, pending, planning, low, hot;
+    private boolean ready, engineFailed, economy, pending, planning, low, hot;
     private final List<VisibleText.Row> verifying = new ArrayList<>();
     private int revisionIndex;
     private BatteryManager charge;
@@ -58,6 +58,9 @@ public final class ReadingService extends AccessibilityService implements Shared
     private VisibleText page;
     private PowerManager power;
     private KeyguardManager keyguard;
+    private final Runnable releaseIdle = () -> {
+        if (app == null) destroyEngine();
+    };
 
     @Override protected void onServiceConnected() {
         super.onServiceConnected();
@@ -81,8 +84,14 @@ public final class ReadingService extends AccessibilityService implements Shared
         info.packageNames = approved.length == 0 ? new String[]{"app.yomu.reader.debug.no_sources"} : approved;
         info.eventTypes = approved.length == 0 ? 0 : CHANGES;
         setServiceInfo(info);
-        if (approved.length == 0) { destroyEngine(); return; }
-        if (engine == null) {
+        engineFailed = false;
+        if (approved.length == 0) destroyEngine();
+    }
+
+    // Merely granting permission should not keep a second WebView and its
+    // dictionary resident. The first approved window event starts the engine.
+    private void ensureEngine() {
+        if (engine == null && !engineFailed) {
             try {
                 engine = LocalPage.make(this, new LocalPage() {
                     @Override public void onPageFinished(WebView view, String url) {
@@ -96,6 +105,7 @@ public final class ReadingService extends AccessibilityService implements Shared
                     "text/html", "UTF-8", LocalPage.BASE);
             } catch (RuntimeException | IOException unavailable) {
                 destroyEngine();
+                engineFailed = true;
                 message("Overlay unavailable. Use Share to read text in Yomu.");
             }
         }
@@ -193,10 +203,11 @@ public final class ReadingService extends AccessibilityService implements Shared
         page = null;
         app = null;
         window = -1;
+        if (connected && engine != null && purge) main.postDelayed(releaseIdle, 120_000);
     }
 
     @Override public void onAccessibilityEvent(AccessibilityEvent event) {
-        if (!connected || event == null || engine == null) return;
+        if (!connected || event == null) return;
         if (event.getEventType() == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
             if (ready && app != null && !foreground()) invalidate();
             return;
@@ -204,8 +215,12 @@ public final class ReadingService extends AccessibilityService implements Shared
         // Do not access event text, source nodes, input edits or code fields here.
         CharSequence pkg = event.getPackageName();
         if (pkg == null || !OverlaySettingsActivity.allowed(prefs, pkg.toString())) return;
+        if (!power.isInteractive() || keyguard.isKeyguardLocked()) { invalidate(); return; }
+        ensureEngine();
+        if (engine == null) return;
         boolean sameWindow = pkg.toString().equals(app) && window == event.getWindowId();
         invalidate(!sameWindow);
+        main.removeCallbacks(releaseIdle);
         app = pkg.toString();
         window = event.getWindowId();
         // Each reflow, scroll or window switch cancels all previous work.
@@ -459,9 +474,15 @@ public final class ReadingService extends AccessibilityService implements Shared
     }
 
     private void destroyEngine() {
+        main.removeCallbacks(releaseIdle);
         ready = false;
         if (engine != null) engine.destroy();
         engine = null;
+    }
+
+    @Override public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (app == null && level >= TRIM_MEMORY_RUNNING_LOW) destroyEngine();
     }
 
     @Override public void onDestroy() {

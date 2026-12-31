@@ -131,11 +131,20 @@ export async function verifyQwen(p, wire, button) {
 export async function verifyJobs(p, wire, change, acknowledge) {
   const ask = (q) => scan(wire, q)
   await p.evaluate(() => localStorage.clear())
+  const tools = await build({
+    entryPoints: ['src/desktop.ts'],
+    bundle: true,
+    write: false,
+    globalName: 'yomuDesktopTools',
+  })
+  await p.route('https://yomu.local/tools.js', (route) =>
+    route.fulfill({ contentType: 'text/javascript;charset=utf-8', body: tools.outputFiles[0].text }),
+  )
   // Control timing and results without modifying the app's installed runner.
   await p.route('https://yomu.local/index.html', (route) =>
     route.fulfill({
       contentType: 'text/html;charset=utf-8',
-      body: '<!doctype html><script defer src="./bridge.js"></script>',
+      body: '<!doctype html><script defer src="./tools.js"></script><script defer src="./bridge.js"></script>',
     }),
   )
   await p.addInitScript(() => {
@@ -269,6 +278,30 @@ export async function verifyJobs(p, wire, change, acknowledge) {
   await finish(baseline, 'バス')
   assert.equal(await calls(), baseline + 1)
   assert(!JSON.stringify(await p.evaluate(() => localStorage.getItem('yomu-v1'))).includes('A bus'))
+  // Navigate through more than the recent paragraph budget. A still-visible
+  // paragraph retains its actions, while a stale card cannot record a lookup.
+  await change({ overlayModel: null })
+  const live = request(100, 'live')
+  const stale = request(100, 'stale')
+  await view(p, 100, [live.unit, stale.unit])
+  const one = await ask(live)
+  const two = await ask(stale)
+  await acknowledge(live.unit, one)
+  await acknowledge(stale.unit, two)
+  await p.evaluate(
+    ({ profile, text }) => {
+      for (let i = 0; i < 520; i++) {
+        const page = 101 + i
+        const unit = 'passage-' + i
+        window.deliver({ type: 'viewport', page, units: ['live', unit] })
+        window.deliver({ type: 'analyze', page, unit, text, profile, request: -page })
+      }
+    },
+    { profile, text },
+  )
+  const action = (unit, key) => wire({ type: 'action', unit, key, command: 'explain' })
+  assert.match((await action(stale.unit, two.words[0].key)).error, /changed/)
+  assert.equal((await action(live.unit, one.words[0].key)).error, undefined)
   console.log(
     'PASS — UIA preflight, clipped and stale candidates, opt-in, shared checks, revalidation, rejection, limits, battery, cancellation, erase, cache clearing and revocation',
   )

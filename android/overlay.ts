@@ -7,18 +7,10 @@ import { readSpeed, setSpeed } from '../src/speech'
 import { OverlayChecks, overlayModel } from '../src/ai/overlay'
 import { runOverlay } from '../src/ai/local'
 import { release } from '../src/ai/models'
-import { sample, rejectionKey, lookup, validLimit } from '../src/engine'
+import { sample, rejectionKey, lookup, validLimit, wishlistKey } from '../src/engine'
 import { topics } from '../src/dictionary'
 import { recallOpportunities, rememberRejection, resetCorrections, wasRejected } from '../src/learning'
-import {
-  initialState,
-  normalizeState,
-  levels,
-  type State,
-  type Match,
-  type Preferences,
-  type Lang,
-} from '../src/types'
+import { normalizeState, levels, type State, type Match, type Preferences, type Lang } from '../src/types'
 
 type Counter = { seen: Set<string>; explained: Map<string, Set<string>> }
 type Row = {
@@ -110,7 +102,7 @@ let plannedState: string | undefined
 function saved(raw: string | null) {
   const value = JSON.parse(raw ?? 'null')
   if (value != null && (typeof value !== 'object' || Array.isArray(value))) throw new SyntaxError()
-  return normalizeState({ ...structuredClone(initialState), ...value })
+  return normalizeState(value)
 }
 let eraseRevision: number | undefined
 
@@ -260,7 +252,7 @@ function run(r: Request) {
         p.topics,
         p.register,
         s.reverse,
-        s.wishlist,
+        wishlistKey(s.wishlist),
         r.auto,
         battery,
       ])

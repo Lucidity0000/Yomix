@@ -11,5 +11,5 @@
     "jsx": "react-jsx",
     "verbatimModuleSyntax": true
   },
-  "include": ["src", "test", "extension", "vite.config.ts"]
+  "include": ["src", "test", "extension", "android/overlay.ts", "windows/bridge.ts", "vite.config.ts"]
 }

@@ -51,7 +51,10 @@ await mkdir(reader, { recursive: true })
 await cp('dist/yomu-extension.zip', join(reader, 'yomu-extension.zip'))
 const index = await readFile('artifacts/Yomu.html', 'utf8')
 assert(
-  index.includes('yomu-selection') && index.includes('yomu.local') && index.includes('yomuLocalCheck'),
+  index.includes('yomu-selection') &&
+    index.includes('yomu.local') &&
+    index.includes('yomuLocalCheck') &&
+    index.includes('yomuDesktopTools'),
   'Run npm run build to refresh the desktop reader integration',
 )
 await writeFile(
@@ -68,11 +71,10 @@ const bridge = await build({
   legalComments: 'eof',
   metafile: true,
 })
-// The bridge delegates on-device execution to the reader. A second model
-// runtime here would duplicate the worker and could route text incorrectly.
+// The bridge must reuse the reader's dictionary, indexes and local runtime.
 assert(
   !Object.keys(bridge.metafile.inputs).some((path) =>
-    /src\/ai\/(models|local|service)\.ts$|@wllama/.test(path),
+    /src\/(dictionary|engine|lexicon|ai\/(models|local|service))\.ts$|lexicon\/data|@wllama/.test(path),
   ),
 )
 const files = ['index.html', 'bridge.js', 'yomu-extension.zip']
