@@ -6,6 +6,25 @@ import { initialState as state, levels } from '../src/types'
 import type { Preferences } from '../src/types'
 
 const prefs = state.prefs
+test('long Chinese passages preserve word boundaries, UTF-16 positions and range checks', () => {
+  const phrase = '🎫 我買了一本書。我看書。這是書。熊貓。學校。熱狗。貓。這是貓。今天很熱。我乘車去學校。狗。車。家。電車。'
+  const repeats = 140
+  const text = phrase.repeat(repeats)
+  const short = candidates(phrase, 'zh', prefs, state)
+  assert.ok(short.some((m) => m.entry.ja === '猫'))
+  const expected = Array.from({ length: repeats }, (_, i) =>
+    short.map((m) => [m.start + i * phrase.length, m.end + i * phrase.length, m.entry.id]),
+  ).flat()
+  const from = 100 * phrase.length
+  for (const offset of [0, from]) {
+    const found = candidates(text, 'zh', prefs, state, { range: [offset, text.length] })
+    assert.deepEqual(
+      found.map((m) => [m.start, m.end, m.entry.id]),
+      expected.filter(([at]) => Number(at) >= offset),
+    )
+  }
+})
+
 const allLevels = {
   en: 'The train. I made it in time! A destination. A detour. An itinerary.',
   zh: '火車。趕上了！目的地。繞路。行程表。',

@@ -42,6 +42,20 @@ const indexes: Partial<Record<Lang, Index>> = {}
 let segmenter: Intl.Segmenter | undefined
 const wordChar = /[\p{Script=Latin}\p{Mark}\d_]/u
 
+function singleCharacterWords(text: string) {
+  segmenter ??= new Intl.Segmenter('zh-TW', { granularity: 'word' })
+  const words = segmenter.segment(text)
+  if (text.length < 4096) return (at: number) => words.containing(at)?.segment.length === 1
+  // Sparse random access can repeatedly scan a long unpunctuated stretch
+  // of Han text. Matches arrive in order, so retain just the current word.
+  const cursor = words[Symbol.iterator]()
+  let word = cursor.next()
+  return (at: number) => {
+    while (!word.done && word.value.index + word.value.segment.length <= at) word = cursor.next()
+    return !word.done && word.value.index === at && word.value.segment.length === 1
+  }
+}
+
 // English can only end at a word boundary. In Chinese any character can
 // start the next word. Store lengths only for phrases beyond that prefix.
 function prefixEnd(text: string, start: number, lang: Lang) {
@@ -386,7 +400,7 @@ export function candidates(
   const normalized = fold(text)
   const root = index(lang)
   const matches: Match[] = []
-  let words: Intl.Segments | undefined
+  let single: ReturnType<typeof singleCharacterWords> | undefined
   // Avoid turning names in links, emails and handles into dictionary words.
   const excluded = /\b(?:https?:\/\/|www\.)[^\s<>"。！？]+|[\w.+-]{1,64}@[\w.-]+|[@#][\p{L}\p{N}_]+/gu
   let skip = excluded.exec(normalized)
@@ -440,9 +454,8 @@ export function candidates(
       // e.g. 熊貓 (panda) or 熱狗 (hot dog). Skip them without a word segmenter.
       if (lang === 'zh' && end === start + 1) {
         if (typeof Intl.Segmenter !== 'function') continue
-        segmenter ??= new Intl.Segmenter('zh-TW', { granularity: 'word' })
-        words ??= segmenter.segment(text)
-        if (words.containing(start)?.segment.length !== 1) continue
+        single ??= singleCharacterWords(text)
+        if (!single(start)) continue
       }
       const level = entry.level === 'Unrated' ? -1 : levels.indexOf(entry.level)
       const match = { start, end, sentence, entry }
