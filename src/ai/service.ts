@@ -2,6 +2,7 @@ import { isModel } from './registry'
 import { examples, repetition, glossExample, mentionsTerm } from './examples'
 import { grammarReference, kanjiReference, memoryAid } from './grammar'
 import { readingQuestion } from '../learning'
+import { clearCache } from '../engine'
 import { infer, release, type ModelId, type Message } from './models'
 import { runOverlay } from './local'
 import { endpointUrl, escapeChatMarkers, promptSlice, type Context } from './context'
@@ -33,6 +34,13 @@ export function clearResults() {
   lifetime = new AbortController()
   cache.clear()
   pending.clear()
+}
+// An explicit purge also drops the model worker's native prompt cache.
+// The verified model file and active reading records stay in place.
+export function clearTranslationCache() {
+  clearResults()
+  clearCache()
+  void release()
 }
 export function selectEngine(config: Config) {
   if (config.mode === 'cloud' || config.mode === 'local')

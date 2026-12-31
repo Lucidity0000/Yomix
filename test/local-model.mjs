@@ -213,6 +213,23 @@ try {
     )
     console.log('Verified IndexedDB fallback and migration to one private file.')
   }
+  assert.ok(p.workers().includes(worker))
+  const closed = worker.waitForEvent('close')
+  await btn('Settings').click()
+  await btn('Data & privacy').click()
+  await btn('Clear translation cache').click()
+  await closed
+  await p.waitForFunction(() => window.liveModelAssets().length === 0)
+  assert.equal(p.workers().length, 0)
+  assert.deepEqual(await p.evaluate(() => window.liveModelAssets()), [])
+  await btn('Reader').click()
+  await p.waitForFunction(() => document.querySelectorAll('.prose .word').length === 2, undefined, {
+    timeout: 95000,
+  })
+  assert.equal((await p.locator('.prose').textContent()).match(/病院/g)?.length, 2)
+  assert.equal(p.workers().length, 1)
+  assert.notEqual(p.workers()[0], worker)
+  console.log('Clearing translations released the worker and rechecked the passage from the installed file.')
   await passage('The coffee.')
   await p.getByText(/Checking visible phrases/).waitFor()
   await p.waitForTimeout(420)

@@ -4,9 +4,8 @@ import { markReady } from './bench'
 import { runOverlay } from './ai/local'
 import { release } from './ai/models'
 import { clearCache } from './engine'
-import { releaseDictionary } from './dictionary'
 import * as desktopTools from './desktop'
-import { clearResults } from './ai/service'
+import { clearTranslationCache } from './ai/service'
 import { useState, useRef, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BookOpen, Bookmark, Moon, Settings as Gear, Sun, X } from 'lucide-react'
@@ -29,7 +28,6 @@ let dormant: number | undefined
 function discardLookups() {
   clearTimeout(dormant)
   clearCache()
-  releaseDictionary()
 }
 if (location.hostname === 'yomu.local') {
   // A minimized desktop window can still be serving another app's overlay.
@@ -46,9 +44,8 @@ if (location.hostname === 'yomu.local') {
   })
 }
 window.addEventListener('pagehide', () => {
-  discardLookups()
-  clearResults()
-  void release()
+  clearTimeout(dormant)
+  clearTranslationCache()
 })
 function takeSharedText() {
   const share = document.querySelector<HTMLTemplateElement>('#shared')
@@ -168,8 +165,11 @@ function App() {
       load(samples[lang].find((it) => it.id === story.id) ?? { ...story, lang }, autoLanguage)
     else void change({ language: lang, autoLanguage })
   }
+  const previousCache = useRef(s.overlayCacheRevision)
   useEffect(() => {
-    clearResults()
+    if (previousCache.current === s.overlayCacheRevision) return
+    previousCache.current = s.overlayCacheRevision
+    clearTranslationCache()
   }, [s.overlayCacheRevision])
   const previousErase = useRef(s.eraseRevision)
   useEffect(() => {
@@ -177,7 +177,7 @@ function App() {
     previousErase.current = s.eraseRevision
     units.current.clear()
     resetCorrections()
-    clearResults()
+    clearTranslationCache()
     open((current) => makeDocument(current.story))
     notify('Learning data erased')
   }, [s.eraseRevision])

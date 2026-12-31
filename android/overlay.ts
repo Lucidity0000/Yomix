@@ -7,7 +7,7 @@ import { readSpeed, setSpeed } from '../src/speech'
 import { OverlayChecks, overlayModel } from '../src/ai/overlay'
 import { runOverlay } from '../src/ai/local'
 import { release } from '../src/ai/models'
-import { sample, rejectionKey, lookup, validLimit, wishlistKey } from '../src/engine'
+import { sample, rejectionKey, lookup, validLimit, wishlistKey, clearCache } from '../src/engine'
 import { topics } from '../src/dictionary'
 import { recallOpportunities, rememberRejection, resetCorrections, wasRejected } from '../src/learning'
 import { normalizeState, levels, type State, type Match, type Preferences, type Lang } from '../src/types'
@@ -108,6 +108,7 @@ let eraseRevision: number | undefined
 
 function clearSession() {
   cancel(true)
+  clearCache()
   current = []
   rows.clear()
   groups.clear()
@@ -124,6 +125,7 @@ window.addEventListener('storage', (e) => {
     else {
       try {
         const state = normalizeState(JSON.parse(e.newValue))
+        if (cacheRevision !== (state.overlayCacheRevision ?? 0)) clearCache()
         if (eraseRevision !== undefined && eraseRevision !== (state.eraseRevision ?? 0)) clearSession()
         else cancel(true)
         eraseRevision = state.eraseRevision ?? 0
@@ -205,7 +207,10 @@ function run(r: Request) {
     if (eraseRevision !== undefined && eraseRevision !== (s.eraseRevision ?? 0)) clearSession()
     eraseRevision = s.eraseRevision ?? 0
     if (cacheRevision !== (s.overlayCacheRevision ?? 0)) {
-      if (cacheRevision !== undefined) cancel(true)
+      if (cacheRevision !== undefined) {
+        clearCache()
+        cancel(true)
+      }
       cacheRevision = s.overlayCacheRevision ?? 0
     }
     const profile = s.sites['android:' + r.app]
