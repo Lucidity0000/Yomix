@@ -33,6 +33,12 @@ async function collector(page) {
   }
 }
 
+const hide = (page, value) =>
+  page.evaluate((hidden) => {
+    Object.defineProperty(document, 'hidden', { value: hidden, configurable: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }, value)
+
 // Use a fresh page for the content script, with only the Chrome APIs needed
 // to grant and withdraw access. No extension install or external requests.
 async function contentScript(context) {
@@ -82,16 +88,11 @@ async function contentScript(context) {
   await marker.waitFor({ timeout: 10000 })
   const before = await tab.locator('.marker').allTextContents()
   await collect('Extension reading')
-  const hide = (value) =>
-    tab.evaluate((hidden) => {
-      Object.defineProperty(document, 'hidden', { value: hidden, configurable: true })
-      document.dispatchEvent(new Event('visibilitychange'))
-    }, value)
-  await hide(true)
+  await hide(tab, true)
   await marker.waitFor({ state: 'detached' })
   await tab.clock.fastForward(61_000)
   await collect('Extension hidden 61 s')
-  await hide(false)
+  await hide(tab, false)
   await marker.waitFor({ timeout: 10000 })
   assert.deepEqual(await tab.locator('.marker').allTextContents(), before)
   assert.deepEqual(errors, [])
@@ -181,6 +182,14 @@ async function measure() {
   await paste('The train.')
   assert.equal(await words.count(), 1)
   await collect('After replacing article')
+  const before = await words.allTextContents()
+  await hide(page, true)
+  await page.clock.fastForward(61_000)
+  await collect('Reader hidden 61 s')
+  await hide(page, false)
+  assert.deepEqual(await words.allTextContents(), before)
+  await paste('The supermarket.')
+  assert.match(await words.first().textContent(), /スーパーマーケット/)
   assert.deepEqual(errors, [])
   await context.close()
 }

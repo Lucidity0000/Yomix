@@ -3,6 +3,8 @@ import { resetCorrections } from './learning'
 import { markReady } from './bench'
 import { runOverlay } from './ai/local'
 import { release } from './ai/models'
+import { clearCache } from './engine'
+import { releaseDictionary } from './dictionary'
 import * as desktopTools from './desktop'
 import { clearResults } from './ai/service'
 import { useState, useRef, useEffect } from 'react'
@@ -23,20 +25,31 @@ import '@fontsource/lora/latin-400.css'
 import './style.css'
 import './features.css'
 
+let dormant: number | undefined
+function discardLookups() {
+  clearTimeout(dormant)
+  clearCache()
+  releaseDictionary()
+}
 if (location.hostname === 'yomu.local') {
+  // A minimized desktop window can still be serving another app's overlay.
   Object.defineProperty(window, 'yomuLocalCheck', { value: runOverlay })
   Object.defineProperty(window, 'yomuDesktopTools', { value: desktopTools })
+} else {
+  document.addEventListener('visibilitychange', () => {
+    clearTimeout(dormant)
+    if (!document.hidden) return
+    // Keep fast tab switches warm. The open passage retains its highlights.
+    dormant = window.setTimeout(discardLookups, 60_000)
+    // Android can start a separate overlay WebView while the reader is hidden.
+    if (android) void release()
+  })
 }
 window.addEventListener('pagehide', () => {
+  discardLookups()
   clearResults()
   void release()
 })
-// On phones the background reader can coexist with an independent overlay
-// WebView. Free the idle reader worker before the other app needs the memory.
-if (android)
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden) void release()
-  })
 function takeSharedText() {
   const share = document.querySelector<HTMLTemplateElement>('#shared')
   if (!share) return
