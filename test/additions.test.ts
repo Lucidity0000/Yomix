@@ -5,6 +5,7 @@ import { manualMatches, contrast } from '../src/extras'
 import { saveForm, membership, removeBookmark, unsave } from '../src/phrasebook'
 import { encodeBackup, decodeBackup, mergeBackup } from '../src/vocabularyTransfer'
 import { Immersion } from '../src/immersion'
+import { Unit } from '../src/session'
 import { Sections } from '../src/sections'
 import { sample } from '../src/engine'
 const past = manualMatches('趕上了', 'zh')[0]
@@ -116,6 +117,29 @@ test('immersion requires a complete verified sentence with a permitted target an
   assert.equal(plan.eligible({ ...s, easy: { [past.id]: { date: 1, ja: past.ja } } }, new Set()).length, 0)
   assert.equal(plan.eligible(s, new Set()).length, 0)
   assert.equal(new Immersion('我趕上了電車。', 'zh').eligible(s, new Set())[0].full, eligible[0].full)
+})
+
+test('sharing a passage scan preserves sentence targets, language and undo', () => {
+  for (const [language, text] of [
+    ['en', 'I made it in time for the train. I woke up early.'],
+    ['zh', '我趕上了電車。我一路跑到月台。'],
+  ] as const) {
+    const full = new Immersion(text, language).eligible(s, new Set())
+    assert.equal(full.length, 2)
+    for (const contextual of [false, true]) {
+      const passage = new Unit(text, language, 'story', true)
+      const mixed = passage.getMatches(s, contextual, true)
+      assert.deepEqual(mixed, sample(text, language, s.prefs, s, { seed: 'story', contextual }))
+      assert.deepEqual(passage.immersion.eligible(s, passage.rejected), full)
+    }
+    const suppressed = new Unit(text, language, 'alternate', true)
+    const e = full[0].entry
+    const mastered = { ...s, easy: { [e.id]: { date: 2, ja: e.ja } } }
+    suppressed.getMatches(mastered, false, true)
+    assert.deepEqual(suppressed.immersion.eligible(mastered, suppressed.rejected), full.slice(1))
+    suppressed.immersion.restore('', e.id, 2)
+    assert.deepEqual(suppressed.immersion.eligible(s, suppressed.rejected), full)
+  }
 })
 
 test('sentence frequency is independent from density and only changes upcoming choices', () => {

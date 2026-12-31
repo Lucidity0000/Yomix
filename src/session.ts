@@ -1,7 +1,7 @@
 import { Immersion } from './immersion'
 import { recallOpportunities, rememberRejection, wasRejected } from './learning'
 import type { Match, Lang, State } from './types'
-import { lookup, rejectionKey, sample, wishlistKey } from './engine'
+import { candidates, lookup, rejectionKey, sampleCandidates, wishlistKey } from './engine'
 import { change, notify } from './store'
 
 import { Sections } from './sections'
@@ -64,7 +64,7 @@ export class Unit {
     if (saved.hidden) this.hidden = saved.hidden
     if (saved.rejected) this.rejected = saved.rejected
   }
-  getMatches(state: State, contextual = false) {
+  getMatches(state: State, contextual = false, prepareSentences = false) {
     if (state.paused || state.sites.reader?.status !== 'enabled') return []
     const { min, max, kinds, topics, density, register } = state.prefs
     const next = JSON.stringify([
@@ -80,11 +80,13 @@ export class Unit {
     ])
     if (next !== this.plan) {
       this.plan = next
-      this.matches = sample(this.text, this.lang, state.prefs, state, {
-        seed: this.id,
-        contextual,
-        rejected: this.rejected,
-      })
+      const options = { seed: this.id, contextual, rejected: this.rejected }
+      const pool = candidates(this.text, this.lang, state.prefs, state, options)
+      this.matches = sampleCandidates(pool, this.text, state.prefs, state, options)
+      // Sentence trials use ordinary matching, before local suppressions.
+      // Share the scan only when the two sets of rules agree.
+      if (prepareSentences && !contextual && !this.rejected.size && !Object.keys(state.easy).length)
+        this.immersion.prepare(state, pool)
       this.recall = recallOpportunities(this.matches, state, this.id)
     }
     // A new override also wins against an already sampled result. Restoring

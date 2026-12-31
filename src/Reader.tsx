@@ -348,7 +348,7 @@ export function Reader({
   }, [offer, suggestion, s.adaptive])
   const body = useRef<HTMLDivElement>(null)
   const engine = useAutomaticChecks(s, !embedded)
-  const mixed = unit.getMatches(s, !!engine)
+  const mixed = unit.getMatches(s, !!engine, !embedded)
   const minutes = useMemo(() => {
     if (embedded) return 0
     const length = story.lang === 'en' ? story.text.split(/\s+/).length : story.text.length

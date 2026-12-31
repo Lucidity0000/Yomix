@@ -80,13 +80,13 @@ export class Immersion {
     for (const [at, value] of this.hidden)
       if (value.id === sense && value.date === revision) this.hidden.delete(at)
   }
-  eligible(s: State, rejected: Set<string>) {
+  prepare(s: State, scanned?: Match[]) {
     if (s.paused || s.sites.reader?.status !== 'enabled' || !['neutral', 'casual'].includes(s.prefs.register))
       return []
     const key = JSON.stringify([s.prefs.min, s.prefs.max, s.prefs.kinds, s.prefs.register])
     if (this.cache?.key !== key) {
       const plans: FullSentence[] = []
-      let all: Match[] | undefined
+      let all = scanned
       let first = 0
       for (const part of this.text.matchAll(/[^。！？.!?\r\n]+[。！？.!?]+/gu)) {
         const source = part[0].trimStart()
@@ -105,7 +105,10 @@ export class Immersion {
       }
       this.cache = { key, pairs: plans }
     }
-    return this.cache.pairs.filter((m) => {
+    return this.cache.pairs
+  }
+  eligible(s: State, rejected: Set<string>) {
+    return this.prepare(s).filter((m) => {
       const id = rejectionKey(m.target)
       const mark = s.easy[m.entry.id]
       if (mark && !this.hidden.has(id)) this.hidden.set(id, { id: m.entry.id, date: mark.date })

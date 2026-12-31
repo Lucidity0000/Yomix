@@ -2,16 +2,25 @@ import type { Match } from './types'
 
 /** Offset based boundaries keep copy, reveal and sampling on the exact source. */
 function boundaries(text: string) {
-  const parts = [...text.matchAll(/[^\r\n]+/gu)].filter((line) => line[0].trim())
-  const headings = parts.filter((line) =>
-    /^(?:#{1,6}\s+|(?:chapter|part|section)\s+(?:\d+|[ivxlcdm]+|one|two|three)\b|第[〇零一二三四五六七八九十百千兩\d０-９]+[章節篇部])/iu.test(
-      line[0].trim(),
-    ),
-  )
-  return [
-    0,
-    ...(headings.length ? headings : parts).filter((line) => line !== parts[0]).map((line) => line.index),
-  ]
+  const paragraphs = [0]
+  let chapters: number[] | undefined
+  let first = true
+  for (const line of text.matchAll(/[^\r\n]+/gu)) {
+    const label = line[0].trim()
+    if (!label) continue
+    // Store offsets only. Once a heading appears it defines the sections
+    // and the other paragraph boundaries are no longer needed.
+    if (
+      /^(?:#{1,6}\s+|(?:chapter|part|section)\s+(?:\d+|[ivxlcdm]+|one|two|three)\b|第[〇零一二三四五六七八九十百千兩\d０-９]+[章節篇部])/iu.test(
+        label,
+      )
+    ) {
+      chapters ??= [0]
+      if (!first) chapters.push(line.index)
+    } else if (!first && !chapters) paragraphs.push(line.index)
+    first = false
+  }
+  return chapters ?? paragraphs
 }
 class Progress {
   studied = new Set<string>()
