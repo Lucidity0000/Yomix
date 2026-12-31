@@ -1,5 +1,5 @@
 import { Immersion } from './immersion'
-import { recallOpportunities, rememberRejection, wasRejected } from './learning'
+import { passageCorrections, recallOpportunities, rememberRejection } from './learning'
 import type { Match, Lang, State } from './types'
 import { candidates, lookup, rejectionKey, sampleCandidates, wishlistKey } from './engine'
 import { change, notify } from './store'
@@ -29,6 +29,7 @@ export class Unit {
   rejected = new Set<string>()
   readonly sections: Sections
   readonly immersion: Immersion
+  private readonly corrected: ReturnType<typeof passageCorrections>
   constructor(
     readonly text: string,
     readonly lang: Lang,
@@ -36,7 +37,8 @@ export class Unit {
     article = false,
     sections?: Sections,
   ) {
-    this.immersion = new Immersion(text, lang)
+    this.corrected = passageCorrections(text, lang)
+    this.immersion = new Immersion(text, lang, this.corrected)
     this.sections = sections ?? new Sections(text, article)
   }
   get count() {
@@ -92,9 +94,10 @@ export class Unit {
     // A new override also wins against an already sampled result. Restoring
     // from Settings only affects later matches, never the current paragraph.
     return this.matches.filter((m) => {
+      if (!state.easy[m.entry.id] && !this.rejected.size && !this.hidden.size) return !this.corrected(m)
       const key = rejectionKey(m)
       if (state.easy[m.entry.id]) this.hidden.add(key)
-      return !wasRejected(this.text, m, this.lang) && !this.rejected.has(key) && !this.hidden.has(key)
+      return !this.rejected.has(key) && !this.hidden.has(key) && !this.corrected(m)
     })
   }
   resolve(m: Match, entry: Match['entry']) {
@@ -105,8 +108,7 @@ export class Unit {
     if (at < 0) return false
     const replacement = { ...m, entry }
     const key = rejectionKey(replacement)
-    if (this.rejected.has(key) || this.hidden.has(key) || wasRejected(this.text, replacement, this.lang))
-      return false
+    if (this.rejected.has(key) || this.hidden.has(key) || this.corrected(replacement)) return false
     // Recall prompts are tied to the original sense.
     this.recall.delete(m.start)
     // After switching models or clearing checks, the original sense must

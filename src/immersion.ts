@@ -1,5 +1,5 @@
 import { candidates, rejectionKey } from './engine'
-import { wasRejected } from './learning'
+import { passageCorrections } from './learning'
 import type { Lang, Match, State } from './types'
 import type { Sections } from './sections'
 
@@ -62,6 +62,7 @@ export class Immersion {
   constructor(
     private text: string,
     private lang: Lang,
+    private corrected = passageCorrections(text, lang),
   ) {}
   setFrequency(rate: Frequency) {
     this.frequency = rate
@@ -115,10 +116,11 @@ export class Immersion {
   }
   eligible(s: State, rejected: Set<string>) {
     return this.prepare(s).filter((m) => {
-      const id = rejectionKey(m.target)
       const mark = s.easy[m.entry.id]
+      if (!mark && !this.hidden.size && !rejected.size) return !this.corrected(m.target)
+      const id = rejectionKey(m.target)
       if (mark && !this.hidden.has(id)) this.hidden.set(id, { id: m.entry.id, date: mark.date })
-      return !this.hidden.has(id) && !rejected.has(id) && !wasRejected(this.text, m.target, this.lang)
+      return !this.hidden.has(id) && !rejected.has(id) && !this.corrected(m.target)
     })
   }
   apply(

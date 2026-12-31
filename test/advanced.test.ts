@@ -10,6 +10,7 @@ import {
   recallOpportunities,
   suggestion,
   parseLesson,
+  passageCorrections,
   rememberRejection,
   resetCorrections,
   paths,
@@ -69,6 +70,33 @@ test('corrections stick to their original context for this session only', () => 
   assert.ok(candidates('We made it in time!', 'en', prefs, state).length)
   resetCorrections()
   assert.ok(candidates('I made it in time!', 'en', prefs, state).length)
+})
+test('passage decisions follow corrections, changed senses, eviction and reset', () => {
+  const check = passageCorrections(text, 'en')
+  const target = { ...m }
+  const other = { ...m, entry: { ...m.entry, id: 'other' } }
+  try {
+    assert.equal(check(target), false)
+    rememberRejection(text, m, 'en')
+    assert.equal(check(target), true)
+    assert.equal(passageCorrections(text, 'zh')(target), false)
+    rememberRejection(text + '!', other, 'zh')
+    target.entry = other.entry
+    assert.equal(check(target), false)
+    target.entry = m.entry
+    assert.equal(check(target), true)
+    for (let n = 0; n < 254; n++) rememberRejection('item ' + n, { ...m, start: 0, end: 4 }, 'en')
+    rememberRejection(text, m, 'en')
+    assert.equal(check(target), true, 'a duplicate must not evict a correction')
+    rememberRejection('one more item', { ...m, start: 0, end: 3 }, 'en')
+    assert.equal(check(target), false, 'the oldest context expired')
+    rememberRejection(text, m, 'en')
+    assert.equal(check(target), true)
+    resetCorrections()
+    assert.equal(check(target), false)
+  } finally {
+    resetCorrections()
+  }
 })
 test('readers choose adaptations without widening levels or editing records', () => {
   const s = { ...state, history }
