@@ -22,6 +22,7 @@ export function createRelay(file = ':memory:', capacity = 16) {
       id TEXT PRIMARY KEY, owner TEXT, guest TEXT, invite TEXT,
       stage TEXT NOT NULL, expires INTEGER, rev INTEGER NOT NULL DEFAULT 0, payload TEXT
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS retired (id TEXT PRIMARY KEY) STRICT;
     CREATE TABLE IF NOT EXISTS attempts (
       id TEXT REFERENCES rooms(id) ON DELETE CASCADE, device TEXT, ticket TEXT,
       PRIMARY KEY(id, device)
@@ -35,7 +36,10 @@ export function createRelay(file = ':memory:', capacity = 16) {
     run('DELETE FROM rooms WHERE expires < ?', now)
     const row = db.prepare('SELECT * FROM rooms WHERE id=?').get(room)
     if (op === 'create') {
-      if (!identifier(gate) || row) reject(409)
+      if (!identifier(gate)) reject(400)
+      if (row?.stage === 'open' && auth === row.owner && digest(gate) === row.invite) return {}
+      if (db.prepare('SELECT 1 FROM retired WHERE id=?').get(room)) reject(410)
+      if (row) reject(409)
       if (db.prepare('SELECT count(*) AS n FROM rooms').get().n >= capacity) reject(429)
       run(
         "INSERT INTO rooms(id,owner,invite,stage,expires) VALUES(?,?,?,'open',?)",
@@ -50,6 +54,8 @@ export function createRelay(file = ':memory:', capacity = 16) {
     // recreate an erased room or restore an earlier pairing.
     if (!row) reject(410)
     if (op === 'join') {
+      if ((row.stage === 'waiting' || row.stage === 'active') && auth === row.guest)
+        return { peer: row.owner }
       if (row.stage !== 'open' || !identifier(gate) || digest(gate) !== row.invite || auth === row.owner)
         reject(410)
       run("UPDATE rooms SET guest=?, invite=NULL, stage='waiting' WHERE id=?", auth, room)
@@ -57,16 +63,21 @@ export function createRelay(file = ':memory:', capacity = 16) {
     }
     const owner = auth === row.owner
     if (!owner && auth !== row.guest) reject(410)
-    if (op === 'erase' || (op === 'disconnect' && row.stage !== 'active')) {
+    if (op === 'erase' || (op === 'disconnect' && (row.stage === 'open' || row.stage === 'waiting'))) {
+      // No credentials or learning records remain. A delayed enrollment
+      // request for the retired ID cannot recreate this pairing.
+      run('INSERT OR IGNORE INTO retired VALUES(?)', room)
       run('DELETE FROM rooms WHERE id=?', room)
       return {}
     }
+    if (row.stage === 'ended') reject(423)
     if (op === 'disconnect' || op === 'revoke') {
+      if (row.stage !== 'active') reject(425)
+      run('DELETE FROM attempts WHERE id=?', room)
       const removeOwner = op === 'disconnect' ? owner : !owner
       run(`UPDATE rooms SET ${removeOwner ? 'owner' : 'guest'}=NULL, stage='ended' WHERE id=?`, room)
       return {}
     }
-    if (row.stage === 'ended') reject(423)
     if (op === 'check' && owner) return { peer: row.guest }
     if (op === 'confirm' && owner && identifier(peer) && peer === row.guest) {
       run("UPDATE rooms SET stage='active', expires=NULL WHERE id=?", room)

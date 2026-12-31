@@ -1,28 +1,41 @@
-import { useEffect, useState, useRef } from 'react'
+import { useLayoutEffect, useState, useRef } from 'react'
 import { ScanText, X } from 'lucide-react'
 import { createWorker, OEM, PSM, type Worker } from 'tesseract.js'
 import { assetURL, bytes } from './assets'
 import type { Lang } from './types'
 
+type ScanJob = { worker?: Worker; path?: string }
 export function useScan(lang: Lang) {
-  const task = useRef<{ worker?: Worker } | undefined>(undefined)
+  const task = useRef<ScanJob | undefined>(undefined)
   const [percent, set] = useState<number>()
   const [result, show] = useState('')
+  const [reviewing, review] = useState(false)
   const [error, fail] = useState('')
   function stop() {
     const job = task.current
     task.current = undefined
-    job?.worker?.terminate()
+    if (job?.path?.startsWith('blob:')) URL.revokeObjectURL(job.path)
+    void job?.worker?.terminate().catch(() => {})
   }
-  useEffect(() => stop, [])
-  async function scan(image: File | HTMLCanvasElement, layout: 'block' | 'page' = 'block') {
+  function cancel() {
     stop()
-    const job: { worker?: Worker } = {}
+    show('')
+    set(undefined)
+    fail('')
+    review(false)
+  }
+  useLayoutEffect(() => {
+    cancel()
+    return stop
+  }, [lang])
+  async function scan(
+    image: File | HTMLCanvasElement | (() => HTMLCanvasElement),
+    layout: 'block' | 'page' = 'block',
+  ) {
+    cancel()
+    const job: ScanJob = {}
     task.current = job
     set(0)
-    fail('')
-    show('')
-    let path = ''
     try {
       if (image instanceof File && image.size > 24 * 1024 * 1024)
         throw new Error('Choose an image under 24 MB.')
@@ -32,26 +45,27 @@ export function useScan(lang: Lang) {
         !['image/png', 'image/jpeg', 'image/webp', 'image/bmp'].includes(image.type)
       )
         throw new Error('Use a PNG, JPEG, WebP or BMP image.')
-      const bitmap = await createImageBitmap(image)
-      if (task.current !== job) {
-        bitmap.close()
-        return
-      }
-      const scale = Math.min(2, 2900 / Math.max(bitmap.width, bitmap.height))
+      const bitmap = await createImageBitmap(typeof image === 'function' ? image() : image)
       const canvas = document.createElement('canvas')
-      canvas.width = Math.round(bitmap.width * scale)
-      canvas.height = Math.round(bitmap.height * scale)
-      const c = canvas.getContext('2d')!
-      c.fillStyle = 'white'
-      c.fillRect(0, 0, canvas.width, canvas.height)
-      c.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
-      bitmap.close()
+      try {
+        if (task.current !== job) return
+        if (bitmap.width * bitmap.height > 32_000_000) throw new Error('Choose an image under 32 megapixels.')
+        const scale = Math.min(2, 2900 / Math.max(bitmap.width, bitmap.height))
+        canvas.width = Math.max(1, Math.round(bitmap.width * scale))
+        canvas.height = Math.max(1, Math.round(bitmap.height * scale))
+        const c = canvas.getContext('2d')!
+        c.fillStyle = 'white'
+        c.fillRect(0, 0, canvas.width, canvas.height)
+        c.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+      } finally {
+        bitmap.close()
+      }
       const codes = lang === 'en' ? ['eng'] : ['chi_tra', 'eng']
       const data = await Promise.all(
         codes.map(async (code) => ({ code, data: await bytes('ocr/' + code + '.bin') })),
       )
       if (task.current !== job) return
-      path = assetURL('ocr/read.js', 'text/javascript')
+      const path = (job.path = assetURL('ocr/read.js', 'text/javascript'))
       job.worker = await createWorker(data, OEM.LSTM_ONLY, {
         workerPath: path,
         workerBlobURL: false,
@@ -70,6 +84,7 @@ export function useScan(lang: Lang) {
         tessedit_pageseg_mode: layout === 'page' ? PSM.AUTO : PSM.SINGLE_BLOCK,
         user_defined_dpi: '200',
       })
+      if (task.current !== job) return
       const {
         data: { text },
       } = await job.worker.recognize(canvas)
@@ -80,6 +95,7 @@ export function useScan(lang: Lang) {
           ? text.replace(/(?<=\p{Script=Han})[ \t]+(?=[\p{Script=Han}。！？、，；：])/gu, '')
           : text
       show(value.trim())
+      review(true)
     } catch (e) {
       if (task.current === job)
         fail(
@@ -88,7 +104,6 @@ export function useScan(lang: Lang) {
             : 'Couldn’t read this image. Try a well-lit, horizontal crop.',
         )
     } finally {
-      if (path.startsWith('blob:')) URL.revokeObjectURL(path)
       if (task.current === job) {
         stop()
         set(undefined)
@@ -101,16 +116,14 @@ export function useScan(lang: Lang) {
     show,
     error,
     percent,
-    cancel: () => {
-      stop()
-      set(undefined)
-    },
+    cancel,
+    reviewing,
   }
 }
 
 export function Ocr({ lang, append }: { lang: Lang; append: (text: string) => void }) {
   const input = useRef<HTMLInputElement>(null)
-  const { scan, result, show, error, percent, cancel } = useScan(lang)
+  const { scan, result, show, error, percent, cancel, reviewing } = useScan(lang)
   return (
     <div className="scan">
       <input
@@ -144,7 +157,7 @@ export function Ocr({ lang, append }: { lang: Lang; append: (text: string) => vo
         )}
       </div>
       {error && <small role="alert">{error}</small>}
-      {result && (
+      {reviewing && (
         <div className="stack scan-result">
           <textarea
             rows={4}
@@ -153,15 +166,16 @@ export function Ocr({ lang, append }: { lang: Lang; append: (text: string) => vo
             onChange={(e) => show(e.target.value)}
           />
           <div className="between">
-            <button onClick={() => show('')}>
+            <button onClick={cancel}>
               <X size={15} />
               Discard
             </button>
             <button
               className="outline"
+              disabled={!result.trim()}
               onClick={() => {
                 append(result)
-                show('')
+                cancel()
               }}
             >
               Insert text

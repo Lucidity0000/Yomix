@@ -37,31 +37,59 @@ export function notify(message: string, action?: () => void, label = 'Undo') {
   refresh()
   timer = window.setTimeout(dismiss, action ? 8000 : 3500)
 }
-async function read(): Promise<State> {
+function repaired() {
+  notify('Some local records were damaged. Check your vocabulary and restore from a backup if needed.')
+}
+async function read(onRepair?: () => void): Promise<State> {
   const value = extension
     ? (await chrome.storage.local.get(key))[key]
     : JSON.parse(localStorage.getItem(key) ?? 'null')
-  return normalizeState(value as State)
+  if (value != null && (typeof value !== 'object' || Array.isArray(value))) throw new SyntaxError()
+  return normalizeState(value as State, onRepair)
+}
+function unavailable(error: unknown) {
+  if (error instanceof SyntaxError && !extension) {
+    notify(
+      'Local records are unreadable. They have not been overwritten.',
+      () => {
+        const message =
+          'Reset unreadable local records? This removes learning data, preferences and local pairing. You can import a backup after reloading.'
+        if (!window.confirm(message)) return
+        // A second tab may already have restored the data while the prompt was open.
+        void read().then(
+          () => location.reload(),
+          (reason) => {
+            if (!(reason instanceof SyntaxError)) return unavailable(reason)
+            try {
+              localStorage.removeItem(key)
+              location.reload()
+            } catch {
+              notify('Storage is unavailable. The local records could not be reset.')
+            }
+          },
+        )
+      },
+      'Reset…',
+    )
+  } else notify('Local storage unavailable. Changes may not be saved.')
+}
+async function reload() {
+  try {
+    data = await read(repaired)
+    refresh()
+  } catch (error) {
+    unavailable(error)
+  }
 }
 export async function init() {
-  try {
-    data = await read()
-  } catch {
-    notify('Local storage unavailable. Changes may not be saved.')
-  }
+  await reload()
   if (extension) {
     chrome.storage.onChanged.addListener((changes, area) => {
-      if (area === 'local' && changes[key]) {
-        data = normalizeState(changes[key].newValue as State)
-        refresh()
-      }
+      if (area === 'local' && changes[key]) void reload()
     })
   } else {
-    window.addEventListener('storage', async (e) => {
-      if (e.key === key || e.key === null) {
-        data = await read()
-        refresh()
-      }
+    window.addEventListener('storage', (e) => {
+      if (e.key === key || e.key === null) void reload()
     })
   }
 }
@@ -83,8 +111,16 @@ export async function change(patch: Change, done?: () => void) {
   }
   try {
     if (!(await (navigator.locks ? navigator.locks.request(key, apply) : apply()))) return false
-  } catch {
-    notify('Couldn’t save changes. Your previous data is intact.', () => void change(patch, done), 'Retry')
+  } catch (error) {
+    if (error instanceof SyntaxError) unavailable(error)
+    else
+      notify(
+        'Couldn’t save changes. Your previous data is intact.',
+        () => {
+          if (data.eraseRevision === epoch) void change(patch, done)
+        },
+        'Retry',
+      )
     return false
   }
   done?.()
@@ -93,9 +129,10 @@ export async function change(patch: Change, done?: () => void) {
 }
 export function toggleSave(entry: Entry, wholeSense = false) {
   const id = entry.id
+  const remove = hasBookmark(data, entry, wholeSense)
   void change(
-    (s) => (hasBookmark(s, entry, wholeSense) ? unsave(s, id) : saveForm(s, entry)),
-    () => notify(data.saved[id] ? 'Saved to vocabulary' : 'Removed from saved words'),
+    (s) => (remove ? unsave(s, id) : saveForm(s, entry)),
+    () => notify(remove ? 'Removed from saved words' : 'Saved to vocabulary'),
   )
 }
 export function restore(ids: string[]) {

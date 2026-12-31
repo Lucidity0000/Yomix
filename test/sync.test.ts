@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { initialState, type Learning } from '../src/types'
 import { empty, snapshot, pendingCount, type Pair, type Decisions } from '../src/sync/model'
-import { pairing, startPair, synchronize, type Post } from '../src/sync/client'
+import { enroll, pairing, startPair, synchronize, validPair, type Post } from '../src/sync/client'
 import { lookup } from '../src/lookup'
 import { encodeBackup } from '../src/vocabularyTransfer'
 
@@ -54,14 +54,14 @@ function fixture(t: { after: (fn: () => void) => void }) {
   }
   return { post, messages }
 }
-async function pairDevices(post: Post) {
-  const first = await startPair(post, address)
-  const second = await startPair(post, address, first.code)
+async function pairDevices(post: Post, left = structuredClone(empty), right = structuredClone(empty)) {
+  const first = await startPair(post, address, undefined, left)
+  const second = await startPair(post, address, first.code, right)
   const request = await pairing(post, first, 'check')
   assert.equal(request?.peer, second.device)
   assert.equal(second.peer, first.device)
   const paired = await pairing(post, request!, 'confirm')
-  return [new Device(paired!, post), new Device(second, post)] as const
+  return [new Device(paired!, post, left), new Device(second, post, right)] as const
 }
 
 test('No upload until both devices confirm and explicitly sync. Secrets and device data stay local.', async (t) => {
@@ -299,6 +299,204 @@ test('A timed-out upload cannot arrive after a retry has replaced its local mark
     if (body.op === 'write') await assert.rejects(post(url, delayed!), { cause: 409 })
     return post(url, body)
   })
+  await b.sync()
+  assert.equal(b.data.history[key].count, 2)
+})
+
+test('Identical backups count once, even if both readers add events before their first sync', async (t) => {
+  const { post } = fixture(t)
+  const before = learning()
+  before.history[key].reviews = 2
+  const [a, b] = await pairDevices(post, structuredClone(before), structuredClone(before))
+  a.explain(7890)
+  b.explain(7890)
+  a.data.history[key].reviews!++
+  b.data.history[key].reviews!++
+  await a.sync()
+  a.explain(7988)
+  await a.sync()
+  await b.sync()
+  await a.sync()
+  assert.deepEqual(a.data, b.data)
+  assert.equal(a.data.history[key].count, 4)
+  assert.equal(a.data.history[key].posts, 4)
+  assert.equal(a.data.history[key].reviews, 4)
+  assert.equal(a.pair.initial, undefined)
+  assert.equal(b.pair.initial, undefined)
+})
+
+test('Ambiguous earlier history waits for a choice and keeps both devices’ new events', async (t) => {
+  const { post } = fixture(t)
+  for (const choice of ['local', 'remote'] as const) {
+    const copy = learning()
+    copy.history[key] = lookup(copy.history[key], true, 2000)
+    const [a, b] = await pairDevices(post, learning(), copy)
+    a.explain(3000)
+    b.explain(4000)
+    await a.sync()
+    const before = structuredClone(b.data)
+    const [decision] = await b.sync()
+    assert.ok(decision.overlap)
+    assert.deepEqual(before, b.data)
+    assert.equal(b.pair.last, undefined)
+    a.explain(5000)
+    await a.sync()
+    const [fresh] = await b.sync(post, { [decision.key]: choice })
+    assert.notEqual(decision.key, fresh.key)
+    assert.deepEqual(await b.sync(post, { [fresh.key]: choice }), [])
+    await a.sync()
+    assert.deepEqual(a.data, b.data)
+    assert.equal(a.data.history[key].count, choice === 'local' ? 5 : 6)
+  }
+})
+
+test('A lost first-merge reply never reapplies shared history or a later local lookup', async (t) => {
+  const { post } = fixture(t)
+  const [a, b] = await pairDevices(post, learning(), learning())
+  a.explain(2000)
+  b.explain(3000)
+  await a.sync()
+  await assert.rejects(
+    b.sync(async (url, body) => {
+      const result = await post(url, body)
+      if (body.op === 'write') throw Error('Lost after merging')
+      return result
+    }),
+    /Lost after merging/,
+  )
+  b.explain(4000)
+  await assert.rejects(
+    b.sync(async (url, body) => {
+      if (body.op === 'write') throw Error('Lost before sending')
+      return post(url, body)
+    }),
+    /Lost before sending/,
+  )
+  await b.sync()
+  await a.sync()
+  assert.equal(a.data.history[key].count, 4)
+  assert.deepEqual(a.data, b.data)
+})
+
+test('A failed local pairing checkpoint makes no request, and lost registration replies can be retried', async (t) => {
+  const { post, messages } = fixture(t)
+  await assert.rejects(
+    startPair(post, address, undefined, learning(), async () => {
+      throw Error('Quota exceeded')
+    }),
+    /Quota/,
+  )
+  assert.equal(messages.length, 0)
+  const enrollAfterLoss = async (code?: string) => {
+    let saved: Pair | undefined
+    await assert.rejects(
+      startPair(
+        async (url, body) => {
+          await post(url, body)
+          throw Error('Enrollment interrupted')
+        },
+        address,
+        code,
+        learning(),
+        async (pair) => {
+          saved = structuredClone(pair)
+        },
+      ),
+      /interrupted/,
+    )
+    return enroll(post, saved!)
+  }
+  const owner = await enrollAfterLoss()
+  const guest = await enrollAfterLoss(owner.code)
+  assert.equal(guest.peer, owner.device)
+  assert.equal((await pairing(post, owner, 'check'))?.peer, guest.device)
+  assert.equal(messages.filter((m) => m.op === 'write').length, 0)
+})
+
+test('Invalid stored pairing fields and quarantined records block every sync request', async (t) => {
+  const { post, messages } = fixture(t)
+  const [a] = await pairDevices(post)
+  const count = messages.length
+  for (const bad of [
+    { stage: 'unknown' },
+    { side: 7 },
+    { peer: 8 },
+    { device: [] },
+    { code: 'wrong' },
+    { token: { text: 'source' } },
+    { relay: 'http://relay.example.org' },
+    { base: { history: null } },
+    { initial: { unknown: {} } },
+    { pending: null },
+    { revision: -1 },
+    { revision: 7, base: undefined },
+    { last: 'January' },
+    { quarantined: true },
+  ]) {
+    const damaged = { ...a.pair, ...bad } as Pair
+    assert.equal(validPair(damaged), false, JSON.stringify(bad))
+    await assert.rejects(synchronize(post, damaged, a.data, async () => assert.fail()))
+    await assert.rejects(pairing(post, damaged, 'erase'))
+  }
+  assert.equal(messages.length, count)
+})
+
+test('Disconnect never implicitly erases a retained snapshot or lets retired pairing requests recreate it', async (t) => {
+  const { post, messages } = fixture(t)
+  const [a, b] = await pairDevices(post)
+  const create = messages[0]
+  a.data = learning()
+  await a.sync()
+  await pairing(post, b.pair, 'disconnect')
+  await assert.rejects(pairing(post, a.pair, 'disconnect'), { cause: 423 })
+  await pairing(post, a.pair, 'erase')
+  await assert.rejects(post(address + '/yomix/sync', create), { cause: 410 })
+})
+
+test('Removing shared marks or collections before the first sync wins in either sync order', async (t) => {
+  const { post } = fixture(t)
+  for (const first of [0, 1]) {
+    const [a, b] = await pairDevices(post, learning(), learning())
+    delete a.data.easy[key]
+    delete a.data.collections!.trip
+    const order = first ? [a, b] : [b, a]
+    await order[0].sync()
+    await order[1].sync()
+    await order[0].sync()
+    assert.deepEqual(a.data, b.data)
+    assert.deepEqual(a.data.easy, {})
+    assert.deepEqual(a.data.collections, {})
+    assert.deepEqual(a.data.history, learning().history)
+  }
+})
+
+test('An empty first update can still carry a restoration without reviving old data', async (t) => {
+  const { post } = fixture(t)
+  const original = { ...empty, easy: { [key]: mark } }
+  const [a, b] = await pairDevices(post, structuredClone(original), structuredClone(original))
+  delete a.data.easy[key]
+  await a.sync()
+  await b.sync()
+  assert.deepEqual(b.data.easy, {})
+})
+
+test('An older relay snapshot is rejected even after a failed first upload', async (t) => {
+  const { post } = fixture(t)
+  const [a, b] = await pairDevices(post)
+  a.explain(111)
+  await a.sync()
+  b.explain(112)
+  await assert.rejects(
+    b.sync(async (url, body) => {
+      if (body.op === 'write') throw Error('Upload failed')
+      return post(url, body)
+    }),
+    /Upload failed/,
+  )
+  await assert.rejects(
+    b.sync(async (url, body) => ({ ...(await post(url, body)), revision: 0, payload: null })),
+    /older/,
+  )
   await b.sync()
   assert.equal(b.data.history[key].count, 2)
 })

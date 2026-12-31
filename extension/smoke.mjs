@@ -1,6 +1,7 @@
 // Exercise both generated bundles with an in-memory Chrome messaging/storage
 // fixture. No extensions are installed and no network traffic is required.
 import { chromium } from 'playwright'
+import { checkOffscreen } from './offscreen-smoke.mjs'
 import { checkCards } from './cards-smoke.mjs'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
@@ -11,6 +12,7 @@ const chromiumPath =
   process.env.CHROMIUM_PATH || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined)
 const browser = await chromium.launch({ executablePath: chromiumPath })
 try {
+  await checkOffscreen(browser, dir)
   const page = await browser.newPage()
   page.setDefaultTimeout(2500)
   const errors = []
@@ -99,7 +101,15 @@ try {
       permissions: {
         getAll: async () => ({ origins: granted ? ['http://localhost/*'] : [] }),
         onAdded: noop,
-        onRemoved: noop,
+        onRemoved: {
+          addListener(fn) {
+            window.permissionRemoved = fn
+          },
+        },
+      },
+      tabs: {
+        query: async ({ active }) => (active ? [{ id: 1 }] : []),
+        sendMessage: async (_id, message) => requestOverlay(message),
       },
       scripting: {
         getRegisteredContentScripts: async () => window.scripts || [],
@@ -122,6 +132,7 @@ try {
         local: {
           get: async () => structuredClone(local),
           async set(values) {
+            if (window.fullStore && values.grantChanged) throw new Error('Storage quota exceeded')
             const delta = {}
             for (const [key, value] of Object.entries(values)) {
               delta[key] = { oldValue: local[key], newValue: value }

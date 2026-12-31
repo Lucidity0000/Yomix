@@ -1,3 +1,4 @@
+import { usePanelBack } from '../back'
 import { BookOpen, Clapperboard, Eye, PanelsTopLeft, X } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 import { holdProps, useReveal } from '../Reader'
@@ -19,21 +20,9 @@ export function Media({ mode, onClose }: { mode: MediaMode; onClose: () => void 
   const { title, icon: Icon, view: View } = modes[mode]
   const [reveal, hold] = useReveal(s.shortcut)
   const ref = useRef<HTMLElement>(null)
-  const close = useRef(onClose)
-  close.current = onClose
+  usePanelBack(true, onClose)
   useEffect(() => {
     ref.current?.focus({ preventScroll: true })
-    if (!matchMedia('(pointer:coarse)').matches) return
-    if (!history.state?.media) history.pushState({ media: true }, '')
-    const back = () => {
-      // A card sits one step above the reader. Its Back action returns here.
-      if (!history.state?.media && !history.state?.card) close.current()
-    }
-    window.addEventListener('popstate', back)
-    return () => {
-      window.removeEventListener('popstate', back)
-      if (history.state?.media) history.back()
-    }
   }, [])
   useEffect(() => {
     const esc = (e: KeyboardEvent) => {

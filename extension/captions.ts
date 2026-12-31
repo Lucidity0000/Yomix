@@ -2,7 +2,7 @@ import { advanceCaption, captionText, type Caption, type Cue } from '../src/medi
 import { permittedVideo, restricted } from './surface'
 
 export type Frame = {
-  cue: VTTCue
+  start: number
   text: string
   caption: Caption
 }
@@ -44,17 +44,26 @@ export function watchCaptions(
     if (!valid()) return close()
     try {
       if (video.seeking) return interrupt()
-      const cue = track.activeCues?.[0]
+      const cues = track.activeCues
+      const cue = cues?.length === 1 ? cues[0] : undefined
       if (!(cue instanceof VTTCue) || !cue.text || cue.text.length > 4096 || restricted(cue.text)) {
         current = undefined
-        update()
+        if (cues?.length) {
+          previous = undefined
+          update(undefined, true)
+        } else update()
         return
       }
       const text = captionText(cue.text)
       let frame = known.get(cue)
-      if (!frame || frame.text !== text || frame.caption.end !== cue.endTime) {
+      if (
+        !frame ||
+        frame.text !== text ||
+        frame.start !== cue.startTime ||
+        frame.caption.end !== cue.endTime
+      ) {
         const timed = { start: cue.startTime, end: cue.endTime, text }
-        frame = { cue, text, caption: advanceCaption(timed, previous, chapter(timed.start)) }
+        frame = { start: cue.startTime, text, caption: advanceCaption(timed, previous, chapter(timed.start)) }
         known.set(cue, frame)
       }
       previous = frame.caption

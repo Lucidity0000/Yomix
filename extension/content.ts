@@ -126,7 +126,10 @@ function install() {
       !protectedPage()
     )
   }
-  const translate = translator(ui, () => state, prefs, eligible, message, dismiss)
+  function readingContext(oneOff = !!manual) {
+    return { oneOff, grant: permission, erase: state.eraseRevision ?? 0, language: state.language }
+  }
+  const translate = translator(ui, () => state, prefs, eligible, readingContext, message, dismiss)
   let requestId = 0
   let checkTimer: number
   let waitingToPaint = false
@@ -218,11 +221,14 @@ function install() {
     if (existing?.signature === signature()) return existing
     const b: Block = existing ?? { ...progress(unit()), text, matches: [] }
     b.signature = signature()
-    const prefix = b.caption ? (/^\s*(?:[-–—]\s*)?[^\n:：]{1,40}[:：]/.exec(text)?.[0].length ?? 0) : 0
-    b.matches = sample(text, state.language, prefs(), state, {
+    // Mask each speaker label with equal-length whitespace for matching
+    // only. Preserve the original labels, offsets and line breaks.
+    const source = b.caption
+      ? text.replace(/^[ \t]*(?:[-–—][ \t]*)?[^\n:：]{1,40}[:：]/gm, (label) => ' '.repeat(label.length))
+      : text
+    b.matches = sample(source, state.language, prefs(), state, {
       seed: String(b.id),
       rejected: b.rejected,
-      range: [prefix, text.length],
     })
     if (b.caption && b.matches.length) b.unit = session(b, b.matches[0])
     b.originals.clear()
@@ -372,6 +378,7 @@ function install() {
             token.anchor.offset,
             token.anchor.offset + token.source.length,
             token.match.entry.ja,
+            host,
           ) &&
           token.anchor.node.substringData(token.anchor.offset, token.source.length) === token.source))
     )
@@ -387,14 +394,15 @@ function install() {
     entries.add(id)
     unit.explained.set(key, entries)
     unit.seen.add(id)
+    if (token.block.caption) token.block.unit = unit
     updateCount()
     try {
-      await change({ type: 'lookup', id, newPost })
+      await change({ type: 'lookup', id, newPost, context: readingContext() })
     } catch {
       if (isNew) entries.delete(id)
       if (newPost) unit.seen.delete(id)
       updateCount()
-      message('Could not save lookup.', () => explain(token), 'Retry')
+      if (valid(token)) message('Could not save lookup.', () => explain(token), 'Retry')
     }
   }
   async function mark(token: Token) {
@@ -403,15 +411,16 @@ function install() {
     const unit = session(token.block, token.match)
     const sets = [...unit.explained.values()].filter((s) => s.has(id))
     const blocks = tokens.filter((t) => t.match.entry.id === id).map((t) => t.block)
+    const context = readingContext()
     try {
-      const result = await change({ type: 'easy', id, ja })
+      const result = await change({ type: 'easy', id, ja, context })
       const date = result.easy[id].date
       sets.forEach((set) => set.delete(id))
       blocks.forEach((block) => block.hidden.add(id))
       updateCount()
       async function undo() {
         try {
-          const next = await change({ type: 'undo', id, date })
+          const next = await change({ type: 'undo', id, date, context })
           if (!next.easy[id]) {
             sets.forEach((set) => set.add(id))
             blocks.forEach((block) => {
@@ -427,7 +436,7 @@ function install() {
       }
       message(base + ' marked Too easy', undo)
     } catch {
-      message('Could not save.', () => mark(token), 'Retry')
+      if (valid(token)) message('Could not save.', () => mark(token), 'Retry')
     }
   }
   function reject(token: Token) {
@@ -464,7 +473,14 @@ function install() {
         original.lang = 'ja'
         card.append(original)
       }
-      explanation(card, entry, lang, () => active === token && valid(token), token.block.text)
+      explanation(
+        card,
+        entry,
+        lang,
+        () => active === token && valid(token),
+        readingContext(),
+        token.block.text,
+      )
     }
     if (mode !== 'explain') tools.append(control('Explain', () => show(token, 'explain', true)))
     token.block.immersion?.action(
@@ -473,7 +489,7 @@ function install() {
       (m) => valid(token) && available(token.block, m),
       render,
     )
-    tools.append(saveButton(entry, state, () => active === token && valid(token), message))
+    tools.append(saveButton(entry, state, () => active === token && valid(token), readingContext(), message))
     tools.append(control('Doesn’t fit here', () => reject(token)))
     tools.append(
       control('Too easy', () => mark(token)),
@@ -486,7 +502,7 @@ function install() {
       previewStart = performance.now()
       resumePreview()
     } else if (mode === 'explain' && !alreadyLogged) void explain(token)
-    if (focus) tools.querySelector('button')?.focus({ preventScroll: true })
+    if (focus) card.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true })
   }
   function resumePreview() {
     clearTimeout(leaveTimer)
@@ -954,7 +970,10 @@ function install() {
   )
   window.addEventListener('hashchange', settle)
   window.navigation?.addEventListener('currententrychange', settle)
-  document.addEventListener('visibilitychange', settle)
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) settle()
+    else reload()
+  })
   window.addEventListener('pagehide', () => {
     generation++
     ready = false
@@ -1017,6 +1036,12 @@ function install() {
   async function load(selection = false, direct = false, video = false) {
     const ticket = ++generation
     const origin = location.href
+    // Keep only boundary metadata until permission and pause checks complete.
+    const selected = selection || direct ? document.getSelection() : null
+    const anchor = selected?.anchorNode,
+      focus = selected?.focusNode
+    const from = selected?.anchorOffset,
+      to = selected?.focusOffset
     ready = false
     cancelChecks()
     clearTimeout(debounce)
@@ -1032,7 +1057,7 @@ function install() {
     if (
       erased ||
       currentUrl !== location.href ||
-      next.sites[location.hostname]?.status === 'excluded' ||
+      !allowed(next, new URL(location.href), true) ||
       (permission && grant !== true)
     )
       forget()
@@ -1049,6 +1074,16 @@ function install() {
       if (!eligible(true)) {
         render()
         return { error: 'Reading is disabled on this page.' }
+      }
+      if (
+        selected &&
+        (selected.anchorNode !== anchor ||
+          selected.focusNode !== focus ||
+          selected.anchorOffset !== from ||
+          selected.focusOffset !== to)
+      ) {
+        render()
+        return { error: 'The selection changed. Select the text again.' }
       }
       if (selection) {
         const text = selectedText()
@@ -1110,8 +1145,9 @@ function install() {
   function reload() {
     void load().catch(disconnected)
   }
-  chrome.runtime.onMessage.addListener(({ manual, translate, captions }, sender, reply) => {
+  chrome.runtime.onMessage.addListener(({ manual, translate, captions, grantChanged }, sender, reply) => {
     if (sender.id !== chrome.runtime.id) return false
+    if (grantChanged) reset()
     load(manual, translate, captions).then(reply, () => {
       disconnected()
       reply({ error: 'Could not read this page.' })

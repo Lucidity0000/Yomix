@@ -100,7 +100,7 @@ export class Unit {
             },
             () => {
               recover()
-              this.immersion.restore(rejectionKey(m))
+              this.immersion.restore(rejectionKey(m), id, date)
               suppressed.forEach((x) => this.hidden.delete(rejectionKey(x)))
             },
           )

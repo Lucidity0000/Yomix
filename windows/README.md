@@ -1,4 +1,4 @@
-# Yomu desktop 4.0.0 for Windows x64
+# Yomu desktop 4.0.1 for Windows x64
 
 Extract the entire archive to a folder you control. Run Yomu.exe as a standard user on a current Windows 10 or Windows 11 x64 system with Microsoft Edge WebView2 Runtime installed. This development build is unsigned. It includes the .NET desktop runtime. The standalone HTML reader and the Chrome or Edge extension are also available separately.
 

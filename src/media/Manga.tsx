@@ -25,11 +25,11 @@ export function Manga(props: ViewProps) {
           throw new Error()
         bitmap = await createImageBitmap(file)
         if (closed || bitmap.width * bitmap.height > 32_000_000) {
-          bitmap.close()
           throw new Error()
         }
         set({ file, bitmap, boxes: detect(bitmap) })
       } catch {
+        bitmap?.close()
         if (!closed) fail('Choose a readable PNG, JPEG, WebP or BMP under 24 MB and 32 megapixels.')
       }
     }
@@ -298,9 +298,10 @@ function Editor({
   lang: ViewProps['lang']
   save: (patch: Partial<Bubble>) => void
 }) {
-  const { result, show, error, percent, scan, cancel } = useScan(lang)
+  const { result, reviewing, error, percent, scan, cancel } = useScan(lang)
   const [vertical, orient] = useState(false)
-  useEffect(() => show(bubble.text), [bubble.text, show])
+  const [edited, edit] = useState<string>()
+  const text = edited ?? (reviewing ? result : bubble.text)
   return (
     <>
       <details>
@@ -318,7 +319,10 @@ function Editor({
                 const box = { ...bubble.box, [axis]: e.target.valueAsNumber / 100 }
                 box.w = Math.min(1 - box.x, box.w)
                 box.h = Math.min(1 - box.y, box.h)
-                save({ box })
+                // Preserve a hand-corrected draft, but remove any accepted
+                // overlay until the new rectangle has been reviewed.
+                if (bubble.text && edited === undefined) edit(bubble.text)
+                save({ box, text: '' })
               }}
             />
           </label>
@@ -340,7 +344,13 @@ function Editor({
           Scanning {percent}% · Cancel
         </button>
       ) : (
-        <button className="outline" onClick={() => void scan(crop(bitmap, bubble.box, vertical))}>
+        <button
+          className="outline"
+          onClick={() => {
+            edit(undefined)
+            void scan(() => crop(bitmap, bubble.box, vertical))
+          }}
+        >
           <ScanText size={17} />
           Scan bubble
         </button>
@@ -351,20 +361,31 @@ function Editor({
         <textarea
           rows={4}
           disabled={percent !== undefined}
-          value={result}
+          value={text}
           placeholder="Scan or type the original text…"
-          onChange={(e) => show(e.target.value)}
+          onChange={(e) => edit(e.target.value)}
         />
       </label>
       <button
         className="primary"
-        disabled={!result.trim() || percent !== undefined}
-        onClick={() => save({ text: result })}
+        disabled={!text.trim() || percent !== undefined}
+        onClick={() => {
+          save({ text })
+          edit(undefined)
+          cancel()
+        }}
       >
         {bubble.text ? 'Update bubble' : 'Read bubble'}
       </button>
       {bubble.text && (
-        <button className="link" onClick={() => save({ text: '' })}>
+        <button
+          className="link"
+          onClick={() => {
+            cancel()
+            edit(undefined)
+            save({ text: '' })
+          }}
+        >
           Clear overlay
         </button>
       )}

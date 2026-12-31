@@ -1,3 +1,4 @@
+import { usePanelBack } from './back'
 import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 export function Popup({
@@ -22,6 +23,10 @@ export function Popup({
   pinned: boolean
 }) {
   const box = useRef<HTMLDivElement>(null)
+  usePanelBack(!preview, () => {
+    close()
+    anchor.focus({ preventScroll: true })
+  })
   useLayoutEffect(() => {
     const panel = box.current!
     const position = () => {
@@ -66,30 +71,26 @@ export function Popup({
         anchor.focus({ preventScroll: true })
       }
     }
-    const back = () => {
-      close()
-      anchor.focus({ preventScroll: true })
-    }
     const scroll = (e: Event) => {
       if (preview && !box.current?.contains(e.target as Node)) close()
     }
     const visibility = () => {
       if (document.hidden && preview) close()
     }
+    const blur = () => {
+      if (preview) close()
+    }
+    window.addEventListener('blur', blur)
     window.addEventListener('pointerdown', outside)
     window.addEventListener('keydown', esc)
     window.addEventListener('scroll', scroll, true)
     document.addEventListener('visibilitychange', visibility)
-    if (!preview) window.addEventListener('popstate', back)
-    if (!preview && matchMedia('(pointer:coarse)').matches && !history.state?.card)
-      history.pushState({ card: true }, '')
     return () => {
+      window.removeEventListener('blur', blur)
       window.removeEventListener('pointerdown', outside)
       window.removeEventListener('keydown', esc)
-      window.removeEventListener('popstate', back)
       window.removeEventListener('scroll', scroll, true)
       document.removeEventListener('visibilitychange', visibility)
-      if (!preview && history.state?.card) history.back()
     }
   }, [preview, close, anchor, range])
   return createPortal(

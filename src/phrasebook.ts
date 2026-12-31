@@ -9,12 +9,12 @@ export function validName(value: string) {
 // The library shows one row per sense, including bookmarks from older backups.
 export function hasBookmark(s: Learning, { id, ja }: Pick<Entry, 'id' | 'ja'>, wholeSense = false) {
   const forms = s.forms?.[id]
-  return !!s.saved[id] && (wholeSense || !forms?.length || forms.includes(ja))
+  return Object.hasOwn(s.saved, id) && (wholeSense || !forms?.length || forms.includes(ja))
 }
 
 export function saveForm(s: Learning, entry: Pick<Entry, 'id' | 'ja'>, collection?: string) {
   const { id, ja } = entry
-  const saved = { ...s.saved, [id]: s.saved[id] || Date.now() }
+  const saved = { ...s.saved, [id]: s.saved[id] ?? Date.now() }
   const forms = { ...s.forms, [id]: [...new Set([...(s.forms?.[id] ?? []), ja])] }
   const group = collection && s.collections?.[collection]
   if (!collection || !group) return { saved, forms }
@@ -36,10 +36,12 @@ export function unsave(s: Learning, id: string) {
 }
 
 /** A missing group represents a deleted collection, never a request to recreate it. */
-export function membership(s: Learning, entry: Entry, key: string) {
+export function membership(s: Learning, entry: Entry, key: string, include?: boolean) {
   const group = s.collections?.[key]
   if (!group) return {}
-  if (!group.ids.includes(entry.id)) return saveForm(s, entry, key)
+  const present = group.ids.includes(entry.id)
+  if (include === present) return {}
+  if (!present) return saveForm(s, entry, key)
   return {
     collections: { ...s.collections, [key]: { ...group, ids: group.ids.filter((id) => id !== entry.id) } },
   }

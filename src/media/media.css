@@ -97,6 +97,7 @@
   overflow: auto;
   max-height: 62vh;
   overscroll-behavior: contain;
+  overflow-anchor: none;
   border-block: 1px solid var(--rule);
   padding-block: 18px;
 }

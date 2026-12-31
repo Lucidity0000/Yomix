@@ -35,9 +35,11 @@ export function Gloss({
     }
     document.addEventListener('visibilitychange', hide)
     window.addEventListener('pagehide', stop)
+    window.addEventListener('blur', stop)
     return () => {
       document.removeEventListener('visibilitychange', hide)
       window.removeEventListener('pagehide', stop)
+      window.removeEventListener('blur', stop)
       stopSpeech()
     }
   }, [entry])

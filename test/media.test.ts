@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { advanceCaption, captionText, parseCaptions, partAt } from '../src/media/captions'
+import { advanceCaption, captionText, cueWindow, parseCaptions, partAt } from '../src/media/captions'
 import { enclosed, rotateBox } from '../src/media/bubbles'
 
 test('SRT and WebVTT preserve speaker text, timing and breaks', () => {
@@ -59,4 +59,35 @@ test('bubble detection ignores the exterior, empty spaces and preserves geometry
     const restored = rotateBox(rotated, -1)
     assert.ok(Math.abs(restored.x - b.x) < 1e-8 && Math.abs(restored.y - b.y) < 1e-8)
   }
+})
+
+test('one on-screen sentence per simultaneous cue, even at identical timestamps', () => {
+  const cue = { start: 100, end: 102, text: 'Train.' }
+  const first = advanceCaption(cue, undefined, [], 0)
+  const next = advanceCaption(cue, first, [], 1)
+  assert.notEqual(first.parts[0].sentence, next.parts[0].sentence)
+  assert.equal(first.parts[0].unit, next.parts[0].unit)
+  const quote = advanceCaption({ ...cue, text: 'He said “I made it in time.”' })
+  assert.equal(quote.continues, false)
+})
+test('subtitle navigation respects active cues, gaps and millisecond timings', () => {
+  const rows = [
+    { cue: { start: 1, end: 2, text: 'One' } },
+    { cue: { start: 2.003, end: 4, text: 'Two' } },
+    { cue: { start: 2.004, end: 4, text: 'Three' } },
+    { cue: { start: 4, end: 5, text: 'Four' } },
+  ]
+  assert.equal(cueWindow(rows, 1.5).before, undefined)
+  assert.equal(cueWindow(rows, 2).before, rows[0])
+  assert.equal(cueWindow(rows, 2.003).next, rows[2])
+  assert.deepEqual(cueWindow(rows, 3), { before: rows[0], active: [rows[1], rows[2]], next: rows[3] })
+  assert.deepEqual(cueWindow(rows, 4), { before: rows[2], active: [rows[3]], next: undefined })
+})
+test('reject corrupt tracks before constructing browser cue nodes', () => {
+  assert.throws(() => parseCaptions('00:00.000 --> 00:01.000\n' + 'word'.repeat(5000)), /oversized subtitle/)
+  assert.throws(() => parseCaptions('00:00.000 --> 00:01.000\nCaption\n\n'.repeat(17)), /simultaneous/)
+  assert.throws(
+    () => parseCaptions('00:00.000 --> ' + '9'.repeat(20) + ':00:00.000\nCaption'),
+    /No timed cues/,
+  )
 })

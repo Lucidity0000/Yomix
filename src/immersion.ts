@@ -58,7 +58,7 @@ export class Immersion {
   revealed = new Set<number>()
   private visited = new Map<number, boolean>()
   private cache?: { key: string; pairs: FullSentence[] }
-  private hidden = new Set<string>()
+  private hidden = new Map<string, { id: string; date: number }>()
   constructor(
     private text: string,
     private lang: Lang,
@@ -71,8 +71,14 @@ export class Immersion {
   visit(start: number, full: boolean) {
     if (this.frequency && !this.visited.has(start)) this.visited.set(start, full)
   }
-  restore(key: string) {
-    this.hidden.delete(key)
+  restore(key: string, id?: string, date?: number) {
+    // Undo releases every occurrence covered by this mark, without reviving
+    // a previously suppressed occurrence from an earlier mark and restore.
+    const mark = this.hidden.get(key)
+    const sense = id ?? mark?.id
+    const revision = date ?? mark?.date
+    for (const [at, value] of this.hidden)
+      if (value.id === sense && value.date === revision) this.hidden.delete(at)
   }
   eligible(s: State, rejected: Set<string>) {
     if (s.paused || s.sites.reader?.status !== 'enabled' || !['neutral', 'casual'].includes(s.prefs.register))
@@ -101,7 +107,8 @@ export class Immersion {
     }
     return this.cache.pairs.filter((m) => {
       const id = rejectionKey(m.target)
-      if (s.easy[m.entry.id]) this.hidden.add(id)
+      const mark = s.easy[m.entry.id]
+      if (mark && !this.hidden.has(id)) this.hidden.set(id, { id: m.entry.id, date: mark.date })
       return !this.hidden.has(id) && !rejected.has(id) && !wasRejected(this.text, m.target, this.lang)
     })
   }

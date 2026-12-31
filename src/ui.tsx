@@ -1,4 +1,5 @@
-import { useState, useEffect, useRef, useId } from 'react'
+import { usePanelBack } from './back'
+import { useState, useEffect, useLayoutEffect, useRef, useId } from 'react'
 import type { ReactNode, CSSProperties } from 'react'
 import { Bookmark, Check, ChevronDown, CircleHelp, Minus, Plus, X } from 'lucide-react'
 import { change, useData, toggleSave } from './store'
@@ -42,10 +43,15 @@ export function Dialog({
 }) {
   const ref = useRef<HTMLDialogElement>(null)
   const id = useId()
-  useEffect(() => {
+  usePanelBack(true, close)
+  useLayoutEffect(() => {
     const el = ref.current!
+    const trigger = document.activeElement
     el.showModal()
-    return () => el.close()
+    return () => {
+      el.close()
+      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true })
+    }
   }, [])
   return (
     <dialog
@@ -89,6 +95,10 @@ export function Menu({
 }) {
   const [open, setOpen] = useState(false)
   const el = useRef<HTMLDivElement>(null)
+  usePanelBack(open, () => {
+    setOpen(false)
+    el.current?.querySelector('button')?.focus({ preventScroll: true })
+  })
   useEffect(() => {
     if (!open) return
     const outside = (e: Event) => {
@@ -130,7 +140,7 @@ export function Menu({
 }
 export function Info({ text }: { text: string }) {
   return (
-    <span className="tooltip" tabIndex={0} aria-label={text}>
+    <span className="tooltip" role="img" tabIndex={0} aria-label={text}>
       <CircleHelp size={15} />
       <span role="tooltip">{text}</span>
     </span>
@@ -338,7 +348,7 @@ export function Theme() {
 export function LanguageMenu({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) {
   return (
     <Menu
-      label="Reading languages"
+      label={'Reading languages, ' + (lang === 'en' ? 'English' : '繁體中文') + ' → Japanese'}
       wrap="language-menu"
       button={
         <>

@@ -13,6 +13,7 @@ const browser = await chromium.launch({
 })
 const origin = 'https://sync.example.org'
 const network = []
+let interruptJoin = true
 const errors = []
 const button = (p, name) => p.getByRole('button', { name, exact: true })
 const state = (p) => p.evaluate(() => JSON.parse(localStorage.getItem('yomu-v1')))
@@ -47,7 +48,12 @@ async function launch(kind) {
       const data = request.postDataJSON()
       network.push(data)
       try {
-        return route.fulfill({ json: relay.request(data), headers })
+        const result = relay.request(data)
+        if (interruptJoin && data.op === 'join') {
+          interruptJoin = false
+          return route.fulfill({ status: 503, headers })
+        }
+        return route.fulfill({ json: result, headers })
       } catch (e) {
         return route.fulfill({ status: e.cause || 400, headers })
       }
@@ -55,6 +61,17 @@ async function launch(kind) {
     return route.abort()
   })
   await page.goto(url)
+  if (kind === 'online') {
+    await page.evaluate(() =>
+      localStorage.setItem(
+        'yomu-v1',
+        JSON.stringify({
+          history: { 'in-time': { count: 1, posts: 1, last: 1, due: 10 } },
+        }),
+      ),
+    )
+    await page.reload()
+  }
   if (!android) {
     await page.evaluate(() =>
       localStorage.setItem(
@@ -103,7 +120,14 @@ try {
   await button(mobile, 'Enter code').click()
   await mobile.getByLabel('Pairing code').fill(code)
   await button(mobile, 'Confirm pairing').click()
+  await button(mobile, 'Retry').waitFor()
+  const staged = (await state(mobile)).sync.device
+  await mobile.reload()
+  await settings(mobile)
+  await button(mobile, 'Manage sync').click()
+  await button(mobile, 'Retry pairing').click()
   await button(mobile, 'Sync now').waitFor()
+  assert.equal((await state(mobile)).sync.device, staged)
   await fits(mobile)
   await button(desktop, 'Check for device').click()
   await button(desktop, 'Confirm pairing').click()
@@ -112,6 +136,7 @@ try {
   await desktop.keyboard.press('Escape')
   await sync(desktop)
   await sync(mobile)
+  assert.equal((await state(mobile)).history['in-time'].count, 1)
   assert.deepEqual((await state(mobile)).collections, { trip: { name: 'Travel', ids: ['in-time'] } })
   assert.ok(!JSON.stringify(network).includes(code))
   await mobile.reload()
@@ -128,6 +153,22 @@ try {
   await button(desktop, 'Pair device').waitFor()
   assert.equal(network.at(-1).op, 'read')
   assert.equal((await state(desktop)).history['in-time'].count, 1)
+  const beforeDamage = network.length
+  await mobile.evaluate(() => {
+    const key = 'yomu-v1'
+    localStorage.setItem(
+      key,
+      JSON.stringify({ ...JSON.parse(localStorage.getItem(key)), sync: { stage: 'active', peer: 42 } }),
+    )
+  })
+  await mobile.reload()
+  await settings(mobile)
+  await button(mobile, 'Manage sync').click()
+  await button(mobile, 'Forget pairing').click()
+  await button(mobile, 'Forget pairing').click()
+  await button(mobile, 'Pair device').waitFor()
+  assert.equal(network.length, beforeDamage)
+  assert.equal((await state(mobile)).history['in-time'].count, 1)
   assert.deepEqual(errors, [])
   console.log(
     'PASS — Pairing consent, offline build isolation, encrypted sync, persisted collections and shared erase',

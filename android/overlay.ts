@@ -92,8 +92,14 @@ function cancel(purge: boolean) {
   modelReady = false
 }
 const key = 'yomu-v1'
-const saved = () =>
-  normalizeState({ ...structuredClone(initialState), ...JSON.parse(localStorage.getItem(key) ?? 'null') })
+// A second WebView can update storage before its storage event is delivered.
+// Never apply an old card action against a different reading profile.
+let plannedState: string | undefined
+function saved(raw: string | null) {
+  const value = JSON.parse(raw ?? 'null')
+  if (value != null && (typeof value !== 'object' || Array.isArray(value))) throw new SyntaxError()
+  return normalizeState({ ...structuredClone(initialState), ...value })
+}
 let eraseRevision: number | undefined
 
 function clearSession() {
@@ -190,7 +196,8 @@ function run(r: Request) {
       return { ok: true, pending: checks.pending }
     }
     if (r.op === 'sync') return { ok: true, dirty, modelReady, pending: checks.pending }
-    const s = saved()
+    const raw = localStorage.getItem(key)
+    const s = saved(raw)
     if (eraseRevision !== undefined && eraseRevision !== (s.eraseRevision ?? 0)) clearSession()
     eraseRevision = s.eraseRevision ?? 0
     if (cacheRevision !== (s.overlayCacheRevision ?? 0)) {
@@ -203,7 +210,12 @@ function run(r: Request) {
       current = []
       return { ok: false }
     }
-    const write = () => localStorage.setItem(key, JSON.stringify(s))
+    const write = () => {
+      const next = JSON.stringify(s)
+      if (localStorage.getItem(key) !== raw) throw new Error('Reading state changed')
+      localStorage.setItem(key, next)
+      plannedState = fingerprint(next)
+    }
     if (undo && Date.now() > undo.expires) undo = undefined
     const appearance = { theme: s.theme, size: s.size }
     if (r.op === 'status') {
@@ -212,6 +224,7 @@ function run(r: Request) {
       return status
     }
     if (r.op === 'plan' && r.rows) {
+      plannedState = fingerprint(raw ?? '')
       dirty = false
       current = []
       modelReady = false
@@ -357,7 +370,7 @@ function run(r: Request) {
       undo = undefined
       return { ok: true }
     }
-    if (dirty || activeApp !== r.app) return { ok: false }
+    if (dirty || activeApp !== r.app || plannedState !== fingerprint(raw ?? '')) return { ok: false }
     if (r.op === 'undo' && undo && s.easy[undo.id]?.date === undo.date) {
       delete s.easy[undo.id]
       write()

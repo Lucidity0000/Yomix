@@ -1,7 +1,7 @@
 import { saveForm } from '../src/phrasebook'
-import { check, cancelChecks, relayVoice, type CheckRequest, type VoiceRequest } from './relay'
+import { check, cancelChecks, cancelVoice, relayVoice, type CheckRequest, type VoiceRequest } from './relay'
 import type { State } from '../src/types'
-import { key, read, allowed, type Action } from './shared'
+import { key, read, allowed, canAct, type Action } from './shared'
 import { lookup } from '../src/lookup'
 
 const scriptId = 'yomu-auto'
@@ -30,7 +30,13 @@ async function save(action: Action, sender: chrome.runtime.MessageSender) {
     if (sender.id !== chrome.runtime.id || !sender.url) throw new Error()
     const url = new URL(sender.url)
     if (url.protocol !== 'chrome-extension:') {
-      if (!['lookup', 'easy', 'undo', 'save'].includes(action.type) || !allowed(state, url, true))
+      if (
+        !['lookup', 'easy', 'undo', 'save'].includes(action.type) ||
+        !('context' in action) ||
+        !(await canAct(state, sender, action.context))
+      )
+        throw new Error()
+      if (!action.id || typeof action.id !== 'string' || Object.hasOwn(Object.prototype, action.id))
         throw new Error()
     }
     switch (action.type) {
@@ -107,15 +113,30 @@ chrome.storage.onChanged.addListener((changes, area) => {
     JSON.stringify(before?.sites) !== JSON.stringify(after?.sites)
   ) {
     cancelChecks()
+    cancelVoice()
     void sync()
   }
 })
 chrome.runtime.onInstalled.addListener(sync)
 chrome.runtime.onStartup.addListener(sync)
+async function notifyGrantChange() {
+  try {
+    await chrome.storage.local.set({ grantChanged: Date.now() })
+  } catch {
+    // With a full store the normal change event cannot reach running scripts.
+    // Send no page data and inject nothing. Hidden documents check when shown.
+    const tabs = await chrome.tabs.query({ active: true })
+    await Promise.allSettled(
+      tabs.flatMap(({ id }) =>
+        id === undefined ? [] : [chrome.tabs.sendMessage(id, { grantChanged: true }, { frameId: 0 })],
+      ),
+    )
+  }
+}
 async function permissionsChanged() {
   cancelChecks()
-  await chrome.storage.local.set({ grantChanged: Date.now() })
-  await sync()
+  cancelVoice()
+  await Promise.allSettled([notifyGrantChange(), sync()])
 }
 chrome.permissions.onAdded.addListener(permissionsChanged)
 chrome.permissions.onRemoved.addListener(permissionsChanged)

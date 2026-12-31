@@ -52,6 +52,7 @@ final class LocalVoice {
         engine.setOnUtteranceProgressListener(new UtteranceProgressListener() {
             @Override public void onStart(String id) {}
             @Override public void onDone(String id) { finish(id, true); }
+            @Override public void onStop(String id, boolean interrupted) { finish(id, true); }
             @Override public void onError(String id) { finish(id, false); }
             private void finish(String id, boolean ok) {
                 main.post(() -> { if (String.valueOf(generation).equals(id)) complete(generation, ok); });

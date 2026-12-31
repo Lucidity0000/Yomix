@@ -155,7 +155,7 @@ def package(work, aapt, platform, sign, output, flavor, network):
     if not all(value in manifest for value in required):
         raise ValueError('Missing launcher or Android share intent')
     metadata = subprocess.check_output([aapt, 'dump', 'badging', target], text=True)
-    expected = f"package: name='{app_id}' versionCode='5' versionName='4.0.0'"
+    expected = f"package: name='{app_id}' versionCode='6' versionName='4.0.1'"
     if not metadata.startswith(expected) or 'application-debuggable' in metadata:
         raise ValueError('Unexpected app package, version or debug flag')
     print(target.name, permissions.strip(), '· share and protected accessibility service found')

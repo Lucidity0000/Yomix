@@ -71,6 +71,7 @@ button:focus-visible {
   gap: 10px;
 }
 .reader header {
+  flex-wrap: wrap;
   border-bottom: 1px solid var(--border);
   padding-bottom: 12px;
 }
@@ -215,7 +216,9 @@ button:focus-visible {
   transform: translateX(-50%);
   padding: 10px 14px;
   font-size: 14px;
-  min-width: max-content;
+  width: max-content;
+  max-width: calc(100vw - 16px);
+  overflow-wrap: anywhere;
 }
 .card {
   width: min(390px, calc(100vw - 16px));

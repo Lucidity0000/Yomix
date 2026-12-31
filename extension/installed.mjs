@@ -238,7 +238,16 @@ test('unpacked MV3 extension and persistent reader settings', async (t) => {
       await page.keyboard.press('Enter')
       await until(async () => (await buttons()).includes('Doesn’t fit here'), 'first-action correction')
       await page.keyboard.press('Tab') // Explain
-      await page.keyboard.press('Tab') // Doesn’t fit here
+      await page.keyboard.press('Tab') // Save
+      await page.keyboard.press('Enter')
+      await until(async () => Object.keys((await state()).saved).length === 1, 'saved form in reader storage')
+      assert.equal(Object.keys((await state()).forms).length, 1)
+      assert.deepEqual((await state()).history, {})
+      // Saving disables the focused button, so restart from its marker.
+      await page.keyboard.press('Escape')
+      await page.keyboard.press('Enter')
+      await page.keyboard.press('Tab') // Explain
+      await page.keyboard.press('Tab') // Doesn’t fit here, past disabled Saved
       await page.keyboard.press('Enter')
       await until(
         async () => (await markers()) < count && (await buttons()).includes('Hold for originals'),

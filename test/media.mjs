@@ -46,7 +46,9 @@ const epub = Buffer.from(
         'I went to the station. '.repeat(100) +
         '</p></section><img src="https://untrusted.invalid/pixel"/><script>throw Error("untrusted")</script></body></html>',
     ),
-    'Book/two.xhtml': strToU8('<html><body><p>Last passage.</p></body></html>'),
+    'Book/two.xhtml': strToU8(
+      '<html><body><section><h2>End</h2><div>Before <em>this</em><p>Middle.</p>After <b>that.</b></div><script>never display</script><table><tr><td>A</td><td>B</td></tr></table></section></body></html>',
+    ),
   }),
 )
 mkdirSync('artifacts', { recursive: true })
@@ -78,6 +80,31 @@ try {
   await load(
     'Change subtitles',
     'new.vtt',
+    'text/vtt',
+    Buffer.from('WEBVTT\n\n00:00.000 --> 00:08.000\nI made it in time.'),
+  )
+  await wait('0 sentences explained')
+  await p.locator('.word').first().press('ArrowDown')
+  await p.locator('.gloss-title').waitFor()
+  await load(
+    'Change subtitles',
+    'late.vtt',
+    'text/vtt',
+    Buffer.from('WEBVTT\n\n00:20.000 --> 00:25.000\nThe train.\n\n00:20.000 --> 00:25.000\nA station.'),
+  )
+  await p.locator('.media-cues .word').nth(1).waitFor()
+  assert.equal(await p.locator('.popup').count(), 0)
+  await explain()
+  await p.locator('.word').nth(1).press('ArrowDown')
+  await p.locator('.gloss-title').waitFor()
+  await p.keyboard.press('Escape')
+  await p
+    .getByText(/2 sentences explained/)
+    .first()
+    .waitFor()
+  await load(
+    'Change subtitles',
+    'again.vtt',
     'text/vtt',
     Buffer.from('WEBVTT\n\n00:00.000 --> 00:08.000\nI made it in time.'),
   )
@@ -142,16 +169,40 @@ try {
   assert.equal(await p.getByLabel('Page number').inputValue(), '2')
   assert.ok(await p.locator('.book-page').evaluate((el) => el.scrollTop > 100))
   await btn('Forget position').click()
+  assert.ok(await p.locator('.book-page').evaluate((el) => el.scrollTop > 100))
   assert.equal(
     await p.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('yomu-book-')).length),
     0,
   )
+  await p.getByLabel('Chapter', { exact: true }).selectOption('1')
+  await p.keyboard.down('Alt')
+  assert.equal(
+    await p.locator('.book-page .prose').textContent(),
+    'End\n\nBefore this\n\nMiddle.\n\nAfter that.\n\nA\n\nB',
+  )
+  await p.keyboard.up('Alt')
+  assert.equal(
+    await p.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('yomu-book-')).length),
+    0,
+  )
+  await load(
+    'Change book',
+    'protected.epub',
+    'application/epub+zip',
+    Buffer.from(zipSync({ 'META-INF/encryption.xml': strToU8('<encryption/>') })),
+  )
+  await p.getByText(/This EPUB is encrypted/).waitFor()
+  assert.equal(await p.locator('.book-page').count(), 0)
+  await load('Change book', 'broken.pdf', 'application/pdf', Buffer.from('%PDF-1.7\nbroken'))
+  await p.getByText(/This PDF is protected or unreadable/).waitFor()
   const fixture = await browser.newPage()
   await fixture.setContent(
     '<div style="display:flex;justify-content:space-between"><p>I made it in time for the train.</p><p>The station.</p></div>',
   )
   const pdf = await fixture.pdf()
-  await fixture.setContent('<canvas width="700" height="180"></canvas>')
+  await fixture.setContent(
+    '<canvas width="700" height="180"></canvas><p style="break-before:page">I made it in time.</p>',
+  )
   await fixture.evaluate(() => {
     const ctx = document.querySelector('canvas').getContext('2d')
     ctx.font = '48px sans-serif'
@@ -163,12 +214,35 @@ try {
   await p.locator('.media-columns canvas').waitFor()
   await explain()
   await wait('1 sentence explained')
+  await p.setViewportSize({ width: 1100, height: 600 })
+  await p.locator('.book-page').evaluate((el) => {
+    el.scrollTop = 110
+  })
+  await p.waitForFunction(() =>
+    Object.keys(localStorage).some(
+      (k) => k.startsWith('yomu-book-') && JSON.parse(localStorage.getItem(k)).ratio > 0,
+    ),
+  )
+  await load('Change book', 'same.pdf', 'application/pdf', pdf)
+  await btn('Resume reading').click()
+  await p.locator('.media-columns .word').first().waitFor()
+  await p.waitForFunction(() => document.querySelector('.book-page').scrollTop > 50)
+  await p.setViewportSize({ width: 1200, height: 980 })
   await load('Change book', 'scan.pdf', 'application/pdf', scan)
+  await btn('Scan this page').waitFor()
+  await btn('Scan this page').click()
+  await btn('Next page').click()
+  await p.locator('.media-columns .word').first().waitFor()
+  assert.equal(await p.getByLabel('Review recognized text').count(), 0)
+  await btn('Previous page').click()
   await btn('Scan this page').waitFor()
   assert.equal(await p.locator('.book-page .word').count(), 0)
   await btn('Scan this page').click()
   await p.getByLabel('Review recognized text').waitFor({ timeout: 25000 })
   assert.match(await p.getByLabel('Review recognized text').inputValue(), /made it in time/i)
+  await p.getByLabel('Review recognized text').fill('')
+  assert.equal(await btn('Read text').isDisabled(), true)
+  await p.getByLabel('Review recognized text').fill('The train.')
   await btn('Read text').click()
   await p.locator('.book-page .word').first().waitFor()
   await btn('Close Book mode').click()
@@ -216,7 +290,16 @@ try {
   await btn('Update bubble').click()
   await p.locator('.media-linked .word').first().waitFor()
   assert.ok(await p.evaluate(() => document.body.scrollWidth <= innerWidth))
-  await btn('Reading languages').click()
+  await p.locator('.manga-edit summary').click()
+  await p.getByLabel('Width', { exact: true }).press('ArrowLeft')
+  await p.locator('.media-linked').waitFor({ state: 'detached' })
+  assert.equal(await p.locator('.manga-box .word').count(), 0)
+  assert.equal(await p.getByLabel('Review bubble text').inputValue(), 'The train. '.repeat(50))
+  await btn('Scan bubble').click()
+  await p.getByLabel('Width', { exact: true }).press('ArrowLeft')
+  await btn('Scan bubble').waitFor()
+  assert.equal(await p.getByLabel('Review bubble text').inputValue(), '')
+  await btn(/^Reading languages/).click()
   await btn('Traditional Chinese').click()
   const vertical = await p.evaluate(() => {
     const c = document.createElement('canvas')

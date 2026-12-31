@@ -1,13 +1,13 @@
 import { manualMatches } from '../src/extras'
 import { levels, type Entry, type Preferences, type State } from '../src/types'
 import { control, el, explanation, meaning, position, saveButton, silence } from './cards'
-import { change } from './shared'
+import { change, type ReadingContext } from './shared'
 import { selectedText } from './surface'
 
 function selection() {
-  const text = selectedText()
-  if (!text.trim() || text.length > 96) return
-  const range = document.getSelection()!.getRangeAt(0)
+  const selected = document.getSelection()
+  if (!selected?.rangeCount || selected.isCollapsed) return
+  const range = selected.getRangeAt(0)
   const bounds = range.getBoundingClientRect()
   if (
     bounds.bottom <= 0 ||
@@ -18,6 +18,8 @@ function selection() {
     !bounds.height
   )
     return
+  const text = selectedText()
+  if (!text.trim() || text.length > 96) return
   return {
     text,
     bounds,
@@ -35,6 +37,7 @@ export function translator(
   state: () => State,
   prefs: () => Preferences,
   eligible: (oneOff: boolean) => boolean,
+  readingContext: (oneOff: boolean) => ReadingContext,
   notify: (text: string) => void,
   dismiss: () => void,
 ) {
@@ -54,6 +57,7 @@ export function translator(
     if (!capture) return false
     dismiss()
     const { text, bounds } = capture
+    const context = readingContext(oneOff)
     const originalFocus = document.activeElement
     valid = () => {
       if (!panel.isConnected || !eligible(oneOff)) return false
@@ -107,7 +111,7 @@ export function translator(
       const newPost = !seen.has(id)
       seen.add(id)
       try {
-        await change({ type: 'lookup', id, newPost, manual: true })
+        await change({ type: 'lookup', id, newPost, manual: true, context })
       } catch {
         if (newPost) seen.delete(id)
         if (guard()) notify('Could not save lookup. Please try again.')
@@ -117,10 +121,10 @@ export function translator(
       if (!guard()) return clear()
       back = () => showResults(entry)
       panel.replaceChildren(header)
-      explanation(panel, entry, lang, guard)
+      explanation(panel, entry, lang, guard, context)
       const tools = el('div', 'tools')
       const returnButton = control('Back to results', back)
-      tools.append(returnButton, saveButton(entry, state(), guard, notify))
+      tools.append(returnButton, saveButton(entry, state(), guard, context, notify))
       panel.append(tools)
       position(panel, bounds)
       returnButton.focus({ preventScroll: true })
@@ -147,7 +151,7 @@ export function translator(
         const button = control('Explain', () => explain(entry))
         buttons.set(entry, button)
         const tools = el('div', 'tools')
-        tools.append(button, saveButton(entry, state(), guard, notify))
+        tools.append(button, saveButton(entry, state(), guard, context, notify))
         row.append(tools)
         results.append(row)
       }

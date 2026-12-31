@@ -1,29 +1,44 @@
-# Yomix 4.0.0 development verification
+# Yomix 4.0.1 release candidate verification
 
 This evaluation build combines the proposed 3.1, 3.2 and 4.0 milestones in [FEATURES.md](FEATURES.md). It builds on the 3.0 code at `ad9d0bf`. No production distribution or public sync service is part of this build.
+
+## Release decision
+
+**Ready for controlled evaluation. Public distribution remains on hold.** No physical Windows or Android device was attached to the Linux build environment. The signed production builds, native interactions, fluent-language review and production sync deployment below still need verification. Automated tests cover specific scenarios and cannot guarantee the absence of defects.
+
+## Changes since 4.0.0
+
+- Repaired blank vocabulary screens caused by malformed local rows. Valid entries survive. Sync stops when a damaged record could affect a merge. Unreadable local storage requires explicit confirmation before reset. A retry after a failed save can no longer remove a concurrent bookmark.
+- Made Back dismiss the top panel and return focus on mobile. A delayed history event no longer closes the next card. Undo restores all occurrences suppressed by the same mark.
+- Fixed missing prose in nested EPUB markup, caption overlap counting, PDF permission checks, position recovery, and stale OCR responses after a page or region changes.
+- Fixed double counting of identical history at first sync, recovery from interrupted enrollment and rejection of stale updates after retries. The relay keeps a retired random identifier to prevent an erased pairing from being recreated.
+- Rechecked site permission and pause state before extension saves and voice requests. Updated Android speech callbacks and file selection so an old result cannot be delivered to the next document.
 
 ## Automated checks
 
 | Area | Evidence from Linux |
 | --- | --- |
-| Build and core behavior | The production TypeScript and Vite build succeeded. The ten TypeScript test files and the Windows metrics file passed 103 individual tests in total. Three Android metrics tests passed. |
+| Build and core behavior | The production TypeScript and Vite build succeeded. An independent installation from the lockfile reproduced the same web index and standalone HTML byte for byte. The eleven TypeScript test files and the Windows metrics file passed 118 individual tests in total. Three Android metrics tests passed. |
 | Reader | Headless Chromium exercised the 220 ms preview, the one-second threshold, pinning without a duplicate lookup, original copy, touch, keyboard, limits, correction, undo, restoration, quota failures and offline restart. Simulated Japanese voices checked kana, example requests, playback speed, cancellation and missing-voice handling. |
+| Accessibility | axe-core ran 18 scans covering WCAG 2.0 and 2.1 A/AA rules on nine light desktop and nine dark phone layouts. After contrast and control label fixes the scans reported zero violations. Keyboard and emulated touch checks also exercised card focus and nested Back behavior. |
+| Dependencies | The npm lockfile audit and the NuGet check including transitive Windows packages found no published advisories in their configured sources. |
 | Vocabulary | The offline station case saved 間に合った from Chinese and 間に合う from English, searched the same entry three ways after reload, and kept it after deleting one of two collections. Tests covered malformed records, repeated import and older backups. Selection checks covered bank, unknown words and 開冷氣 at the sentence limit. |
 | Immersion | The default profile found a target in each of the 10 English and 8 Traditional Chinese pairs. Tests covered trials, mixed mode, frequency changes, exact polarity, level and mastery exclusions, sentence counts and recovery of the source. |
 | Local files | Chromium exercised synthetic WebM playback, SRT and WebVTT cues, seek and track changes, EPUB reflow and resume, PDF rendering and text, explicit OCR, bubble correction, zoom, rotation and the linked panel in both the web and portable readers. |
-| Sync | Nine integration tests used the SQLite relay and encrypted records. Checks included concurrent edits, retries after lost replies, conflict choices, revocation, offline edits, restoration and erasure. Separate Chromium profiles exercised consent, pairing, an encrypted transfer, collection persistence, shared erasure and isolation of the offline APK origin. |
+| Sync | Eighteen integration tests used the SQLite relay and encrypted records. A separate local HTTP test verified allowed origins, persistent storage and shared erasure after closing and restarting the relay. Checks included concurrent edits, retries after lost replies, conflict choices, revocation, offline edits, restoration and erasure. Separate Chromium profiles exercised consent, pairing, an encrypted transfer, collection persistence, shared erasure and isolation of the offline APK origin. |
 | Android | Both debug packages passed signature and manifest checks, plus Java policy and placement tests. The offline build requests no manifest permissions. The network build requests INTERNET. Chromium ran the web documents extracted from both APKs with simulated app data. |
 | Windows | Cross-built the self-contained x64 shell with .NET 10. The package contains 421 files. Chromium exercised the packaged reader and bridge with simulated Windows messages, including stale placements, speech, save, explanation, consent, revocation and offline use. |
+| Optional providers | All three provider fixtures passed, including rejection of a deliberately unverified reply. Five Python tests passed against the synthetic VoxNexus connector. |
 | Browser extension | The extension fixture exercised the packaged content scripts, synthetic caption tracks, translation, permission changes, comparison, voice requests and phrasebook membership. The installed-extension test skipped because the administrator disabled loading unpacked extensions in this Chromium installation. |
 
-In a local Node.js 24 run, 4,000 warm dictionary sampling operations had a median of 0.0862 ms and a 95th percentile of 0.4892 ms. Peak RSS for the benchmark process was 183.1 MiB. These figures exclude the UI, OS overlays, OCR, models and device power use.
+In a local Node.js 24 run, 4,000 warm dictionary sampling operations had a median of 0.1091 ms and a 95th percentile of 0.3963 ms. Peak RSS for the benchmark process was 182.0 MiB. These figures exclude the UI, OS overlays, OCR, models and device power use.
 
 ## Remaining checks and limitations
 
 - Follow the [device checklist](test/DEVICES.md) on real Windows and Android hardware. Verify system voices in airplane mode, codec support, native overlay placement, screen readers, large text, Back and Escape, real grants, revocation, power saving, energy, latency and memory. The APKs are debug-signed and the desktop executable is unsigned.
 - Fluent Japanese speakers familiar with each source language still need to assess the four comparison sets and 18 exact sentence pairs. Other sentences stay in ordinary mixed or source text. Immersion is available in the prose reader and the browser selection panel. It is separate from captions, manga and book reading.
-- OCR is fallible, especially on stylized and vertical Chinese print. Review the preview before accepting it. PDF column order depends on the document text layer. Subtitle sentence grouping uses timing, punctuation and speaker cues. See [MEDIA.md](MEDIA.md).
-- [Sync](SYNC.md) needs a private HTTPS relay and separate confirmation on both devices. The first merge assumes independent histories. Copies of an earlier backup on both devices may inflate counts. Live deployment and an independent security review remain outstanding.
+- OCR is fallible, especially on stylized and vertical Chinese print. Tesseract emitted unsupported parameter warnings for the Traditional Chinese training data during testing. Review the preview before accepting it. PDF column order depends on the document text layer. Subtitle sentence grouping uses timing, punctuation and speaker cues. See [MEDIA.md](MEDIA.md).
+- [Sync](SYNC.md) needs a private HTTPS relay and separate confirmation on both devices. Matching pre-pair records count once. When older aggregate totals diverge, the user chooses whether the histories share a backup. Older records lack event IDs, so partial historical overlap cannot be determined exactly. Live deployment and an independent security review remain outstanding.
 - Optional large language model weights and live provider accounts were outside this run. Earlier results below apply only to the named 3.0 build.
 
 ---

@@ -78,7 +78,7 @@ try {
   await page.waitForFunction(() => !!navigator.serviceWorker.controller)
   await page.context().setOffline(true)
   await page.screenshot({ path: 'artifacts/reader.png' })
-  await click('Reading languages')
+  await click(/^Reading languages/)
   await click('Traditional Chinese')
   await click('Sample texts')
   await page.getByText('搭錯車了', { exact: true }).click()

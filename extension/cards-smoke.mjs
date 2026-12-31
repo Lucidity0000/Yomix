@@ -19,6 +19,18 @@ export async function checkCards(page) {
     })
   })
   assert.ok((await translate('[contenteditable]')).error)
+  // No reading masked text, even if a script selected it on the page.
+  await page.evaluate(() => (document.querySelector('#air').style.webkitTextSecurity = 'disc'))
+  assert.ok((await translate('#air')).error)
+  await page.evaluate(() => (document.querySelector('#air').style.webkitTextSecurity = ''))
+  const stale = await page.evaluate(async () => {
+    getSelection().selectAllChildren(document.querySelector('#air'))
+    const request = requestOverlay({ translate: true })
+    getSelection().selectAllChildren(document.querySelector('#zh'))
+    return await request
+  })
+  assert.match(stale.error, /selection changed/)
+
   assert.deepEqual(await translate('#air'), {})
   const dialog = page.getByRole('dialog', { name: 'Translate selection' })
   await dialog.getByText('Too easy').waitFor()
@@ -38,10 +50,16 @@ export async function checkCards(page) {
   const why = dialog.locator('summary')
   await why.click()
   assert.match(await dialog.innerText(), /追上了前面的人/)
+  await page.waitForFunction(() => {
+    const card = [...document.documentElement.children]
+      .find((el) => el.shadowRoot)
+      ?.shadowRoot.querySelector('.card')
+    return card && card.getBoundingClientRect().bottom <= innerHeight
+  })
   await why.click()
   await dialog.getByRole('combobox', { name: 'Playback speed' }).selectOption('0.75')
   await button('Listen').click()
-  await dialog.getByText(/No offline Japanese voice/).waitFor()
+  await dialog.getByText(/找不到離線日語語音/).waitFor()
   await button('Play example').click()
   await button('Replay').click()
   await page.waitForFunction(() => voiceRequests.filter((r) => r.type === 'localVoice').length === 3)
@@ -145,6 +163,14 @@ export async function checkCards(page) {
   await token.waitFor()
   assert.match(await panel.locator('small').innerText(), /^1 /)
   await page.evaluate(() => {
+    frames.push(new VTTCue(303, 306, '<v Train>Hello!\n<v Station>Bye.'))
+    cue(2)
+  })
+  assert.match(await panel.innerText(), /Train: .+!\nStation: .+\./)
+  await page.keyboard.down('Alt')
+  assert.match(await panel.innerText(), /Train: Hello!\nStation: Bye\./)
+  await page.keyboard.up('Alt')
+  await page.evaluate(() => {
     track.mode = 'disabled'
   })
   await panel.waitFor({ state: 'hidden' })
@@ -152,8 +178,48 @@ export async function checkCards(page) {
   await page.evaluate(() => getSelection().selectAllChildren(document.querySelector('#en')))
   await button('Translate').click()
   assert.ok((await dialog.locator('.sense').count()) >= 2)
+  // A grant may disappear before onChanged reaches the active content
+  // script. Queued requests must recheck access in the extension worker.
+  const before = await page.evaluate(() => state())
+  const denied = await page.evaluate(async () => {
+    window.granted = false
+    const context = { oneOff: false, grant: true, language: 'en', erase: 0 }
+    const actions = [
+      { type: 'lookup', id: 'station', newPost: true },
+      { type: 'save', id: 'station', ja: '駅' },
+      { type: 'easy', id: 'station', ja: '駅' },
+      { type: 'voice', id: 778, text: 'えき', speed: 1 },
+    ]
+    return Promise.all(actions.map((action) => chrome.runtime.sendMessage({ ...action, context })))
+  })
+  assert.deepEqual(denied, [{ error: true }, { error: true }, { error: true }, false])
+  assert.deepEqual(await page.evaluate(() => state()), before)
+  assert.equal(await page.evaluate(() => voiceRequests.some((r) => r.text === 'えき')), false)
+  await page.evaluate(async () => {
+    window.fullStore = true
+    await permissionRemoved()
+  })
+  await dialog.waitFor({ state: 'hidden' })
+  assert.deepEqual(await page.evaluate(() => scripts), [])
+  await page.evaluate(async () => {
+    window.fullStore = false
+    window.granted = true
+    await chrome.storage.local.set({ grantChanged: 1 })
+  })
+  assert.deepEqual(await translate('#en'), {})
   await page.evaluate(() => document.querySelector('#en').setAttribute('data-private', ''))
   await dialog.waitFor({ state: 'hidden' })
+  const late = await page.evaluate(async () => {
+    document.querySelector('#en').removeAttribute('data-private')
+    const context = { oneOff: true, grant: false, language: 'en', erase: 0 }
+    const queued = () => chrome.runtime.sendMessage({ type: 'lookup', id: 'train', newPost: true, context })
+    await patch({ paused: true })
+    const paused = await queued()
+    await patch({ paused: false, eraseRevision: 1, history: {} })
+    const erased = await queued()
+    return { paused, erased, history: state().history }
+  })
+  assert.deepEqual(late, { paused: { error: true }, erased: { error: true }, history: {} })
   console.log(
     'PASS — extension translation, comparison, offline voice requests, collections, immersion and external captions',
   )

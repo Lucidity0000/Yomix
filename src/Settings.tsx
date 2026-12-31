@@ -496,6 +496,12 @@ export function Settings({
             This permanently erases your learning records on this installation. Reading preferences will stay
             the same.
           </p>
+          {s.sync && (
+            <p>
+              This also removes your local pairing. To delete the shared copy, cancel and choose
+              <strong> Erase shared learning data </strong> in Manage sync first.
+            </p>
+          )}
           <div className="actions">
             <button className="outline" onClick={() => ask(false)}>
               Cancel

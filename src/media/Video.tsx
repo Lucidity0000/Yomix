@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { Passage } from '../Passage'
 import { Count, PickFile, Start, type ViewProps } from './common'
-import { advanceCaption, parseCaptions, type Caption, type Cue } from './captions'
+import { advanceCaption, cueWindow, parseCaptions, type Caption, type Cue } from './captions'
 import { ReadingSession } from './units'
 
 function useTrack(file?: File) {
@@ -109,7 +109,7 @@ function Player({
     const session = new ReadingSession()
     let previous: Caption | undefined
     const rows = (cues ?? []).map((cue, id) => {
-      const caption = advanceCaption(cue, previous, chapters)
+      const caption = advanceCaption(cue, previous, chapters, id)
       previous = caption
       return { id, cue, caption }
     })
@@ -145,7 +145,7 @@ function Player({
     pin(undefined)
     seek(false)
     const el = player.current
-    setTime(el?.currentTime ?? 0)
+    setTime(el?.currentTime ?? cues?.[0]?.start ?? 0)
     if (!el || !cues || !window.VTTCue) return
     if (nativeTrack.current?.el !== el) nativeTrack.current = { el, track: el.addTextTrack('metadata') }
     const track = nativeTrack.current.track
@@ -164,13 +164,12 @@ function Player({
   const jump = (to: number) => {
     pin(undefined)
     invalidate((n) => n + 1)
-    if (player.current) player.current.currentTime = to
+    if (player.current && !error) player.current.currentTime = to
     else setTime(to)
   }
   const current = pinned ?? time
-  const active = seeking ? [] : rows.filter(({ cue }) => cue.start <= current && current < cue.end)
-  const before = rows.filter(({ cue }) => cue.start < current - 0.01).at(-1)
-  const next = rows.find(({ cue }) => cue.start > current + 0.01)
+  const { active: visible, before, next } = cueWindow(rows, current)
+  const active = seeking ? [] : visible
   return (
     <>
       {video && (
@@ -179,7 +178,12 @@ function Player({
           controls
           playsInline
           ref={player}
-          onError={() => fail(true)}
+          onError={() => {
+            fail(true)
+            seek(false)
+            pin(undefined)
+            invalidate((n) => n + 1)
+          }}
           onSeeking={() => {
             seek(true)
             pin(undefined)
@@ -270,7 +274,7 @@ function Player({
                       }}
                       onClose={() => pin(undefined)}
                       resume={
-                        video
+                        video && !error
                           ? () => {
                               pin(undefined)
                               invalidate((n) => n + 1)

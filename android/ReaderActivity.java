@@ -20,7 +20,7 @@ import java.io.IOException;
 
 /** Shared text and picker grants are only used following an explicit user action. */
 public final class ReaderActivity extends Activity {
-    private static final int OPEN_FILE = 4;
+    private int fileRequest;
     private ValueCallback<Uri[]> selectedFile;
     private boolean imageOnly;
     private WebView reader;
@@ -101,17 +101,22 @@ public final class ReaderActivity extends Activity {
     private void enableSpeech(WebView view) {
         closeSpeech();
         WebMessagePort[] channel = view.createWebMessageChannel();
-        speech = channel[0];
-        speech.setWebMessageCallback(new WebMessagePort.WebMessageCallback() {
+        // A WebView provider can create a new Java wrapper for the callback
+        // port. Check the registered channel captured here, not wrapper identity.
+        final WebMessagePort session = channel[0];
+        speech = session;
+        session.setWebMessageCallback(new WebMessagePort.WebMessageCallback() {
             @Override public void onMessage(WebMessagePort port, WebMessage message) {
-                if (speech != port || !resumed) return;
-                if ("stop".equals(message.getData())) { voice.stop(); return; }
+                if (speech != session || !resumed) return;
                 try {
-                    JSONObject request = new JSONObject(message.getData());
+                    String data = message.getData();
+                    if ("stop".equals(data)) { voice.stop(); return; }
+                    JSONObject request = new JSONObject(data);
                     int token = request.getInt("token");
                     voice.play(request.getString("text"), (float)request.getDouble("rate"), ok -> {
-                        if (port == speech && resumed)
-                            port.postMessage(new WebMessage((ok ? "done:" : "error:") + token));
+                        if (speech != session || !resumed) return;
+                        try { session.postMessage(new WebMessage((ok ? "done:" : "error:") + token)); }
+                        catch (IllegalStateException closed) { closeSpeech(); }
                     });
                 } catch (JSONException | RuntimeException ignored) { voice.stop(); }
             }
@@ -145,7 +150,8 @@ public final class ReaderActivity extends Activity {
             imageOnly = accept.contains("image/") || accept.contains(".png") || accept.contains(".jpg");
             boolean media = accept.contains("video/") || accept.contains(".pdf") || accept.contains(".epub")
                 || accept.contains(".srt") || accept.contains(".vtt") || accept.contains("application/pdf")
-                || accept.contains("application/epub+zip") || accept.contains("text/vtt");
+                || accept.contains("application/epub+zip") || accept.contains("text/vtt")
+                || accept.contains("application/x-subrip");
             if (!imageOnly && !media && !accept.contains("text/plain") && !accept.contains("text/csv") && !accept.contains(".txt") && !accept.contains(".gguf") && !accept.contains("octet-stream")) return false;
             selectedFile = callback;
             Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType(imageOnly ? "image/*" : "*/*")
@@ -153,8 +159,11 @@ public final class ReaderActivity extends Activity {
                 .putExtra(Intent.EXTRA_LOCAL_ONLY, true)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             try {
-                startActivityForResult(pick, OPEN_FILE);
-            } catch (ActivityNotFoundException unavailable) {
+                // A new share can replace the document while its picker is
+                // open. Never deliver an earlier grant to a later callback.
+                fileRequest = fileRequest % 65535 + 1;
+                startActivityForResult(pick, fileRequest);
+            } catch (ActivityNotFoundException | SecurityException unavailable) {
                 toast("No file picker is available.");
                 finishFile(null);
             }
@@ -170,7 +179,7 @@ public final class ReaderActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request != OPEN_FILE || selectedFile == null) return;
+        if (request != fileRequest || selectedFile == null) return;
         Uri uri = result == RESULT_OK && data != null ? data.getData() : null;
         try {
             if (uri != null && "content".equals(uri.getScheme())) {

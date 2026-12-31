@@ -1,13 +1,27 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Copy, LaptopMinimalCheck, RefreshCw } from 'lucide-react'
 import { android, change, extension, notify, useData } from '../store'
 import type { Learning } from '../types'
 import { Dialog } from '../ui'
-import { EndedPair, ExpiredPair, pairing, startPair, synchronize, transport } from './client'
+import {
+  EndedPair,
+  ExpiredPair,
+  enroll,
+  pairing,
+  startPair,
+  synchronize,
+  transport,
+  validPair,
+} from './client'
 import { pendingCount, type Conflict, type Decisions, type Pair } from './model'
 
-type Task = 'create' | 'join' | 'check' | 'confirm' | 'sync' | 'disconnect' | 'revoke' | 'erase'
+type Task =
+  'create' | 'join' | 'enroll' | 'forget' | 'check' | 'confirm' | 'sync' | 'disconnect' | 'revoke' | 'erase'
 const danger = {
+  forget: [
+    'Forget pairing',
+    'Remove the pairing from this device and keep your local learning records. This cannot revoke the other device or erase the relay copy. Use your other device for those actions.',
+  ],
   disconnect: [
     'Disconnect',
     'This device keeps its local records and loses access. The other device can erase the encrypted relay copy.',
@@ -25,15 +39,21 @@ const fingerprint = (id?: string) => id?.slice(0, 10)
 
 export function Sync() {
   const state = useData()
-  const pair = state.sync
+  const damaged = useMemo(() => state.sync !== undefined && !validPair(state.sync), [state.sync])
+  const pair = damaged ? undefined : state.sync
+  const identity = damaged ? 'damaged' : JSON.stringify([pair?.device, pair?.peer, pair?.relay])
   const [open, show] = useState(false)
   const [joining, join] = useState(false)
   const [relay, setRelay] = useState('')
   const [code, setCode] = useState('')
-  const [confirm, ask] = useState<keyof typeof danger>()
+  // A confirmation or retry must never affect a new pairing opened in another tab.
+  const [confirmation, setConfirmation] = useState<{ task: keyof typeof danger; identity: string }>()
+  const confirm = confirmation?.identity === identity ? confirmation.task : undefined
+  const ask = (task?: keyof typeof danger) => setConfirmation(task ? { task, identity } : undefined)
   const [busy, working] = useState(false)
   const [error, fail] = useState('')
-  const [retry, setRetry] = useState<Task>()
+  const [retrying, setRetrying] = useState<{ task: Task; device?: string }>()
+  const retry = retrying && retrying.device === pair?.device ? retrying.task : undefined
   const [conflicts, review] = useState<Conflict[]>([])
   const [choices, choose] = useState<Decisions>({})
   const job = useRef<AbortController | null>(null)
@@ -42,13 +62,15 @@ export function Sync() {
     return null
   const active = pair?.stage === 'active'
   const count = pair ? pendingCount(state, pair.base) : 0
-  const status = pair
-    ? active
-      ? 'Paired with ' + fingerprint(pair.peer)
-      : pair.stage === 'ended'
-        ? 'Sharing stopped'
-        : 'Pairing in progress'
-    : 'Off'
+  const status = damaged
+    ? 'Pairing unavailable'
+    : pair
+      ? active
+        ? 'Paired with ' + fingerprint(pair.peer)
+        : pair.stage === 'ended'
+          ? 'Sharing stopped'
+          : 'Pairing in progress'
+      : 'Off'
   const summary = pair && (
     <small>
       Last sync · {pair.last ? new Date(pair.last).toLocaleString() : 'Never'}
@@ -60,7 +82,7 @@ export function Sync() {
 
   function clear() {
     fail('')
-    setRetry(undefined)
+    setRetrying(undefined)
     ask(undefined)
     review([])
     choose({})
@@ -85,8 +107,8 @@ export function Sync() {
     working(true)
     show(true)
     fail('')
-    setRetry(undefined)
-    let expected = pair
+    setRetrying(undefined)
+    let expected = state.sync
     // Store and recheck the exact pre-merge version under the app's write lock.
     // An overlay lookup, local erasure, or another tab can invalidate this request.
     async function save(next?: Pair, incoming?: Learning) {
@@ -111,11 +133,19 @@ export function Sync() {
       expected = next
     }
     try {
-      if (task === 'create' || task === 'join') {
-        await save(await startPair(post, relay, task === 'join' ? code : undefined))
+      if (task === 'forget') {
+        await save(undefined)
+        close()
+        notify('Pairing forgotten on this device')
+      } else if (task === 'create' || task === 'join') {
+        if (damaged || pair) throw Error('Your pairing settings changed. Reopen Sync.')
+        await save(await startPair(post, relay, task === 'join' ? code : undefined, state, save))
         setCode('')
       } else if (pair) {
-        if (task === 'sync') {
+        if (task === 'enroll') {
+          await save(await enroll(post, pair))
+          setCode('')
+        } else if (task === 'sync') {
           const unresolved = await synchronize(post, pair, state, save, choices)
           if (unresolved.length) {
             review(unresolved)
@@ -140,7 +170,7 @@ export function Sync() {
           /* Retry on local storage failure. */
         }
       }
-      if (e instanceof ExpiredPair && pair) {
+      if (e instanceof ExpiredPair && expected) {
         try {
           await save(undefined)
           close()
@@ -155,7 +185,11 @@ export function Sync() {
           ? e.message
           : 'Couldn’t reach the relay. Check your connection.',
       )
-      setRetry(task)
+      const registering = expected?.stage === 'creating' || expected?.stage === 'joining'
+      setRetrying({
+        task: registering && (task === 'create' || task === 'join') ? 'enroll' : task,
+        device: expected?.device,
+      })
     } finally {
       if (job.current === controller) {
         job.current = null
@@ -181,7 +215,7 @@ export function Sync() {
           {active && sync}
           <button className="outline" onClick={() => show(true)}>
             <LaptopMinimalCheck size={16} />
-            {pair ? 'Manage sync' : 'Pair device'}
+            {damaged || pair ? 'Manage sync' : 'Pair device'}
           </button>
         </div>
       ) : (
@@ -206,7 +240,11 @@ export function Sync() {
               </>
             ) : conflicts.length ? (
               <>
-                <p>Both devices edited the same item. Choose which change to keep.</p>
+                <p>
+                  {conflicts[0]?.overlap
+                    ? 'These records were already on both devices before pairing. Choose how to combine them. Later lookups and reviews always add together.'
+                    : 'Both devices edited the same item. Choose which change to keep.'}
+                </p>
                 {conflicts.map((c) => (
                   <div className="stack source-line" key={c.key}>
                     <b>{c.label}</b>
@@ -215,13 +253,15 @@ export function Sync() {
                         aria-pressed={choices[c.key] === 'local'}
                         onClick={() => choose({ ...choices, [c.key]: 'local' })}
                       >
-                        This device · {c.local}
+                        {!c.overlap && 'This device · '}
+                        {c.local}
                       </button>
                       <button
                         aria-pressed={choices[c.key] === 'remote'}
                         onClick={() => choose({ ...choices, [c.key]: 'remote' })}
                       >
-                        Other device · {c.remote}
+                        {!c.overlap && 'Other device · '}
+                        {c.remote}
                       </button>
                     </div>
                   </div>
@@ -232,6 +272,14 @@ export function Sync() {
                   onClick={() => void run('sync')}
                 >
                   Apply choices and sync
+                </button>
+              </>
+            ) : damaged ? (
+              <>
+                <p role="alert">Sync is blocked because stored records are damaged. No data was sent.</p>
+                <small>Check your local learning records before pairing again.</small>
+                <button className="outline" onClick={() => ask('forget')}>
+                  Forget pairing
                 </button>
               </>
             ) : !pair ? (
@@ -245,8 +293,8 @@ export function Sync() {
                   now sends learning records.
                 </small>
                 <small>
-                  <strong>First sync adds both histories.</strong> If both devices contain the same backup,
-                  its lookups and reviews count twice.
+                  Matching histories from the same backup count once. If earlier totals differ, you’ll choose
+                  how to combine them.
                 </small>
                 <div className="tags">
                   <button
@@ -321,7 +369,16 @@ export function Sync() {
                   )}
                   {pair.relay}
                 </div>
-                {pair.stage === 'invite' && !pair.peer ? (
+                {pair.stage === 'creating' || pair.stage === 'joining' ? (
+                  <>
+                    <p>Pairing is unfinished. Retry with the same device ID or cancel the pairing.</p>
+                    {!retry && (
+                      <button className="primary" onClick={() => void run('enroll')}>
+                        Retry pairing
+                      </button>
+                    )}
+                  </>
+                ) : pair.stage === 'invite' && !pair.peer ? (
                   <>
                     <p>
                       On your second device choose Pair device, then Enter code. Keep this code private. It
@@ -371,15 +428,28 @@ export function Sync() {
                   <small>This pairing has ended. Erase the relay copy before pairing again.</small>
                 )}
                 <div className="inline wrap">
-                  <button
-                    className="outline"
-                    onClick={() => {
-                      clear()
-                      ask('disconnect')
-                    }}
-                  >
-                    Disconnect
-                  </button>
+                  {pair.stage !== 'ended' && (
+                    <button
+                      className="outline"
+                      onClick={() => {
+                        clear()
+                        ask('disconnect')
+                      }}
+                    >
+                      Disconnect
+                    </button>
+                  )}
+                  {(pair.stage === 'ended' || retry === 'disconnect') && (
+                    <button
+                      className="outline"
+                      onClick={() => {
+                        clear()
+                        ask('forget')
+                      }}
+                    >
+                      Forget pairing
+                    </button>
+                  )}
                   {active && (
                     <button
                       className="outline danger"
@@ -391,7 +461,7 @@ export function Sync() {
                       Revoke other device
                     </button>
                   )}
-                  {pair.stage !== 'invite' && (
+                  {(active || pair.stage === 'waiting' || pair.stage === 'ended') && (
                     <button
                       className="outline danger"
                       onClick={() => {

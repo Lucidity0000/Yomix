@@ -188,6 +188,24 @@ async function fixture(network) {
   const station = localized.matches.find((m) => m.ja === '間に合った')
   assert.match(station.comparison.clue, /月台/)
   assert.equal(station.comparison.forms[1].meaning, '追上了前面的人')
+  // Simulate another document changing the profile immediately before
+  // the storage event would invalidate the card.
+  const guarded = await engine.evaluate((token) => {
+    const key = 'yomu-v1'
+    const raw = localStorage.getItem(key)
+    const save = () => window.yomuOverlay({ op: 'save', app: 'org.wikipedia', token })
+    try {
+      localStorage.setItem(key, JSON.stringify({ ...JSON.parse(raw ?? '{}'), size: 27 }))
+      const stale = save()
+      localStorage.setItem(key, '[]')
+      const invalid = save()
+      return [stale.ok, invalid.storageError, localStorage.getItem(key)]
+    } finally {
+      if (raw === null) localStorage.removeItem(key)
+      else localStorage.setItem(key, raw)
+    }
+  }, station.token)
+  assert.deepEqual(guarded, [false, true, '[]'])
   const wordsOnly = await run('plan', { rows, profile: { kinds: 'Words' } })
   assert.ok(!wordsOnly.matches.some((m) => m.ja === '間に合った'))
   const first = await run('plan', { rows })

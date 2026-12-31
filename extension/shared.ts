@@ -8,11 +8,43 @@ export function read(): Promise<State> {
       normalizeState((result[key] as Partial<State> | undefined) ?? structuredClone(initialState)),
     )
 }
-export type Action =
+// Capture the permission and learning context when an action is offered.
+// No source text, URL or page offsets travel with it.
+export type ReadingContext = {
+  oneOff: boolean
+  grant: boolean
+  erase: number
+  language: Lang
+}
+
+export async function canAct(state: State, sender: chrome.runtime.MessageSender, context?: ReadingContext) {
+  if (
+    !context ||
+    !sender.url ||
+    sender.frameId !== 0 ||
+    !sender.tab ||
+    sender.tab.incognito ||
+    sender.tab.active === false ||
+    context.erase !== (state.eraseRevision ?? 0) ||
+    context.language !== state.language
+  )
+    return false
+  const url = new URL(sender.url)
+  if (!allowed(state, url, context.oneOff)) return false
+  // An explicit activeTab request works without persistent permission. A
+  // previously granted origin must still be present, including for speech.
+  if (context.oneOff && !context.grant) return true
+  const pattern = url.protocol + '//' + url.hostname + '/*'
+  return !!(await chrome.permissions.getAll()).origins?.includes(pattern)
+}
+
+type LearningAction =
   | { type: 'lookup'; id: string; newPost: boolean; manual?: boolean }
   | { type: 'save'; id: string; ja: string; collection?: string }
   | { type: 'easy'; id: string; ja: string }
   | { type: 'undo'; id: string; date: number }
+export type Action =
+  | (LearningAction & { context: ReadingContext })
   | { type: 'site'; host: string; status: Site['status']; auto?: boolean }
   | { type: 'pause'; paused: boolean }
   | { type: 'language'; lang: Lang }

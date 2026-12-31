@@ -1,6 +1,6 @@
 import type { Context } from '../src/ai/context'
 import type { ModelId } from '../src/ai/models'
-import { allowed, read } from './shared'
+import { allowed, canAct, read, type ReadingContext } from './shared'
 
 export type CheckRequest =
   | { type: 'check'; id: number; model: ModelId; ctx: Context; erase: number; revision: number }
@@ -122,11 +122,18 @@ async function ensureDocument(needed: () => boolean) {
 }
 
 export type VoiceRequest =
-  { type: 'voice'; id: number; text: string; speed: number } | { type: 'quiet'; id: number }
+  | { type: 'voice'; id: number; text: string; speed: number; context: ReadingContext }
+  | { type: 'quiet'; id: number }
 export type LocalVoiceRequest =
   { type: 'localVoice'; id: string; text: string; speed: number } | { type: 'localQuiet'; id: string }
 
 let currentVoice: string | undefined
+export function cancelVoice() {
+  if (currentVoice === undefined) return
+  const id = currentVoice
+  currentVoice = undefined
+  void chrome.runtime.sendMessage({ type: 'localQuiet', id } satisfies LocalVoiceRequest).catch(() => {})
+}
 export async function relayVoice(request: VoiceRequest, sender: chrome.runtime.MessageSender) {
   if (
     !chrome.offscreen ||
@@ -153,12 +160,11 @@ export async function relayVoice(request: VoiceRequest, sender: chrome.runtime.M
     ![0.75, 1, 1.25].includes(speed)
   )
     return false
-  const url = new URL(sender.url)
   currentVoice = id
   try {
-    if (!allowed(await read(), url, true) || currentVoice !== id) return false
+    if (!(await canAct(await read(), sender, request.context)) || currentVoice !== id) return false
     await ensureDocument(() => currentVoice === id)
-    if (!allowed(await read(), url, true) || currentVoice !== id) return false
+    if (!(await canAct(await read(), sender, request.context)) || currentVoice !== id) return false
     return await chrome.runtime.sendMessage({
       type: 'localVoice',
       id,

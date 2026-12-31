@@ -40,10 +40,32 @@ def verify(archive):
     check(archive.testzip() is None, "CRC verification failed")
 
 
+def verify_web_build():
+    # The offline install must cover every asset. Recompute the same digest
+    # used by scripts/offline.mjs so a stale cache manifest fails packaging.
+    service_worker = (dist / "sw.js").read_text()
+    template = (root / "scripts/sw.template.js").read_text()
+    encoded = service_worker.split("const assets = ", 1)[1].splitlines()[0]
+    files = json.loads(encoded)
+    expected = {"./" + p.relative_to(dist).as_posix() for p in dist.rglob("*") if p.is_file()}
+    check(len(files) == len(set(files)) and set(files) == expected - {"./sw.js"},
+          "Offline installation is incomplete")
+    revision = sha256(template.encode())
+    for name in files:
+        revision.update((dist / name).read_bytes())
+    check(template.replace("__FILES__", encoded).replace("__VERSION__", revision.hexdigest()[:15])
+          == service_worker, "Service worker revision does not match packaged assets")
+
+
 def main():
     check(not subprocess.check_output(["git", "status", "--porcelain"], cwd=root),
           "Prepare a clean commit for the source archive first")
+    verify_web_build()
     version = json.loads((root / "package.json").read_text())["version"]
+    check(json.loads((root / "package-lock.json").read_text())["version"] == version,
+          "Wrong package lock version")
+    check(('version:"' + version + '"') in (out / "Yomu-language-review.html").read_text(),
+          "Regenerate the language review for this version")
     extension = out / "Yomu-extension.zip"
     desktop = out / "Yomu-Desktop-x64.zip"
     portable = out / "Yomu-Windows.zip"
@@ -64,7 +86,15 @@ def main():
         manifest = json.loads(z.read("manifest.json"))
         check(manifest["version"] == version and not manifest.get("host_permissions"),
               "Wrong extension version or unexpected host permissions")
-        check("offscreen.js" in z.namelist(), "Missing extension worker")
+        check({"offscreen.js", "worker.js", "wllama-worker.js", "content.js"} <= set(z.namelist()),
+              "Missing extension scripts")
+        # The unpacked extension has its own worker adaptation for Manifest V3.
+        unpacked = root / "dist-extension"
+        paths = {p.relative_to(unpacked).as_posix() for p in unpacked.rglob("*") if p.is_file()}
+        check(paths == set(z.namelist()), "Extension file list changed after packaging")
+        for path in paths:
+            check(z.read(path) == (unpacked / path).read_bytes(), "Extension mismatch " + path)
+        check(z.read("index.html") == (dist / "index.html").read_bytes(), "Extension reader mismatch")
     reader = (out / "Yomu.html").read_bytes()
     with ZipFile(portable) as z:
         check(z.read("Yomu.html") == reader, "Portable reader mismatch")
@@ -77,14 +107,20 @@ def main():
         check(z.read("reader/yomu-extension.zip") == extension.read_bytes(), "Desktop extension mismatch")
         check(z.read("reader/index.html").replace(
             b'<script defer src="./bridge.js"></script>', b'') == reader, "Desktop reader mismatch")
+    for package in (desktop, portable):
+        with ZipFile(package) as z:
+            for path in ("scripts/sync-relay.mjs", "SYNC.md", "MEDIA.md"):
+                check(z.read(path) == (root / path).read_bytes(), "Outdated file " + path)
     for apk in (offline, online):
         with ZipFile(apk) as z:
             page = z.read("assets/index.html")
             check((b'yomu-network' in page) == (apk == online), "Wrong Android network mode")
-            for path in (dist / "assets").iterdir():
-                if path.suffix in {".js", ".css"}:
-                    check(path.name.encode() in page and
-                          z.read("assets/assets/" + path.name) == path.read_bytes(), path.name)
+            for folder in ("assets", "ocr", "wasm"):
+                for path in (dist / folder).iterdir():
+                    if folder == "assets" and path.suffix in {".js", ".css"}:
+                        check(path.name.encode() in page, "Missing Android resource " + path.name)
+                    check(z.read("assets/" + folder + "/" + path.name) == path.read_bytes(),
+                          "Android resource mismatch " + path.name)
     files = [source, web, extension, desktop, portable, offline, online, report,
              out / "Yomu-language-review.html", out / "Yomu-test-articles.apk"]
     evidence = out / "Yomu-testing-kit.zip"

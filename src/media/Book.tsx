@@ -159,8 +159,10 @@ function BookReader({
       className="link"
       onClick={() => {
         if (write(null)) {
+          // Forgetting persistence must not jump a live reader back to the
+          // beginning of the page it opened on.
+          set(position ? location.current : first)
           toggle(false)
-          if (!position) set(first)
         }
       }}
     >
@@ -311,7 +313,7 @@ function PdfPage({
   const image = useRef<HTMLCanvasElement>(null)
   const [text, set] = useState<string>()
   const [error, fail] = useState('')
-  const { scan, result, show, error: scanError, percent, cancel } = useScan(lang)
+  const { scan, result, show, error: scanError, percent, cancel, reviewing } = useScan(lang)
   useEffect(() => {
     let closed = false,
       render: RenderTask | undefined
@@ -327,10 +329,13 @@ function PdfPage({
         render = p.render({ canvas, viewport, annotationMode: 0 })
         await render.promise
         if (closed) return
-        const content = await p.getTextContent({ disableNormalization: true })
-        const source = content.items
-          .map((item) => ('str' in item ? item.str + (item.hasEOL ? '\n' : '') : ''))
-          .join('')
+        // Some PDFs render correctly but have a broken or empty text layer.
+        // The user may explicitly scan that page only after file permissions pass.
+        const content = await p.getTextContent({ disableNormalization: true }).catch(() => null)
+        const source =
+          content?.items
+            .map((item) => ('str' in item ? item.str + (item.hasEOL ? '\n' : '') : ''))
+            .join('') ?? ''
         if (!closed) set(source.trim() ? source : '')
         p.cleanup()
       } catch {
@@ -360,7 +365,7 @@ function PdfPage({
           </>
         ) : (
           <>
-            <p>This page has no text layer. Scan it on this device to read the words.</p>
+            <p>This page has no usable text layer. Scan it on this device to read the words.</p>
             {percent === undefined ? (
               <button className="outline" onClick={() => void scan(image.current!, 'page')}>
                 <ScanText size={17} />
@@ -372,7 +377,7 @@ function PdfPage({
               </button>
             )}
             {scanError && <p role="alert">{scanError}</p>}
-            {result && (
+            {reviewing && (
               <>
                 <textarea
                   rows={7}

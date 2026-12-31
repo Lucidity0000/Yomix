@@ -2,7 +2,7 @@
 
 Learn Japanese while reading English and Taiwanese Traditional Chinese. Tap an underlined Japanese word to see the original, then choose **Explain** for its reading, meaning and an example.
 
-**4.0.0 development build** · [Installation](#distribution) · [Build from source](#build-and-verify) · [Verification](VERIFICATION.md) · [Previous 3.0 release candidate](https://github.com/Lucidity0000/Yomix/releases/tag/v3.0.0-rc.1)
+**4.0.1 release candidate** · [Installation](#distribution) · [Build from source](#build-and-verify) · [Verification](VERIFICATION.md) · [Previous 3.0 release candidate](https://github.com/Lucidity0000/Yomix/releases/tag/v3.0.0-rc.1)
 
 This build combines the three proposed milestones in the [feature specification](FEATURES.md) on top of the [3.0 reader](SPEC.md). Existing app IDs, package filenames and storage keys retain the **Yomu** name. The Android APKs are debug builds and the Windows desktop executable is unsigned. Back up study records before changing installations.
 
@@ -13,7 +13,7 @@ This build combines the three proposed milestones in the [feature specification]
 3. Select a short expression and choose **Translate**. Try **bank** in English for multiple senses or **開冷氣** in Traditional Chinese. Only an explicit **Explain** on the selection records a lookup in its own reading unit.
 4. Paste **I made it in time for the train.** in English with the default profile. Tap the highlight and choose **Try this sentence**. Tap the Japanese sentence for the source. **Overlay settings → Immersion → Occasional sentences** lets you choose 10%, 25% or 50% for this passage. Choose **Mixed** to switch back. Only exact matches from the small bilingual set qualify.
 5. Choose **Open file** for a local video with SRT or WebVTT captions, a manga image or an EPUB or PDF. See [Reading local files](MEDIA.md) for navigation, OCR, supported formats and local resume positions.
-6. For optional two-device sync, see [Sync setup](SYNC.md). You need a private HTTPS relay. Both devices confirm pairing and the reader presses **Sync now** to exchange encrypted study records. Copies of the same backup on both devices can cause duplicate counts on first sync.
+6. For optional two-device sync, see [Sync setup](SYNC.md). You need a private HTTPS relay. Both devices confirm pairing and the reader presses **Sync now** to exchange encrypted study records. The first sync counts matching pre-pair records once. For differing older totals, choose whether the histories started with a shared backup or were separate.
 
 ## Start reading
 
@@ -70,7 +70,8 @@ For a local release candidate, build the Android fixture with `python3 android/b
 ### Tests
 
 - `npm test` covers all 15 ranges, sentence counters, inflection and sense scope, preferences, grammar, recall, scheduling, the lexicon, corrections, model prompts, request cancellation, alignment, backups and Windows measurement aggregation.
-- `npm run test:ui` covers keyboard, mouse and touch interactions, counting, offline restart and recovery, sharing, lessons, tutor consent and follow-ups, OCR, responsive layout and the extension. Chat API replies and Chrome extension APIs are fixtures. The portable file is served as a single offline document. The suite includes backup and import, listening with simulated voices, phrasebook search, sentence trials, local media, two-profile sync, the benchmark dialog and the offline review kit. Run `node test/media.mjs --portable` separately to check media in the standalone file.
+- `npm run test:ui` covers keyboard, mouse and touch interactions, counting, offline restart and recovery, sharing, lessons, tutor consent and follow-ups, OCR, responsive layout and the extension. Chat API replies and Chrome extension APIs are fixtures. The portable file is served as a single offline document. The suite includes backup and import, listening with simulated voices, phrasebook search, sentence trials, local media, two-profile sync, multi-tab write recovery, nested Back navigation, 18 automated accessibility scans, the benchmark dialog and the offline review kit. Run `node test/media.mjs --portable` separately to check media in the standalone file.
+- `npm run test:relay` opens an ephemeral loopback listener and a temporary SQLite database. It tests origin checks, transfer, persistence through a restart and shared erasure. It needs no production credentials.
 - `npm run test:model` runs a real Qwen install, offline reload, generation, automatic checking, pause, deletion and history test. Provide the exact Qwen release in `artifacts/models/qwen.gguf` or set `MODEL_FILE`. See [model instructions](MODELS.md).
 - `node extension/installed.mjs` runs an isolated installation test if the browser allows unpacked extensions. A skip leaves installation unverified.
 - `node test/local-model.mjs --portable` tests offline model use in the portable reader. For Hy-MT3 or authorized PLaMo weights see [offline translator tests](test/TRANSLATORS.md).

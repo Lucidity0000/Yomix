@@ -1,5 +1,18 @@
 import type { Learning } from '../types'
-import { empty, mergeChanges, pendingCount, snapshot, type Decisions, type Pair } from './model'
+import {
+  empty,
+  mergeChanges,
+  pendingCount,
+  snapshot,
+  startingBase,
+  startingRecords,
+  checkedRecords,
+  type StartingRecords,
+  startingHistory,
+  checkHistory,
+  type Decisions,
+  type Pair,
+} from './model'
 
 const text = new TextEncoder()
 const random = (n: number) => crypto.getRandomValues(new Uint8Array(n))
@@ -36,7 +49,7 @@ async function keys(code: string) {
 function cipher(iv: Uint8Array<ArrayBuffer>, room: string, revision: number) {
   return { name: 'AES-GCM', iv, additionalData: text.encode(room + '/' + revision) }
 }
-type Wire = { applied: [string, string]; data: Learning }
+type Wire = { applied: [string, string]; data: Learning; initial?: StartingRecords }
 async function seal(key: CryptoKey, room: string, rev: number, wire: Wire) {
   const iv = random(12)
   const bytes = await crypto.subtle.encrypt(cipher(iv, room, rev), key, text.encode(JSON.stringify(wire)))
@@ -55,14 +68,18 @@ async function open(key: CryptoKey, room: string, rev: number, payload: unknown)
       key,
       bytes.subarray(12),
     )
-    const { data, applied } = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(clear))
+    const { data, applied, initial } = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(clear))
     if (
       !Array.isArray(applied) ||
       applied.length !== 2 ||
       !applied.every((id) => id === '' || identifier(id))
     )
       throw Error()
-    return { applied: [applied[0], applied[1]], data: snapshot(data) }
+    if (!applied[0] && !applied[1]) throw Error()
+    const learning = snapshot(data)
+    const prior = initial === undefined ? undefined : checkedRecords(initial)
+    if (prior) checkHistory(prior.history, learning.history)
+    return { applied: [applied[0], applied[1]], data: learning, initial: prior }
   } catch {
     throw Error('Couldn’t verify the shared records. Your local learning data is unchanged.')
   }
@@ -84,6 +101,58 @@ function endpoint(address: string) {
     /* Show the same guidance for malformed addresses. */
   }
   throw Error('Enter the HTTPS origin of your Yomix relay.')
+}
+
+const canonical = (value: unknown) => identifier(value) && encode(decode(value)) === value
+const deviceId = async (token: string) =>
+  encode(new Uint8Array(await crypto.subtle.digest('SHA-256', text.encode(token))))
+
+// Treat installation data as untrusted, including records read from an older
+// app version. Never use unknown objects as identifiers in a relay request.
+export function validPair(pair: Pair): boolean {
+  try {
+    if (
+      !pair ||
+      pair.quarantined ||
+      typeof pair.relay !== 'string' ||
+      endpoint(pair.relay) !== pair.relay ||
+      !canonical(pair.token) ||
+      !canonical(pair.code) ||
+      !canonical(pair.device) ||
+      (pair.peer !== undefined && (!canonical(pair.peer) || pair.peer === pair.device)) ||
+      !(pair.side === 0 || pair.side === 1) ||
+      !Number.isSafeInteger(pair.revision) ||
+      pair.revision < 0 ||
+      (pair.last !== undefined &&
+        (!Number.isSafeInteger(pair.last) || pair.last < 0 || pair.last > 8640000000000000))
+    )
+      return false
+    if (
+      pair.side === 0
+        ? !['creating', 'invite', 'active', 'ended'].includes(pair.stage)
+        : !['joining', 'waiting', 'active', 'ended'].includes(pair.stage)
+    )
+      return false
+    if (['waiting', 'active', 'ended'].includes(pair.stage) && !pair.peer) return false
+    if (['creating', 'joining'].includes(pair.stage) && pair.peer) return false
+    if ((pair.revision || pair.last !== undefined) && !pair.base) return false
+    if (pair.base !== undefined) snapshot(pair.base)
+    if (pair.initial !== undefined) snapshot(pair.initial)
+    if (pair.pending !== undefined) {
+      const { id, local, seen } = pair.pending
+      if (!canonical(id) || (seen !== undefined && (!Number.isSafeInteger(seen) || seen < pair.revision)))
+        return false
+      snapshot(local)
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+async function checkedKeys(pair: Pair) {
+  if (!validPair(pair) || pair.device !== (await deviceId(pair.token)))
+    throw Error('This pairing is damaged. Forget it on this device and pair again.')
+  return keys(pair.code)
 }
 
 type Reply = { ticket?: string; peer?: string; revision?: number; payload?: string | null }
@@ -115,27 +184,41 @@ export function transport(signal?: AbortSignal): Post {
   }
 }
 
-// Neither onboarding operation has access to learning records. Authentication
-// tokens are distinct from the code and sent only to the chosen HTTPS origin.
-export async function startPair(post: Post, address: string, invitation?: string): Promise<Pair> {
+// Checkpoint enrollment locally before contacting the relay. A lost reply must
+// be retried with the same credentials, even after a reload.
+export async function startPair(
+  post: Post,
+  address: string,
+  invitation?: string,
+  local: Learning = empty,
+  checkpoint?: (pair: Pair) => Promise<void>,
+): Promise<Pair> {
   const relay = endpoint(address)
   const join = invitation !== undefined
   const code = join ? invitation.trim() : encode(random(32))
-  const { room, gate } = await keys(code)
+  if (!canonical(code)) throw Error('Enter the complete pairing code from the first device.')
   const token = encode(random(32))
-  const device = encode(new Uint8Array(await crypto.subtle.digest('SHA-256', text.encode(token))))
-  const { peer } = await post(relay, { op: join ? 'join' : 'create', room, gate, token })
-  if (join && !identifier(peer)) throw Error('No pairing request found.')
-  return {
+  const pair: Pair = {
     relay,
     token,
-    device,
     code,
+    device: await deviceId(token),
     side: join ? 1 : 0,
-    peer: join ? peer : undefined,
     revision: 0,
-    stage: join ? 'waiting' : 'invite',
+    stage: join ? 'joining' : 'creating',
+    initial: snapshot(local),
   }
+  await checkpoint?.(pair)
+  return enroll(post, pair)
+}
+
+export async function enroll(post: Post, pair: Pair): Promise<Pair> {
+  if (pair.stage !== 'joining' && pair.stage !== 'creating') throw Error('Start pairing again.')
+  const join = pair.stage === 'joining'
+  const { room, gate } = await checkedKeys(pair)
+  const { peer } = await post(pair.relay, { op: join ? 'join' : 'create', room, gate, token: pair.token })
+  if (join && (!canonical(peer) || peer === pair.device)) throw Error('No pairing request found.')
+  return { ...pair, peer: join ? peer : undefined, stage: join ? 'waiting' : 'invite' }
 }
 
 export async function pairing(
@@ -145,10 +228,13 @@ export async function pairing(
 ) {
   if (op === 'confirm' && (pair.stage !== 'invite' || !pair.peer || pair.side !== 0))
     throw Error('Check the device before confirming.')
-  const { room } = await keys(pair.code)
+  if ((op === 'check' && pair.stage !== 'invite') || (op === 'revoke' && pair.stage !== 'active'))
+    throw Error('The pairing has changed.')
+  const { room } = await checkedKeys(pair)
   const { peer } = await post(endpoint(pair.relay), { op, room, token: pair.token, peer: pair.peer })
   if (op === 'check') {
-    if (!identifier(peer)) throw Error('Waiting for the second device to enter the code.')
+    if (!canonical(peer) || peer === pair.device)
+      throw Error('Waiting for the second device to enter the code.')
     return { ...pair, peer }
   }
   if (op === 'confirm') return { ...pair, stage: 'active' as const }
@@ -166,7 +252,11 @@ export async function synchronize(
 ) {
   if (!pair.peer || (pair.stage !== 'waiting' && pair.stage !== 'active'))
     throw Error('Pair both devices first.')
-  const { room, key } = await keys(pair.code)
+  const { room, key } = await checkedKeys(pair)
+  const here = snapshot(local)
+  const initial = pair.initial === undefined ? undefined : snapshot(pair.initial)
+  if (initial) checkHistory(initial.history, here.history)
+  if (pair.base) checkHistory(pair.base.history, here.history)
   const address = endpoint(pair.relay)
   const auth = { room, token: pair.token }
   // Always check the grant and revision before sending any queued changes.
@@ -174,31 +264,68 @@ export async function synchronize(
   if (
     typeof revision !== 'number' ||
     !Number.isSafeInteger(revision) ||
-    revision < pair.revision ||
+    revision < (pair.pending?.seen ?? pair.revision) ||
     revision < 0 ||
     !identifier(ticket)
   )
     throw Error('The relay returned an older or invalid version.')
   const remote = await open(key, room, revision, payload)
-  const base =
-    pair.pending && remote.applied[pair.side] === pair.pending.id ? pair.pending.local : (pair.base ?? empty)
-  const here = snapshot(local)
-  const { data, conflicts } = mergeChanges(base, here, remote.data, choices)
+  const acknowledged = pair.pending && remote.applied[pair.side] === pair.pending.id
+  const base = acknowledged ? pair.pending!.local : (pair.base ?? empty)
+  const peerHasWritten = !!remote.applied[1 - pair.side]
+  let mergeBase = base
+  if (pair.last === undefined && !acknowledged && peerHasWritten) {
+    const { common, conflict } = startingHistory(
+      initial?.history ?? here.history,
+      remote.initial?.history ?? remote.data.history,
+      'history:' + pair.device + ':' + revision,
+      choices,
+    )
+    if (conflict) return [conflict]
+    const shared =
+      initial && remote.initial && !pendingCount(base)
+        ? startingBase(initial, remote.initial, here, remote.data)
+        : base
+    mergeBase = { ...shared, history: { ...base.history, ...common } }
+  }
+  const { data, conflicts } = mergeChanges(mergeBase, here, remote.data, choices)
   if (conflicts.length) return conflicts
   let next = revision
-  if (pendingCount(data, remote.data)) {
+  const removedAtStart =
+    initial &&
+    (Object.keys(initial.saved).length ||
+      Object.keys(initial.easy).length ||
+      Object.keys(initial.collections ?? {}).length)
+  if (pendingCount(data, remote.data) || (!revision && removedAtStart)) {
     const id = encode(random(32))
     remote.applied[pair.side] = id
-    const payload = await seal(key, room, revision + 1, { applied: remote.applied, data })
+    // Retain the first writer's starting counts until the peer contributes.
+    // Updated counts alone cannot distinguish a shared backup from new edits.
+    const starting = peerHasWritten ? undefined : (remote.initial ?? startingRecords(initial ?? empty))
+    const payload = await seal(key, room, revision + 1, { applied: remote.applied, data, initial: starting })
+    if (payload.length > 6 * 1024 * 1024 - 512) throw Error('The shared records exceed the relay limit.')
     // Write-ahead marker first. If the relay commits but its reply is lost,
     // the next read sees this ID and adds only subsequent local increments.
-    await commit({ ...pair, base, pending: { id, local: here } })
+    await commit({
+      ...pair,
+      base,
+      pending: { id, local: here, seen: revision },
+      ...(acknowledged ? { initial: empty } : {}),
+    })
     const response = await post(address, { op: 'write', ...auth, revision, payload, ticket })
     next++
     if (response.revision !== next) throw Error('The relay did not acknowledge this version.')
   }
   await commit(
-    { ...pair, base: data, stage: 'active', revision: next, pending: undefined, last: Date.now() },
+    {
+      ...pair,
+      base: data,
+      stage: 'active',
+      revision: next,
+      pending: undefined,
+      initial: undefined,
+      last: Date.now(),
+    },
     data,
   )
   return []

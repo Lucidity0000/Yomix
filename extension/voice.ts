@@ -42,9 +42,13 @@ export function voice(request: LocalVoiceRequest, reply: (value: boolean) => voi
     }
   }
   playing = { id: request.id, finish }
-  if (synth && !synth.getVoices().length) {
-    synth.addEventListener('voiceschanged', start)
-    timer = window.setTimeout(start, 700)
-  } else start()
+  try {
+    if (synth && !synth.getVoices().length) {
+      synth.addEventListener('voiceschanged', start)
+      timer = window.setTimeout(start, 700)
+    } else start()
+  } catch {
+    finish(false)
+  }
   return true
 }

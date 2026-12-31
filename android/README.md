@@ -1,6 +1,6 @@
 # Yomu for Android
 
-These development builds use version 4.0.0 (code 5), require Android 8.0 or later with an up-to-date Android System WebView, and target API 34.
+These development builds use version 4.0.1 (code 6), require Android 8.0 or later with an up-to-date Android System WebView, and target API 34.
 
 | Build                              | Android package                 | Network access                                                                                                          |
 | ---------------------------------- | ------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |

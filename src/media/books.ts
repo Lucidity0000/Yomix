@@ -1,4 +1,4 @@
-import { strFromU8, unzipSync } from 'fflate'
+import { unzipSync } from 'fflate'
 import type { PDFDocumentProxy, PDFDocumentLoadingTask, PDFWorker } from 'pdfjs-dist'
 import { assetURL } from '../assets'
 
@@ -11,7 +11,11 @@ const unsupported = 'This layout isn’t supported. Choose an EPUB with reflowab
 
 function xml(data: Uint8Array | undefined) {
   if (!data) throw new Error(unsupported)
-  const source = strFromU8(data)
+  // XML permits UTF-8 and both byte orders of UTF-16. Fail closed on
+  // undecodable text rather than silently replacing characters.
+  const encoding =
+    data[0] === 0xff || data[1] === 0 ? 'utf-16le' : data[0] === 0xfe || data[0] === 0 ? 'utf-16be' : 'utf-8'
+  const source = new TextDecoder(encoding, { fatal: true }).decode(data)
   // XML documents stay detached. No markup, external entities, links, images
   // or styles from the archive can enter the reader.
   if (/<!ENTITY/i.test(source)) throw new Error(unsupported)
@@ -51,6 +55,31 @@ function paginate(text: string) {
   return runs
 }
 
+// Iterating only leaf block elements loses text directly inside a wrapper
+// before and after a nested paragraph. Visit text nodes in source order,
+// coalescing inline markup without separating words or repeating subtrees.
+function* proseBlocks(body: Element) {
+  const walker = body.ownerDocument.createTreeWalker(
+    body,
+    NodeFilter.SHOW_TEXT | NodeFilter.SHOW_CDATA_SECTION,
+  )
+  let block: Element | undefined
+  let text = ''
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const next =
+      node.parentElement?.closest(
+        'p,h1,h2,h3,h4,h5,h6,li,pre,blockquote,div,section,article,figcaption,dt,dd,td,th',
+      ) ?? body
+    if (block !== next) {
+      if (block && text.trim()) yield { node: block, text: text.trim() }
+      block = next
+      text = ''
+    }
+    text += node.nodeValue
+  }
+  if (block && text.trim()) yield { node: block, text: text.trim() }
+}
+
 export function readEpub(bytes: Uint8Array): BookData {
   let size = 0,
     items = 0
@@ -79,6 +108,8 @@ export function readEpub(bytes: Uint8Array): BookData {
   if (spine.length > 4096) throw new Error(unsupported)
   for (const item of spine) {
     if (item.getAttribute('linear') === 'no') continue
+    if (item.getAttribute('properties')?.split(/\s+/).includes('rendition:layout-pre-paginated'))
+      throw new Error(unsupported)
     const href = manifest.get(item.getAttribute('idref') ?? '')
     if (!href) throw new Error(unsupported)
     const data = files[pathFor(root, href)]
@@ -86,7 +117,9 @@ export function readEpub(bytes: Uint8Array): BookData {
     if (spineBytes > 32 * 1024 * 1024) throw new Error(unsupported)
     const doc = xml(data)
     doc
-      .querySelectorAll('head,script,style,svg,form,iframe,object,video,audio,[hidden],rt,rp')
+      .querySelectorAll(
+        'head,script,style,svg,form,iframe,object,video,audio,template,noscript,[hidden],rt,rp',
+      )
       .forEach((n) => n.remove())
     doc.querySelectorAll('br').forEach((n) => n.replaceWith('\n'))
     const body = doc.querySelector('body')
@@ -95,15 +128,10 @@ export function readEpub(bytes: Uint8Array): BookData {
     const title =
       body.querySelector('h1,h2,h3')?.textContent?.trim().slice(0, 100) || 'Chapter ' + (chapter + 1)
     const start = pages.length
-    const blocks = [...body.querySelectorAll('p,h1,h2,h3,h4,h5,h6,li,pre,blockquote,div')].filter(
-      (e) => !e.querySelector('p,h1,h2,h3,h4,h5,h6,li,pre,blockquote,div'),
-    )
     const hasHeading = !!body.querySelector('h1,h2,h3,h4,h5,h6')
     const sections = new Map<Element, number>()
     let section = 0
-    for (const node of blocks.length ? blocks : [body]) {
-      const text = node.textContent?.trim()
-      if (!text) continue
+    for (const { node, text } of proseBlocks(body)) {
       const ancestor = node.closest('section,article')
       if (ancestor && !sections.has(ancestor)) sections.set(ancestor, sections.size)
       if (node.matches('h1,h2,h3,h4,h5,h6') || !hasHeading) section++
@@ -134,15 +162,39 @@ async function outline(pdf: PDFDocumentProxy) {
   return chapters.sort((a, b) => a.page - b.page)
 }
 
+// The portable edition uses object URLs. Re-importing the PDF library from
+// a new URL for every book leaks one module instance per open document.
+let pdfLibrary: Promise<typeof import('pdfjs-dist')> | undefined
+function library() {
+  if (!pdfLibrary) {
+    const path = assetURL('ocr/pdf.js', 'text/javascript')
+    pdfLibrary = import(/* @vite-ignore */ path)
+      .catch((error) => {
+        pdfLibrary = undefined
+        throw error
+      })
+      .finally(() => {
+        if (path.startsWith('blob:')) URL.revokeObjectURL(path)
+      })
+  }
+  return pdfLibrary
+}
 export function pdfLoader() {
   let task: PDFDocumentLoadingTask | undefined
   let worker: Worker | undefined, pdfWorker: PDFWorker | undefined
   let closed = false
-  const paths = ['ocr/pdf.js', 'ocr/pdf.worker.js'].map((path) => assetURL(path, 'text/javascript'))
+  let path = ''
   async function load(data: Uint8Array): Promise<BookData> {
-    const lib: typeof import('pdfjs-dist') = await import(/* @vite-ignore */ paths[0])
+    const lib = await library()
     if (closed) throw new Error('Closed')
-    worker = new Worker(paths[1], { type: 'module' })
+    path = assetURL('ocr/pdf.worker.js', 'text/javascript')
+    worker = new Worker(path, { type: 'module' })
+    // A failed worker import never resolves the PDF.js document promise.
+    const unavailable = new Promise<never>((_, reject) => {
+      worker!.addEventListener('error', () => reject(new Error('Unable to start the local PDF reader.')), {
+        once: true,
+      })
+    })
     pdfWorker = lib.PDFWorker.create({ port: worker })
     task = lib.getDocument({
       data,
@@ -155,23 +207,44 @@ export function pdfLoader() {
       disableAutoFetch: true,
     })
     try {
-      const pdf = await task.promise
-      const permissions = await pdf.getPermissions()
-      if (permissions && !permissions.has(lib.PermissionFlag.COPY)) throw new Error('Protected')
-      return { pdf, total: pdf.numPages, chapters: await outline(pdf).catch(() => []) }
-    } catch {
+      const pdf = await Promise.race([task.promise, unavailable])
+      if (closed || pdf.isPureXfa || pdf.numPages < 1) throw new Error(unsupported)
+      const permissions = await Promise.race([pdf.getPermissions(), unavailable])
+      if (closed || (permissions && !permissions.has(lib.PermissionFlag.COPY))) throw new Error('Protected')
+      return {
+        pdf,
+        total: pdf.numPages,
+        chapters: await Promise.race([outline(pdf), unavailable]).catch(() => []),
+      }
+    } catch (e) {
+      if (e instanceof Error && e.message === unsupported) throw e
       throw new Error('This PDF is protected or unreadable. Choose an unprotected PDF with copying enabled.')
     }
   }
   function close() {
+    if (closed) return
     closed = true
-    // Terminating the owned worker also discards its parser and decoded pages.
-    void task?.destroy().catch(() => {})
-    pdfWorker?.destroy()
-    worker?.terminate()
-    paths.forEach((path) => {
-      if (path.startsWith('blob:')) URL.revokeObjectURL(path)
-    })
+    if (path.startsWith('blob:')) URL.revokeObjectURL(path)
+    // The transport must finish removing the document's loaded fonts and
+    // page cache before we terminate its worker. Still close a failed worker.
+    const terminate = () => {
+      worker?.terminate()
+      worker = undefined
+      pdfWorker?.destroy()
+      pdfWorker = undefined
+    }
+    if (!task) {
+      terminate()
+      return
+    }
+    const fallback = window.setTimeout(terminate, 1500)
+    void task
+      .destroy()
+      .catch(() => {})
+      .finally(() => {
+        clearTimeout(fallback)
+        terminate()
+      })
   }
   return { load, close }
 }

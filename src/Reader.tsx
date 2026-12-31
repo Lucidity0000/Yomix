@@ -377,10 +377,12 @@ export function Reader({
   }, [clear])
   useEffect(() => {
     const cancel = () => clearTimeout(hovering.current)
+    window.addEventListener('blur', cancel)
     window.addEventListener('scroll', cancel, true)
     document.addEventListener('visibilitychange', cancel)
     return () => {
       clear()
+      window.removeEventListener('blur', cancel)
       window.removeEventListener('scroll', cancel, true)
       document.removeEventListener('visibilitychange', cancel)
     }
@@ -806,7 +808,7 @@ export function Reader({
             <button
               className="plain reveal"
               title={'Hold ' + s.shortcut + ' to reveal all originals'}
-              aria-label="Hold to reveal all originals"
+              aria-description="Hold to see the originals, then release to restore your reading mix."
               aria-pressed={reveal}
               {...holdProps(hold)}
             >
@@ -966,7 +968,7 @@ export function Reader({
                   <button
                     className="vocab"
                     title={'Explain ' + m.entry.ja}
-                    aria-label={'Explain ' + m.entry.ja}
+
                     onClick={(e) => pin(m, e.currentTarget)}
                   >
                     <span className="jp-row">

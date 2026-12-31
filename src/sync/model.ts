@@ -10,15 +10,17 @@ export interface Pair {
   device: string
   peer?: string
   side: 0 | 1
-  stage: 'invite' | 'waiting' | 'active' | 'ended'
+  stage: 'creating' | 'joining' | 'invite' | 'waiting' | 'active' | 'ended'
+  quarantined?: boolean
+  initial?: Learning
   revision: number
   base?: Learning
-  pending?: { id: string; local: Learning }
+  pending?: { id: string; local: Learning; seen?: number }
   last?: number
 }
 
 export type Decisions = Record<string, 'local' | 'remote'>
-export type Conflict = { key: string; label: string; local: string; remote: string }
+export type Conflict = { overlap?: boolean; key: string; label: string; local: string; remote: string }
 
 export const empty: Learning = { history: {}, saved: {}, easy: {}, wishlist: [], forms: {}, collections: {} }
 // The backup codec is the single allowlist for fields, IDs, forms and limits.
@@ -51,14 +53,104 @@ function members(before: string[] = [], here: string[] = [], there: string[] = [
   )
 }
 
+// Keep only the identity of pre-existing collections. Deleted names and
+// wishlist terms don't belong in the first writer's encrypted metadata.
+export type StartingRecords = Pick<Learning, 'history' | 'easy' | 'saved'> & { groups: string[] }
+export function startingRecords(data: Learning): StartingRecords {
+  return {
+    history: data.history,
+    easy: data.easy,
+    saved: data.saved,
+    groups: Object.keys(data.collections ?? {}),
+  }
+}
+export function checkedRecords(input: StartingRecords): StartingRecords {
+  if (
+    !Array.isArray(input.groups) ||
+    input.groups.some(
+      (id) => typeof id !== 'string' || !/^[a-z0-9_-]{1,80}$/i.test(id) || id in Object.prototype,
+    )
+  )
+    throw Error('Invalid starting collection.')
+  const { history, saved, easy } = snapshot({
+    ...empty,
+    history: input.history,
+    saved: input.saved,
+    easy: input.easy,
+  })
+  return { history, saved, easy, groups: input.groups }
+}
+
+// If a reader removed something between pairing and first sync, use the
+// shared starting identity to distinguish a removal from a new item.
+export function startingBase(local: Learning, peer: StartingRecords, here: Learning, there: Learning) {
+  const shared: Learning = { ...empty, easy: {}, saved: {}, collections: {} }
+  for (const [id, mark] of Object.entries(local.easy)) if (same(mark, peer.easy[id])) shared.easy[id] = mark
+  for (const [id, date] of Object.entries(local.saved)) if (date === peer.saved[id]) shared.saved[id] = date
+  for (const id of peer.groups) {
+    const prior = local.collections?.[id]
+    if (prior && (!here.collections?.[id] || !there.collections?.[id])) shared.collections![id] = prior
+  }
+  return shared
+}
+
+// Identical records already on both devices at pairing are a shared baseline.
+// Never infer overlap from later timestamps or equality of current counts.
+// Different pre-pair aggregates have no event IDs, so ask for their provenance.
+export function startingHistory(
+  local: Learning['history'],
+  remote: Learning['history'],
+  key: string,
+  choices: Decisions,
+) {
+  const common: Learning['history'] = {}
+  let ambiguous = 0
+  for (const [id, a] of Object.entries(local)) {
+    const b = remote[id]
+    if (!b) continue
+    if (same(a, b)) {
+      common[id] = a
+      continue
+    }
+    ambiguous++
+    if (choices[key] === 'local') {
+      common[id] = {
+        ...a,
+        count: Math.min(a.count, b.count),
+        posts: Math.min(a.posts, b.posts),
+        reviews: Math.min(a.reviews ?? 0, b.reviews ?? 0),
+      }
+    }
+  }
+  const conflict: Conflict | undefined =
+    ambiguous && !choices[key]
+      ? {
+          overlap: true,
+          key,
+          label: 'Earlier history overlaps for ' + ambiguous + (ambiguous === 1 ? ' item' : ' items'),
+          local: 'Shared backup · Keep higher totals',
+          remote: 'Separate histories · Add both totals',
+        }
+      : undefined
+  return { common, conflict }
+}
+
+export function checkHistory(before: Learning['history'], current: Learning['history']) {
+  for (const [id, h] of Object.entries(before)) {
+    const next = current[id]
+    if (!next || next.count < h.count || next.posts < h.posts || (next.reviews ?? 0) < (h.reviews ?? 0))
+      throw Error('History is incomplete. Check each device before pairing again.')
+  }
+}
+
 function history(
   before: HistoryItem | undefined,
   here: HistoryItem | undefined,
   there: HistoryItem | undefined,
 ) {
-  if (before && (!here || !there || here.count < before.count || there.count < before.count))
-    throw Error('History is incomplete. Disconnect and check each device before pairing again.')
   if (!here || !there) return here || there
+  if (same(here, before)) return there
+  if (same(there, before)) return here
   // Independent lookups and reviews on both devices are additive. A lookup
   // never cancels a review performed while the other device was offline.
   const reviews = (here.reviews ?? 0) + (there.reviews ?? 0) - (before?.reviews ?? 0)
@@ -80,6 +172,8 @@ function history(
 }
 
 export function mergeChanges(base: Learning, here: Learning, there: Learning, decisions: Decisions = {}) {
+  checkHistory(base.history, here.history)
+  checkHistory(base.history, there.history)
   const out: Learning = {
     saved: {},
     easy: {},

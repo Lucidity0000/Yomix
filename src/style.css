@@ -3,7 +3,7 @@
   color: #19243a;
   --ink: #19243a;
   --sub: #536278;
-  --muted: #69788e;
+  --muted: #5c6a80;
   --border: #dfe5ed;
   --rule: #e9edf2;
   --bg: #f5f7fa;
@@ -36,7 +36,7 @@
   --bg: #101620;
   --paper: #1b2433;
   --soft: #242f41;
-  --primary: #4676e8;
+  --primary: #3968d6;
   --accent: #91b6ff;
   --tint: #24395a;
   --outline: #38588c;
@@ -516,6 +516,7 @@ kbd {
   line-height: 2;
 }
 .word {
+  transition: none;
   font:
     600 0.96em/1.48 'Noto Sans CJK JP',
     'Yu Gothic',
@@ -532,6 +533,7 @@ kbd {
 }
 .word.current,
 .word:hover:not(:disabled) {
+  color: var(--ink);
   background: var(--outline);
 }
 .word.flipped,

@@ -152,7 +152,10 @@ export function AddToCollection({ entry }: { entry: Entry }) {
           <input
             type="checkbox"
             checked={g.ids.includes(entry.id)}
-            onChange={() => void change((s) => membership(s, entry, id))}
+            onChange={(event) => {
+              const include = event.currentTarget.checked
+              void change((s) => membership(s, entry, id, include))
+            }}
           />
           {g.name}
         </label>
@@ -165,7 +168,7 @@ export function AddToCollection({ entry }: { entry: Entry }) {
           New collection
         </button>
       )}
-      {saved[entry.id] && !stored?.includes(entry.ja) && (
+      {Object.hasOwn(saved, entry.id) && !stored?.includes(entry.ja) && (
         <button className="link" onClick={() => void change((s) => saveForm(s, entry))}>
           <Check size={16} /> Save form {entry.ja}
         </button>

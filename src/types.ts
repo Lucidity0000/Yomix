@@ -1,4 +1,5 @@
 import { isModel, type ModelId } from './ai/registry'
+import { normalizeLearning } from './localLearning'
 export type Lang = 'en' | 'zh'
 export type Level = 'N5' | 'N4' | 'N3' | 'N2' | 'N1'
 export const levels: Level[] = ['N5', 'N4', 'N3', 'N2', 'N1']
@@ -142,7 +143,7 @@ function preferences(value: Partial<Preferences> | undefined, defaults: Preferen
 }
 // Normalize old or partial records at each storage boundary. Never widen an
 // inverted range left by an earlier adaptive suggestion.
-export function normalizeState(value?: Partial<State> | null): State {
+export function normalizeState(value?: Partial<State> | null, onRepair?: () => void): State {
   const s = { ...initialState, ...value }
   if (s.overlayModel && !isModel(s.overlayModel)) s.overlayModel = null
   s.overlayCacheRevision = positive(s.overlayCacheRevision) ? s.overlayCacheRevision : 0
@@ -168,10 +169,10 @@ export function normalizeState(value?: Partial<State> | null): State {
       }
       s.sites[host] = { status, profile: partial }
     }
-  s.wishlist = strings(s.wishlist)
-  if (!record(s.history)) s.history = {}
-  if (!record(s.saved)) s.saved = {}
-  if (!record(s.easy)) s.easy = {}
+  if (normalizeLearning(s)) {
+    if (s.sync) s.sync = { ...s.sync, quarantined: true }
+    onRepair?.()
+  }
   if (!['zh', 'en'].includes(s.language)) s.language = initialState.language
   if (!['zh', 'en', 'source'].includes(s.explainLang)) s.explainLang = initialState.explainLang
   if (typeof s.shortcut !== 'string' || !s.shortcut) s.shortcut = initialState.shortcut

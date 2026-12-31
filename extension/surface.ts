@@ -64,10 +64,22 @@ export function selectedText() {
   const node = range.commonAncestorContainer
   const parent = node instanceof Element ? node : node.parentElement
   if (!parent || parent.closest(skip) || parent.getRootNode() !== document) return ''
-  // Check the entire selection before retrieving its content. Editable fields
-  // nested between two ordinary paragraphs make the whole range ineligible.
-  for (const field of parent.querySelectorAll(skip)) if (range.intersectsNode(field)) return ''
-  if (parent instanceof HTMLElement && parent.isContentEditable) return ''
+  // Check visibility before retrieving any content, including selections made
+  // programmatically and fields nested between two eligible paragraphs.
+  function readable(element: Element) {
+    return (
+      !(element instanceof HTMLElement && element.isContentEditable) &&
+      element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) &&
+      getComputedStyle(element).getPropertyValue('-webkit-text-security') === 'none'
+    )
+  }
+  if (!readable(parent)) return ''
+  const fields = document.createTreeWalker(parent, NodeFilter.SHOW_ELEMENT, {
+    acceptNode: (field) =>
+      range.intersectsNode(field) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT,
+  })
+  for (let field = fields.nextNode(); field instanceof Element; field = fields.nextNode())
+    if (field.matches(skip) || !readable(field)) return ''
   const value = selection.toString()
   return value.length <= 30000 && !restricted(value) ? value : ''
 }
@@ -135,10 +147,16 @@ function clip(parent: Element) {
   }
   return bounds
 }
-function hitLine(node: Text, r: DOMRect) {
+function hitLine(node: Text, r: DOMRect, overlay?: Element) {
   for (const ratio of [0.05, 0.5, 0.95]) {
-    if (document.elementFromPoint(r.left + r.width * ratio, r.top + r.height / 2) !== node.parentElement)
-      return false
+    const x = r.left + r.width * ratio
+    const y = r.top + r.height / 2
+    // An expanded comparison can cover its own anchor on a narrow screen.
+    // Keep checking for intervening host elements under our overlay.
+    const hit = overlay
+      ? document.elementsFromPoint(x, y).find((element) => element !== overlay)
+      : document.elementFromPoint(x, y)
+    if (hit !== node.parentElement) return false
   }
   return true
 }
@@ -254,7 +272,7 @@ export function visibleParagraphs() {
   return [...paragraphs.values()].filter(({ text }) => !restricted(text))
 }
 
-export function placement(node: Text, start: number, end: number, japanese: string) {
+export function placement(node: Text, start: number, end: number, japanese: string, overlay?: Element) {
   if (
     !node.isConnected ||
     !node.parentElement ||
@@ -269,7 +287,7 @@ export function placement(node: Text, start: number, end: number, japanese: stri
   if (rects.length !== 1 || !inView(rects[0])) return null
   const rect = rects[0]
   // Keep the original if the replacement is wrapped, occluded or too small.
-  if (!hitLine(node, rect)) return null
+  if (!hitLine(node, rect, overlay)) return null
   const font = Math.min(
     parseFloat(getComputedStyle(node.parentElement!).fontSize),
     rect.height * 0.82,

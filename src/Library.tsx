@@ -72,7 +72,7 @@ export function WordCollection({ view }: { view: View }) {
     }
   const now = Date.now()
   const all = unique.filter(
-    (e) => browse || (due ? !s.easy[e.id] && s.history[e.id]?.due <= now : when(e.id)),
+    (e) => browse || (due ? !s.easy[e.id] && s.history[e.id]?.due <= now : when(e.id) !== undefined),
   )
   const items = all
     .filter(
