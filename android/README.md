@@ -37,6 +37,8 @@ Android measures spans first. Only eligible, visible text that fits a label goes
 
 With **Battery saver** on, the overlay uses the dictionary. **Auto** follows Android power saving and switches to the dictionary at 20% charge or less while unplugged. On Android 10 and later, reported moderate or higher thermal stress also forces dictionary mode, even if battery saver is off.
 
+The overlay starts its WebView on demand. After leaving an approved app, the service releases the idle WebView after about two minutes, or earlier under memory pressure. The next approved view may take a moment to start. Hiding the main reader also releases its idle model so the overlay has more memory available.
+
 ## Limits and privacy
 
 The overlay uses Android's accessibility service and its own accessibility windows. It never takes screenshots, injects input or alters host content. Neither APK requests storage, general overlay or package-query permissions. The reader and service share preferences and learning data locally within the installation.

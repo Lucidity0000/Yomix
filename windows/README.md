@@ -31,6 +31,8 @@ The desktop toolbar reports pending local checks. Before queuing a check, Yomu v
 
 Automatic overlays use only the chosen on-device model. They never send passages to cloud translation, a local server or the VoxNexus connector. A separate engine selection in the reader applies to reader tools. See Translation guide.md for model sizes, terms and limitations.
 
+The desktop overlay shares the reader’s dictionary and model runtime. Minimizing Yomu with desktop access paused or no active approvals asks WebView2 to use less memory where the runtime supports it. An active overlay can continue checking phrases while the reader is minimized.
+
 ## Scope
 
 This integration uses Windows UI Automation in the foreground app. It requires a focused, explicitly read-only TextPattern, valid character offsets and visible screen coordinates. It skips editable fields, links and embedded controls, recognized sensitive titles and processes, protected windows and spans without reliable placement. It does not inject input, change the document, monitor the clipboard or capture the screen. Only grant permission for public reading. Heuristics cannot recognize all private content. Never grant access to private messages, finance apps or documents containing confidential information.

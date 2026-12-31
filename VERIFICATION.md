@@ -6,6 +6,54 @@ This evaluation build combines the proposed 3.1, 3.2 and 4.0 milestones in [FEAT
 
 **Ready for controlled evaluation. Public distribution remains on hold.** No physical Windows or Android device was attached to the Linux build environment. The signed production builds, native interactions, fluent-language review and production sync deployment below still need verification. Automated tests cover specific scenarios and cannot guarantee the absence of defects.
 
+## Memory and reading performance
+
+The comparison starts at [`fec6239`](https://github.com/Lucidity0000/Yomix/commit/fec623909f975653d1bf9f2c527025dfda3b0fa0), which already includes the daily reading fixes below. The updated measurements use [`fe7348e`](https://github.com/Lucidity0000/Yomix/commit/fe7348e532e52a4ce5a5d3c1e6ee188fd5e80a4e). Both builds used the same production settings, sample texts, Chromium 156.0.8078.79 and test script. Values are median MiB over three fresh Chromium profiles on Linux.
+
+| Reading stage | Before | Updated | Reduction |
+| --- | ---: | ---: | ---: |
+| Extension without grant | 8.08 | 3.37 | 58% |
+| Extension reading | 16.07 | 5.66 | 65% |
+| Extension hidden 61 s | 16.07 | 4.37 | 73% |
+| English reader | 19.08 | 7.39 | 61% |
+| Both languages | 22.55 | 8.58 | 62% |
+| Dictionary search | 24.85 | 11.08 | 55% |
+| Back to reading | 24.88 | 8.66 | 65% |
+| 5,000-cue track | 30.46 | 9.88 | 68% |
+| After closing video | 25.21 | 9.12 | 64% |
+| 900-paragraph article | 28.26 | 11.56 | 59% |
+| After replacing article | 26.28 | 10.23 | 61% |
+| Reader hidden 61 s | 26.31 | 8.47 | 68% |
+| Reader with 5,000 saved words | 20.07 | 8.16 | 59% |
+| 5,000 saved words | 20.46 | 9.24 | 55% |
+| 5,000-word history search | 22.81 | 10.18 | 55% |
+| After vocabulary | 22.92 | 9.25 | 60% |
+
+`test/memory.mjs` measures the main JavaScript heap plus backing storage after two animation frames and forced garbage collection. The extension fixture runs the packaged content script with simulated Chrome permissions. The hidden-tab checks simulate 61 seconds in the background and verify that highlights return. These measurements exclude native memory, other processes, worker heaps and peak allocations. Device RAM and battery use need separate measurements.
+
+The reader retains the current highlights when it releases reusable lookups. A long scroll keeps visible checks running, cancels checks that leave the screen and delays replacements until scrolling stops. Long articles update in groups by source position. Their text remains selectable, including original wording across paragraph breaks.
+
+In a separate Node 24.22.3 test, keeping 5,000 one-highlight passages added 11.42 MiB before and 1.92 MiB after the change (83% less). This is the median of three runs measuring heap and ArrayBuffer growth after garbage collection, with dictionary matching already warm.
+
+### On-device models
+
+| Wllama CPU buffer | Before | Updated |
+| --- | ---: | ---: |
+| Qwen compute | 9.70 MiB | 2.43 MiB |
+| Qwen key and value cache | 18 MiB | 18 MiB |
+| Hy-MT3 compute | 14.39 MiB | 3.57 MiB |
+| Hy-MT3 key and value cache | 96 MiB | 64 MiB |
+
+These sizes come from the runtime logs for the pinned GGUF files with one CPU thread. Model buffers were 403.20 MiB for Qwen and 1,281.11 MiB for Hy-MT3. The weights still dominate memory use. Changing the batch sizes and translator context limits does not shrink the model files.
+
+In a paired diagnostic using Qwen, the same 100 examples, prompt, temperature and sampling seed produced identical verification decisions with and without early rejection. Checking the streamed text reduced nonempty output chunks from 304 to 125. An incomplete match never authorizes a replacement. The reader still checks the final form, register, study preferences and exclusions before showing a translation.
+
+In the offline Qwen device check, 17 of 100 examples matched the vetted form and 83 stayed unverified. No incorrect substitutions or request errors were recorded. A second pass reused the cached results. This measures how often this particular model meets the strict wording check on a small travel and daily reading sample. It does not establish general translation accuracy.
+
+### Reproducing the measurements
+
+Run `npm ci`, `npm run build` and `npm run benchmark:memory` with Node 24 and Chromium available. Use `CHROMIUM_PATH` to select the same executable across runs. To compare an older build, set `YOMU_DIST` and `YOMU_EXTENSION_DIST` to its built directories when running `node --import tsx test/memory.mjs`. Run `node --expose-gc --import tsx /path/to/updated/scripts/session-memory.mjs` from each checkout to measure its session code. [The device checklist](test/DEVICES.md) covers repeat visits and full checks with local models.
+
 ## Daily reading fixes since `5b61e8c`
 
 - **Language** — The dictionary distinguishes 悪くない from 悪い and 気にしないで from 気にする. Chromium checked the Japanese form, kana, meaning and separately labeled base for all 37 entries without a standalone headword in both Saved and History, with English and Traditional Chinese explanations. Context checks leave uncertain uses of “row”, “bow”, “a little”, 粉絲 and 好熱心 intact. These fixtures cover specific errors. They do not measure translation accuracy in general.

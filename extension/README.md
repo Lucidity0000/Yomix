@@ -37,6 +37,8 @@ The default overlay uses the offline dictionary. To check automatic replacements
 
 The extension sends only the candidate phrase and nearby sentence context to a private extension document on this device. Context is limited to 94 characters on either side. No site can access that document. The checker uses a packaged WebAssembly worker and an installed model. It never sends automatic reading text to an external translator. An unverified, ambiguous or failed check leaves the original text on screen. A model can disagree with a correct translation. Battery saver uses the dictionary, and manual selections always use the dictionary. Choose **Clear translation cache** to discard past decisions.
 
+The private extension document loads inference code on the first model check. Speech playback works without loading that code. Background tabs release reusable dictionary lookups after about a minute and rebuild them when needed.
+
 ## Scope and privacy
 
 The extension uses temporary active-tab access for a requested selection. Automatic mode requires both a browser host grant and an enabled site profile. Browser grants apply to a protocol and hostname across all ports. Settings are keyed by hostname. No page text, URLs, screenshots or source offsets are saved in learning records. The extension requires no network service.
