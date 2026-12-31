@@ -111,6 +111,9 @@ function Board({
     ctx.translate(c.width / 2, c.height / 2)
     ctx.rotate((rotation * Math.PI) / 2)
     ctx.drawImage(bitmap, -width / 2, -height / 2)
+    return () => {
+      c.width = 0
+    }
   }, [rotation, bitmap])
   function point(e: PointerEvent) {
     const rect = e.currentTarget.getBoundingClientRect()
@@ -261,6 +264,7 @@ function Board({
                     className="icon"
                     aria-label="Remove bubble"
                     onClick={() => {
+                      session.forgetRun('bubble-' + current.id)
                       const rest = bubbles.filter((b) => b !== current)
                       set(rest)
                       select(rest[0]?.id)

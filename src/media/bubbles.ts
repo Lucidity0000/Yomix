@@ -46,7 +46,9 @@ export function detect(bitmap: ImageBitmap) {
   const c = canvas(bitmap.width * scale, bitmap.height * scale)
   const { width, height } = c.canvas
   c.drawImage(bitmap, 0, 0, width, height)
-  return enclosed(ink(c), width, height)
+  const pixels = ink(c)
+  c.canvas.width = 0
+  return enclosed(pixels, width, height)
 }
 export function enclosed(dark: Uint8Array, width: number, height: number) {
   const visited = dark.slice()
@@ -128,7 +130,10 @@ export function crop(bitmap: ImageBitmap, box: Box, vertical: boolean) {
     context.canvas.width,
     context.canvas.height,
   )
-  return vertical ? horizontal(context) : context.canvas
+  if (!vertical) return context.canvas
+  const result = horizontal(context)
+  if (result !== context.canvas) context.canvas.width = 0
+  return result
 }
 
 // Tesseract's installed chi_tra model reads horizontal lines. For clearly

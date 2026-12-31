@@ -2,13 +2,14 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { Passage } from '../Passage'
 import { Count, PickFile, Start, useLanguageHint, type ViewProps } from './common'
-import { advanceCaption, cueWindow, parseCaptions, type Caption, type Cue } from './captions'
+import { captionReader, chapterAt, cueBlock, cueEnds, cueWindow, parseCaptions, type Cue } from './captions'
 import { captionLanguages } from './source'
 import { ReadingSession } from './units'
 
 function useTrack(file?: File) {
   const [result, set] = useState<{ file: File; cues: Cue[]; error?: string }>()
   useEffect(() => {
+    set(undefined)
     if (!file) return
     let stale = false
     async function load(file: File) {
@@ -33,6 +34,63 @@ function format(t: number) {
   return [Math.floor(t / 3600), Math.floor(t / 60) % 60, Math.floor(t % 60)]
     .map((n) => String(n).padStart(2, '0'))
     .join(':')
+}
+
+// Keep the native select usable on phones even for a 50,000-cue track.
+// Each range is a direct jump. The second control retains exact cue times.
+function CuePicker({
+  cues,
+  current,
+  nearby,
+  jump,
+  chapters = false,
+}: {
+  cues: Cue[]
+  current?: number
+  nearby?: number
+  jump: (time: number) => void
+  chapters?: boolean
+}) {
+  const size = 250
+  const start = Math.floor((current ?? nearby ?? 0) / size) * size
+  const label = chapters ? 'Caption chapter' : 'Subtitle'
+  const select = (e: React.ChangeEvent<HTMLSelectElement>) => jump(cues[Number(e.target.value)].start)
+  const ranges = useMemo(
+    () =>
+      Array.from({ length: Math.ceil(cues.length / size) }, (_, n) => {
+        const i = n * size
+        return (
+          <option key={i} value={i}>
+            {i + 1}–{Math.min(cues.length, i + size)} · {format(cues[i].start)}
+          </option>
+        )
+      }),
+    [cues],
+  )
+  const options = useMemo(
+    () =>
+      cues.slice(start, start + size).map((cue, i) => (
+        <option key={start + i} value={start + i}>
+          {chapters ? cue.text : start + i + 1 + ' · ' + format(cue.start)}
+        </option>
+      )),
+    [cues, start, chapters],
+  )
+  return (
+    <>
+      {ranges.length > 1 && (
+        <select aria-label={label + ' range'} value={start} onChange={select}>
+          {ranges}
+        </select>
+      )}
+      <select aria-label={label} value={current ?? ''} onChange={select}>
+        <option disabled value="">
+          {chapters ? 'Chapters' : 'Jump to subtitle'}
+        </option>
+        {options}
+      </select>
+    </>
+  )
 }
 
 export function Video(props: ViewProps) {
@@ -108,29 +166,14 @@ function Player({
   const [seeking, seek] = useState(false)
   const [error, fail] = useState(false)
   const [pinned, pin] = useState<number>()
-  const [session, rows] = useMemo(() => {
-    const session = new ReadingSession()
-    let previous: Caption | undefined
-    const rows = (cues ?? []).map((cue, id) => {
-      const caption = advanceCaption(cue, previous, chapters, id)
-      previous = caption
-      return { id, cue, caption }
-    })
-    return [session, rows] as const
-  }, [video, cues, chapters])
+  const session = useMemo(() => new ReadingSession(), [video, cues, chapters])
+  const rows = useMemo(() => (cues ?? []).map((cue, id) => ({ id, cue })), [cues])
+  const caption = useMemo(() => captionReader(cues ?? [], chapters), [cues, chapters])
   const languages = useMemo(
     () => captionLanguages(cues ?? [], lang, autoLanguage),
     [cues, lang, autoLanguage],
   )
-  const options = useMemo(
-    () =>
-      rows.map(({ id, cue }) => (
-        <option key={id} value={id}>
-          {id + 1} · {format(cue.start)}
-        </option>
-      )),
-    [rows],
-  )
+  const ends = useMemo(() => cueEnds(cues ?? []), [cues])
   // Native cuechange follows the media clock, including high playback rates.
   // Leave the track hidden so only the reversible captions are displayed.
   useEffect(() => {
@@ -157,17 +200,50 @@ function Player({
     if (nativeTrack.current?.el !== el) nativeTrack.current = { el, track: el.addTextTrack('metadata') }
     const track = nativeTrack.current.track
     track.mode = 'hidden'
-    const indicators = cues.map((cue) => new VTTCue(cue.start, cue.end, ''))
-    indicators.forEach((cue) => track.addCue(cue))
+    const indicators = new Map<number, VTTCue>()
+    let from = -1
+    function sync() {
+      const now = el!.currentTime
+      const { active, next } = cueWindow(rows, now, ends)
+      const start = Math.floor((next?.id ?? rows.length) / cueBlock) * cueBlock
+      if (start === from) return
+      from = start
+      // Preserve already active long-running cues across block boundaries.
+      // Include the previous block for small backward seeks within this block.
+      const wanted = new Set(active.map((row) => row.id))
+      for (let i = Math.max(0, from - cueBlock); i < Math.min(rows.length, from + 2 * cueBlock); i++)
+        wanted.add(i)
+      for (const [id, indicator] of indicators)
+        if (!wanted.has(id)) {
+          track.removeCue(indicator)
+          indicators.delete(id)
+        }
+      for (const id of wanted) {
+        if (indicators.has(id)) continue
+        const cue = rows[id].cue
+        const indicator = new VTTCue(cue.start, cue.end, '')
+        indicators.set(id, indicator)
+        track.addCue(indicator)
+      }
+    }
+    const seeked = () => {
+      from = -1
+      sync()
+    }
+    sync()
+    el.addEventListener('seeked', seeked)
     track.oncuechange = () => {
-      if (!el.seeking) setTime(el.currentTime)
+      if (el.seeking) return
+      sync()
+      setTime(el.currentTime)
     }
     return () => {
+      el.removeEventListener('seeked', seeked)
       track.oncuechange = null
-      for (const cue of Array.from(track.cues ?? [])) track.removeCue(cue)
+      for (const cue of indicators.values()) track.removeCue(cue)
       track.mode = 'disabled'
     }
-  }, [session, cues])
+  }, [session, cues, rows, ends])
   const jump = (to: number) => {
     pin(undefined)
     invalidate((n) => n + 1)
@@ -175,12 +251,13 @@ function Player({
     else setTime(to)
   }
   const current = pinned ?? time
-  const { active: visible, before, next } = cueWindow(rows, current)
+  const { active: visible, before, next } = cueWindow(rows, current, ends)
+  const chapter = chapters && chapterAt(chapters, current)
   const active = seeking
     ? []
-    : visible.map(({ id, cue, caption }) => ({
+    : visible.map(({ id, cue }) => ({
         id,
-        unit: session.run(cue.text, languages.forCue(cue), 'cue-' + id, '', caption),
+        unit: session.run(cue.text, languages.forCue(cue), 'cue-' + id, '', caption(id)),
       }))
   useLanguageHint(onLanguage, rows.length ? (active[0]?.unit.lang ?? languages.track) : undefined)
   return (
@@ -231,16 +308,12 @@ function Player({
               >
                 <ChevronLeft />
               </button>
-              <select
-                aria-label="Subtitle"
-                value={active[0]?.id ?? ''}
-                onChange={(e) => jump(rows[Number(e.target.value)].cue.start)}
-              >
-                <option disabled value="">
-                  Jump to subtitle
-                </option>
-                {options}
-              </select>
+              <CuePicker
+                cues={cues!}
+                current={active.at(-1)?.id}
+                nearby={next?.id ?? before?.id}
+                jump={jump}
+              />
               <button
                 className="icon"
                 aria-label="Next subtitle"
@@ -249,22 +322,7 @@ function Player({
               >
                 <ChevronRight />
               </button>
-              {!!chapters?.length && (
-                <select
-                  aria-label="Caption chapter"
-                  value={chapters.findIndex((c) => c.start <= current && current < c.end)}
-                  onChange={(e) => jump(chapters[Number(e.target.value)].start)}
-                >
-                  <option disabled value={-1}>
-                    Chapters
-                  </option>
-                  {chapters.map((c, i) => (
-                    <option key={i} value={i}>
-                      {c.text}
-                    </option>
-                  ))}
-                </select>
-              )}
+              {!!chapters?.length && <CuePicker cues={chapters} current={chapter} jump={jump} chapters />}
             </div>
             <small>
               {format(current)} · {rows.length} cues

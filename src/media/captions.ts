@@ -60,18 +60,34 @@ export function parseCaptions(source: string): Cue[] {
   return cues
 }
 
+// Starts are sorted but ends are not. A cue can span many shorter ones.
+// Track the latest end in each block so seeking skips expired groups.
+export const cueBlock = 128
+export function cueEnds(cues: Cue[]) {
+  const ends = new Float64Array(Math.ceil(cues.length / cueBlock))
+  cues.forEach(({ end }, i) => {
+    const block = Math.floor(i / cueBlock)
+    ends[block] = Math.max(ends[block], end)
+  })
+  return ends
+}
+
 // A timestamp can fall in the middle of an existing cue or in a gap.
 // Previous always navigates to an earlier start, never back to the cue
 // the viewer already has on screen.
-export function cueWindow<T extends { cue: Cue }>(rows: T[], time: number) {
+export function cueWindow<T extends { cue: Cue }>(rows: T[], time: number, ends?: Float64Array) {
   const active: T[] = []
   let before: T | undefined, next: T | undefined
-  for (const row of rows) {
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]
     if (row.cue.start > time) {
       next = row
       break
     }
-    if (row.cue.end > time) active.push(row)
+    if (ends && i % cueBlock === 0 && ends[i / cueBlock] <= time) {
+      i = Math.min(i + cueBlock, rows.length) - 1
+      if (!active.length) before = rows[i]
+    } else if (row.cue.end > time) active.push(row)
     else if (!active.length) before = row
   }
   return { active, before, next }
@@ -84,6 +100,38 @@ export function partAt(caption: Caption, offset: number) {
   return caption.parts.find((part) => part.end > offset) ?? caption.parts[caption.parts.length - 1]
 }
 
+// A sentence can continue across several cues or blocks. Retain just the
+// predecessor at each visited block boundary and a small working set.
+export function captionReader(cues: Cue[], chapters: Cue[] = []) {
+  const boundaries = new Map<number, Caption>()
+  const recent = new Map<number, Caption>()
+  return (index: number) => {
+    const hit = recent.get(index)
+    if (hit) return hit
+    let from = index
+    while (from > 0 && !recent.has(from - 1) && !boundaries.has(from)) from--
+    let previous = recent.get(from - 1) ?? boundaries.get(from)
+    for (let i = from; i <= index; i++) {
+      previous = advanceCaption(cues[i], previous, chapters, i)
+      if ((i + 1) % cueBlock === 0) boundaries.set(i + 1, previous)
+      if (i > index - cueBlock) recent.set(i, previous)
+    }
+    while (recent.size > cueBlock) recent.delete(recent.keys().next().value!)
+    return previous!
+  }
+}
+
+export function chapterAt(chapters: Cue[], time: number) {
+  let low = 0,
+    high = chapters.length
+  while (low < high) {
+    const mid = (low + high) >>> 1
+    if (chapters[mid].start <= time) low = mid + 1
+    else high = mid
+  }
+  return low && time < chapters[low - 1].end ? low - 1 : undefined
+}
+
 export function advanceCaption(cue: Cue, previous?: Caption, chapters: Cue[] = [], ordinal = 0): Caption {
   const { text, start, end } = cue
   const speaker = text.match(/^\s*(?:[-–—]\s*)?([^\n:：]{1,40})[:：]/)?.[1] ?? ''
@@ -94,16 +142,8 @@ export function advanceCaption(cue: Cue, previous?: Caption, chapters: Cue[] = [
     !/^\s*[-–—]\s/.test(text) &&
     (!speaker || speaker === previous.speaker)
   const last = continued && previous.parts[previous.parts.length - 1]
-  // Chapters are sorted by parseCaptions. Binary search avoids a full
-  // chapter scan for every cue in a long track.
-  let low = 0,
-    high = chapters.length
-  while (low < high) {
-    const mid = (low + high) >>> 1
-    if (chapters[mid].start <= start) low = mid + 1
-    else high = mid
-  }
-  const chapter = low && start < chapters[low - 1].end ? chapters[low - 1] : undefined
+  const index = chapterAt(chapters, start)
+  const chapter = index === undefined ? undefined : chapters[index]
   const section = chapter ? 'chapter-' + chapter.start : 'segment-' + Math.floor(start / 300)
   const parts: Part[] = []
   let from = 0

@@ -19,6 +19,7 @@ p.on('request', (r) => {
   if (r.url().includes('untrusted.invalid')) errors.push(r.url())
 })
 p.setDefaultTimeout(6500)
+p.setDefaultNavigationTimeout(30000)
 const btn = (name) => p.getByRole('button', { name, exact: true })
 const open = async (name) => {
   await btn('Open file').click()
@@ -62,7 +63,8 @@ try {
   } else {
     await p.goto(url)
     if (!process.argv.includes('--dev')) {
-      await p.waitForFunction(() => !!navigator.serviceWorker.controller)
+      // The first installation caches the entire OCR and model runtime.
+      await p.waitForFunction(() => !!navigator.serviceWorker.controller, undefined, { timeout: 30000 })
     }
   }
   if (!process.argv.includes('--dev')) await context.setOffline(true)
@@ -102,6 +104,25 @@ try {
     .getByText(/2 sentences explained/)
     .first()
     .waitFor()
+  const stamp = (n) => '00:0' + Math.floor(n / 1000) + '.' + String(n % 1000).padStart(3, '0')
+  const manyCues = Buffer.from(
+    'WEBVTT\n\n' +
+      Array.from(
+        { length: 751 },
+        (_, i) => stamp(i * 2) + ' --> ' + stamp(i * 2 + 2) + '\nCue ' + i + '.',
+      ).join('\n\n'),
+  )
+  await load('Change subtitles', 'long.vtt', 'text/vtt', manyCues)
+  const range = p.getByLabel('Subtitle range', { exact: true })
+  const picker = p.getByLabel('Subtitle', { exact: true })
+  await range.selectOption('500')
+  await picker.selectOption('510')
+  await p.locator('.media-cues').getByText(/510\./).waitFor()
+  assert.equal(await picker.locator('option').count(), 251)
+  await range.selectOption('750')
+  await p.locator('.media-cues').getByText(/750\./).waitFor()
+  await btn('Previous subtitle').click()
+  await p.locator('.media-cues').getByText(/749\./).waitFor()
   await load(
     'Change subtitles',
     'again.vtt',
@@ -141,6 +162,28 @@ try {
   assert.ok(await p.locator('video').evaluate((el) => el.paused))
   await btn('Resume').click()
   await p.waitForFunction(() => !document.querySelector('video').paused)
+  await p.locator('video').evaluate((el) => el.pause())
+  await load('Change subtitles', 'many.vtt', 'text/vtt', manyCues)
+  await range.waitFor()
+  for (const time of [1.021, 0.071, 0.631]) {
+    await p.locator('video').evaluate((el, t) => {
+      el.currentTime = t
+    }, time)
+    await p.waitForFunction(() => !document.querySelector('video').seeking)
+    const count = await p.locator('video').evaluate((el) => el.textTracks[0].cues.length)
+    assert.ok(count > 0 && count <= 384, 'bounded number of native cues')
+    await p
+      .locator('.media-cues')
+      .getByText(new RegExp('\\b' + Math.floor(time * 500) + '\\.'))
+      .waitFor()
+  }
+  await load(
+    'Change subtitles',
+    'single.vtt',
+    'text/vtt',
+    Buffer.from('WEBVTT\n\n00:00.000 --> 00:08.000\nDone.'),
+  )
+  await p.waitForFunction(() => document.querySelector('video').textTracks[0].cues?.length === 1)
   await btn('Close Video subtitles').click()
   console.log('✓ Local video, pause/resume, split subtitles, seek and track change')
   await open('Book mode')
@@ -161,14 +204,35 @@ try {
   await btn('Larger text').click()
   await p.keyboard.press('Escape')
   await wait('1 sentence explained')
-  await btn('Close Book mode').click()
+  // Close in the same turn as the scroll, before the deferred save can run.
+  const lastRatio = await btn('Close Book mode').evaluate((button) => {
+    const el = document.querySelector('.book-page')
+    const height = el.scrollHeight - el.clientHeight
+    el.scrollTop = height * 0.75
+    el.dispatchEvent(new Event('scroll'))
+    button.click()
+    return el.scrollTop / height
+  })
+  await p.locator('.book-page').waitFor({ state: 'detached' })
+  const savedRatio = await p.evaluate(() => {
+    const k = Object.keys(localStorage).find((k) => k.startsWith('yomu-book-'))
+    return JSON.parse(localStorage.getItem(k)).ratio
+  })
+  assert.ok(lastRatio > 0.7 && Math.abs(savedRatio - lastRatio) < 0.01)
   await open('Book mode')
   await load('Open book', 'test.epub', 'application/epub+zip', epub)
   await btn('Resume reading').click()
   await wait('0 sentences explained')
   assert.equal(await p.getByLabel('Page number').inputValue(), '2')
   assert.ok(await p.locator('.book-page').evaluate((el) => el.scrollTop > 100))
-  await btn('Forget position').click()
+  await btn('Forget position').evaluate((button) => {
+    const el = document.querySelector('.book-page')
+    el.scrollTop -= 30
+    el.dispatchEvent(new Event('scroll'))
+    button.click()
+  })
+  // A pending writer must not resurrect a forgotten position.
+  await p.waitForTimeout(200)
   assert.ok(await p.locator('.book-page').evaluate((el) => el.scrollTop > 100))
   assert.equal(
     await p.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('yomu-book-')).length),

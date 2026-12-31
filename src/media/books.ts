@@ -80,7 +80,7 @@ function* proseBlocks(body: Element) {
   if (block && text.trim()) yield { node: block, text: text.trim() }
 }
 
-export function readEpub(bytes: Uint8Array): BookData {
+export async function readEpub(bytes: Uint8Array, closed: () => boolean): Promise<BookData> {
   let size = 0,
     items = 0
   const files = unzipSync(bytes, {
@@ -106,7 +106,13 @@ export function readEpub(bytes: Uint8Array): BookData {
   let spineBytes = 0
   const spine = opf.querySelectorAll('spine itemref')
   if (spine.length > 4096) throw new Error(unsupported)
+  let lastYield = performance.now()
   for (const item of spine) {
+    if (performance.now() - lastYield > 16) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0))
+      if (closed()) throw new Error('Closed')
+      lastYield = performance.now()
+    }
     if (item.getAttribute('linear') === 'no') continue
     if (item.getAttribute('properties')?.split(/\s+/).includes('rendition:layout-pre-paginated'))
       throw new Error(unsupported)

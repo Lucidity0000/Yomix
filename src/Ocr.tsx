@@ -6,7 +6,7 @@ import { resolveLanguage } from './language'
 import { cleanScan, ocrCodes } from './media/source'
 import type { Lang } from './types'
 
-type ScanJob = { worker?: Worker; path?: string }
+type ScanJob = { worker?: Worker; path?: string; controller: AbortController; canvas?: HTMLCanvasElement }
 export function useScan(lang: Lang, autoLanguage = false) {
   const task = useRef<ScanJob | undefined>(undefined)
   const mode = autoLanguage ? 'auto' : lang
@@ -17,6 +17,8 @@ export function useScan(lang: Lang, autoLanguage = false) {
   function stop() {
     const job = task.current
     task.current = undefined
+    job?.controller.abort()
+    if (job?.canvas) job.canvas.width = 0
     if (job?.path?.startsWith('blob:')) URL.revokeObjectURL(job.path)
     void job?.worker?.terminate().catch(() => {})
   }
@@ -39,7 +41,7 @@ export function useScan(lang: Lang, autoLanguage = false) {
     layout: 'block' | 'page' = 'block',
   ) {
     cancel()
-    const job: ScanJob = {}
+    const job: ScanJob = { controller: new AbortController() }
     task.current = job
     set(0)
     try {
@@ -51,8 +53,11 @@ export function useScan(lang: Lang, autoLanguage = false) {
         !['image/png', 'image/jpeg', 'image/webp', 'image/bmp'].includes(image.type)
       )
         throw new Error('Use a PNG, JPEG, WebP or BMP image.')
-      const bitmap = await createImageBitmap(typeof image === 'function' ? image() : image)
-      const canvas = document.createElement('canvas')
+      // PDF pages and manga crops are already decoded. Draw them directly
+      // without creating another full-size bitmap.
+      const bitmap =
+        image instanceof File ? await createImageBitmap(image) : typeof image === 'function' ? image() : image
+      const canvas = (job.canvas = document.createElement('canvas'))
       try {
         if (task.current !== job) return
         if (bitmap.width * bitmap.height > 32_000_000) throw new Error('Choose an image under 32 megapixels.')
@@ -64,11 +69,15 @@ export function useScan(lang: Lang, autoLanguage = false) {
         c.fillRect(0, 0, canvas.width, canvas.height)
         c.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
       } finally {
-        bitmap.close()
+        if (bitmap instanceof ImageBitmap) bitmap.close()
+        else if (typeof image === 'function') bitmap.width = 0
       }
       const codes = ocrCodes(lang, autoLanguage)
       const data = await Promise.all(
-        codes.map(async (code) => ({ code, data: await bytes('ocr/' + code + '.bin') })),
+        codes.map(async (code) => ({
+          code,
+          data: await bytes('ocr/' + code + '.bin', job.controller.signal),
+        })),
       )
       if (task.current !== job) return
       const path = (job.path = assetURL('ocr/read.js', 'text/javascript'))
@@ -82,6 +91,10 @@ export function useScan(lang: Lang, autoLanguage = false) {
           if (task.current === job && status === 'recognizing text') set(Math.round(progress * 100))
         },
       })
+      // Recognition never reinitializes the worker with the same data.
+      data.length = 0
+      if (job.path?.startsWith('blob:')) URL.revokeObjectURL(job.path)
+      job.path = undefined
       if (task.current !== job) {
         await job.worker.terminate()
         return
