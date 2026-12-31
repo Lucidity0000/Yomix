@@ -175,11 +175,13 @@ try {
   await p.locator('[data-check]').waitFor()
   await p.getByText(/Checking visible phrases/).waitFor()
   await p.waitForTimeout(475)
-  // Rapidly re-enter the same visible phrase while the old check is stopping.
+  // Scrolling a little while the phrase is still visible must not unload
+  // the model or discard an expensive in-progress prompt.
+  const [worker] = p.workers()
+  assert.ok(worker)
   await p.evaluate(() => window.dispatchEvent(new Event('scroll')))
-  await p.getByText(/Checking visible phrases/).waitFor({ state: 'hidden' })
-  await p.getByText(/Checking visible phrases/).waitFor()
   await p.getByText(/Checking visible phrases/).waitFor({ state: 'hidden', timeout: 95000 })
+  assert.equal(p.workers()[0], worker, 'the active model survived a small scroll')
   const n5 = await p.locator('.prose').textContent()
   assert.equal(n5, 'The 病院.')
   console.log('N5-only verification:', n5)
@@ -200,6 +202,20 @@ try {
     console.log('Verified IndexedDB fallback and migration to one private file.')
   }
   await passage('The coffee.')
+  await p.getByText(/Checking visible phrases/).waitFor()
+  await p.waitForTimeout(420)
+  // Actually leave the viewport, then re-enter while the first inference
+  // is stopping. The phrase must be eligible for a fresh check.
+  await p.evaluate(() => {
+    document.body.style.paddingBottom = '200vh'
+    window.scrollTo({ top: document.body.scrollHeight, behavior: 'instant' })
+  })
+  await p.getByText(/Checking visible phrases/).waitFor({ state: 'hidden' })
+  assert.equal(await p.locator('.prose').textContent(), 'The coffee.')
+  await p.evaluate(() => {
+    document.body.style.paddingBottom = ''
+    window.scrollTo({ top: 0, behavior: 'instant' })
+  })
   await p.getByText(/Checking visible phrases/).waitFor()
   await p.waitForTimeout(420)
   await p.evaluate(() => {

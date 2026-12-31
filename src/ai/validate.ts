@@ -86,6 +86,8 @@ export function useChecks(
     const visible = new Map<HTMLElement, Match>()
     let current: { el: HTMLElement; work: AbortController } | undefined
     let timer: number | undefined
+    let settled: number | undefined
+    let resume: (() => void) | undefined
     let closed = false
     function onScreen(el: HTMLElement) {
       if (!el.isConnected || document.hidden) return false
@@ -94,7 +96,7 @@ export function useChecks(
     }
     async function check() {
       timer = undefined
-      if (closed || current) return
+      if (closed || current || settled !== undefined) return
       const first = visible.entries().next().value
       if (!first) {
         status(false)
@@ -118,6 +120,12 @@ export function useChecks(
         } catch {
           /* Keep the original on error, without retrying every scroll. */
         }
+        // A replacement can reflow the paragraph. Do not move the text
+        // under the reader's finger, even if inference just completed.
+        if (settled !== undefined)
+          await new Promise<void>((done) => {
+            resume = done
+          })
         if (closed || work.signal.aborted || engine !== getEngine() || !onScreen(el)) return
         results.set(m, { engine, revision, accepted: !!approved && unit.resolve(m, approved) })
         observer.unobserve(el)
@@ -128,7 +136,7 @@ export function useChecks(
       }
     }
     function schedule(delay: number) {
-      if (current || timer !== undefined) return
+      if (current || timer !== undefined || settled !== undefined) return
       status(!!visible.size)
       if (visible.size) timer = window.setTimeout(check, delay)
     }
@@ -144,9 +152,14 @@ export function useChecks(
       }
       schedule(400)
     })
-    let settled: number | undefined
+    function endScroll() {
+      settled = undefined
+      resume?.()
+      resume = undefined
+    }
     function reset() {
       clearTimeout(settled)
+      endScroll()
       clearTimeout(timer)
       timer = undefined
       observer.disconnect()
@@ -162,8 +175,17 @@ export function useChecks(
         })
     }
     function scroll() {
-      reset()
-      settled = window.setTimeout(sync, 160)
+      // The observer cancels work that leaves the screen. Keep a still
+      // visible phrase running across small scrolls, especially while a
+      // large model is loading. Defer new work until the viewport settles.
+      clearTimeout(timer)
+      timer = undefined
+      clearTimeout(settled)
+      settled = window.setTimeout(() => {
+        endScroll()
+        if (current && !onScreen(current.el)) current.work.abort()
+        schedule(400)
+      }, 160)
     }
     sync()
     window.addEventListener('scroll', scroll, { passive: true })
