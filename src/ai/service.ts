@@ -132,17 +132,20 @@ type Job = { work: Promise<string>; controller: AbortController; users: number }
 const pending = new Map<string, Job>()
 export async function translate(ctx: Context, abort: AbortSignal) {
   abort.throwIfAborted()
-  const key = JSON.stringify([
-    current.mode,
-    ctx.source,
-    ctx.lang,
-    ctx.sentence,
-    ctx.target.id,
-    ctx.target.ja,
-    ctx.register,
-  ])
+  // VoxNexus receives just the phrase and source language. Different
+  // sentences need not reload its CLI or be retained in that cache.
+  // Each caller still validates the result against its own target.
+  const key = JSON.stringify(
+    current.mode === 'vox'
+      ? [current.mode, ctx.lang, ctx.source]
+      : [current.mode, ctx.source, ctx.lang, ctx.sentence, ctx.target.id, ctx.target.ja, ctx.register],
+  )
   const cached = cache.get(key)
-  if (cached) return cached
+  if (cached) {
+    cache.delete(key)
+    cache.set(key, cached)
+    return cached
+  }
   let job = pending.get(key)
   if (!job || job.controller.signal.aborted) {
     const controller = new AbortController()

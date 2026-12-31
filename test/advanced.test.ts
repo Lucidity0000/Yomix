@@ -164,6 +164,28 @@ test('a reading is served exactly from the dictionary even if a cloud tutor is a
   selectEngine(basic)
 })
 
+test('VoxNexus shares identical phrase requests across contexts, but separates languages and revalidates each sense', async (t) => {
+  const sent: { source: string; text: string }[] = []
+  t.mock.method(globalThis, 'fetch', async (_url: string, options: RequestInit) => {
+    sent.push(JSON.parse(String(options.body)))
+    return Response.json({ translation: '間に合った' })
+  })
+  t.after(() => selectEngine(basic))
+  selectEngine({ ...basic, mode: 'vox' })
+  const signal = new AbortController().signal
+  const other = { ...ctx, sentence: 'Different context', register: 'polite' as const }
+  const [first, second] = await Promise.all([translate(ctx, signal), translate(other, signal)])
+  assert.equal(first, second)
+  assert.equal(align(other, second, state.prefs, {}), undefined)
+  assert.equal(await translate({ ...ctx, sentence: 'Another paragraph' }, signal), first)
+  assert.deepEqual(sent, [{ source: ctx.lang === 'en' ? 'en' : 'zh-TW', text: ctx.source }])
+  await translate({ ...ctx, lang: ctx.lang === 'en' ? 'zh' : 'en' }, signal)
+  assert.equal(sent.length, 2)
+  clearResults()
+  await translate(ctx, signal)
+  assert.equal(sent.length, 3)
+})
+
 test('provider limits apply to actual streamed bytes, connector replies and error bodies', async (t) => {
   const signal = new AbortController().signal
   const tooMuch = new Uint8Array(128 * 1024 + 1)
