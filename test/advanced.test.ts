@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { initialState as state } from '../src/types'
 import { candidates, sample } from '../src/engine'
 import { contextFor, plamoPrompt, hyPrompt, align, endpointUrl } from '../src/ai/context'
-import { selectEngine, basic, translate, clearResults, tutor } from '../src/ai/service'
+import { selectEngine, basic, translate, clearResults, tutor, probeConnection } from '../src/ai/service'
 import {
   reviewLater,
   recallOpportunities,
@@ -162,6 +162,63 @@ test('a reading is served exactly from the dictionary even if a cloud tutor is a
     /まにあった/,
   )
   selectEngine(basic)
+})
+
+test('provider limits apply to actual streamed bytes, connector replies and error bodies', async (t) => {
+  const signal = new AbortController().signal
+  const tooMuch = new Uint8Array(128 * 1024 + 1)
+  let cancelled = 0
+  const body = () =>
+    new ReadableStream({
+      pull(controller) {
+        controller.enqueue(tooMuch)
+      },
+      cancel() {
+        cancelled++
+      },
+    })
+  const responses = [
+    new Response(body(), { headers: { 'Content-Length': '12' } }),
+    new Response(body(), { headers: { 'Content-Length': '8000000' } }),
+    new Response(body(), { status: 503 }),
+    new Response(body()),
+    Response.json({ translation: '駅'.repeat(600) }),
+    Response.json({ translation: '病院' }),
+  ]
+  t.mock.method(globalThis, 'fetch', async () => responses.shift())
+  t.after(() => selectEngine(basic))
+  selectEngine({ ...basic, mode: 'local', url: 'http://localhost:8080/v1' })
+  await assert.rejects(translate(ctx, signal), /too much data/)
+  await assert.rejects(translate(ctx, signal), /too much data/)
+  await assert.rejects(translate(ctx, signal), /HTTP 503/)
+  selectEngine({ ...basic, mode: 'vox' })
+  await assert.rejects(probeConnection(signal), /too much data/)
+  await assert.rejects(translate(ctx, signal), /Translation unavailable/)
+  assert.equal(cancelled, 4)
+  assert.equal(await probeConnection(signal), true)
+})
+
+test('a multibyte provider response works across chunk boundaries and cancelled questions stay cancelled', async (t) => {
+  const bytes = new TextEncoder().encode(
+    JSON.stringify({ choices: [{ message: { content: '間に合った' } }] }),
+  )
+  const response = new Response(
+    new ReadableStream({
+      start(controller) {
+        for (const b of bytes) controller.enqueue(Uint8Array.of(b))
+        controller.close()
+      },
+    }),
+  )
+  t.mock.method(globalThis, 'fetch', async () => response)
+  t.after(() => selectEngine(basic))
+  selectEngine({ ...basic, mode: 'cloud', url: 'https://example.invalid/v1' })
+  assert.equal(await translate(ctx, new AbortController().signal), '間に合った')
+  assert.equal(response.body?.locked, false)
+  await assert.rejects(
+    tutor(ctx, 'en', [{ role: 'user', content: 'What is the reading?' }], AbortSignal.abort()),
+    { name: 'AbortError' },
+  )
 })
 
 test('skip misleading noun matches, name fragments and weak readings', () => {

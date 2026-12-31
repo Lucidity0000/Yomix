@@ -1,3 +1,4 @@
+import { wishlistKey } from '../engine'
 import { isModel } from './registry'
 import { useEffect, useReducer, useState, type RefObject } from 'react'
 import type { Match, State } from '../types'
@@ -38,58 +39,74 @@ function useSavings(choice: State['battery']) {
   return saving
 }
 
-export function useAutomaticChecks(s: State) {
+export function useAutomaticChecks(s: State, enabled: boolean) {
   const c = useEngine()
-  const save = useSavings(s.battery)
-  return c.automatic && isModel(c.mode) && !save
+  const checking = enabled && c.automatic && isModel(c.mode)
+  const save = useSavings(checking ? s.battery : 'off')
+  return checking && !save ? c : undefined
 }
 
-// Observe only the original text of eligible spans. Never enqueue an entire
-// article. The observer, timers and worker requests belong to this revision.
+// One local worker, one active translation. Keep only DOM references for
+// waiting visible phrases, so each gets its own full deadline when it starts.
 export function useChecks(
   root: RefObject<HTMLElement | null>,
   unit: Unit,
   s: State,
   matches: Match[],
   paused: boolean,
-  active: boolean,
+  engine: ReturnType<typeof useAutomaticChecks>,
 ) {
-  const c = useEngine()
-  const key = JSON.stringify([
-    s.prefs,
-    s.wishlist,
-    s.reverse,
-    s.paused,
-    s.sites.reader.status,
-    Object.keys(s.easy),
-    matches.map((m) => m.start),
-  ])
-  const [results] = useState(() => new WeakMap<Match, { engine: typeof c; accepted: boolean }>())
+  const revision = s.overlayCacheRevision
+  const key = engine
+    ? JSON.stringify([
+        s.prefs,
+        wishlistKey(s.wishlist),
+        s.reverse,
+        Object.keys(s.easy),
+        matches.map((m) => m.start),
+      ])
+    : ''
+  const [results] = useState(
+    () => new WeakMap<Match, { engine: typeof engine; revision?: number; accepted: boolean }>(),
+  )
   const [, redraw] = useReducer((n) => n + 1, 0)
   const [busy, status] = useState(false)
+  function result(m: Match) {
+    const previous = results.get(m)
+    return previous && previous.engine === engine && previous.revision === revision ? previous : undefined
+  }
   function pending(m: Match) {
-    const result = results.get(m)
-    return active && (result?.engine !== c || !result.accepted)
+    return !!engine && !result(m)?.accepted
   }
   useEffect(() => {
     status(false)
-    if (!active || !root.current || paused) return
-    const plans = new Map(matches.filter(pending).map((m) => [String(m.start), m]))
+    if (!engine || !root.current || paused) return
+    const plans = new Map(matches.filter((m) => !m.full && !result(m)).map((m) => [String(m.start), m]))
     if (!plans.size) return
-    const jobs = new Map<Element, AbortController>()
-    function cancel(el: Element) {
-      jobs.get(el)?.abort()
-      jobs.delete(el)
-    }
+    const visible = new Map<HTMLElement, Match>()
+    let current: { el: HTMLElement; work: AbortController } | undefined
+    let timer: number | undefined
     let closed = false
-    function inspect(el: Element) {
-      const m = plans.get((el as HTMLElement).dataset.check!)
-      if (!m || results.get(m)?.engine === c || jobs.has(el) || document.hidden) return
-      const ctx = contextFor(unit.text, m, unit.lang, s.prefs.register)
+    function onScreen(el: HTMLElement) {
+      if (!el.isConnected || document.hidden) return false
+      const pos = el.getBoundingClientRect()
+      return pos.bottom > 0 && pos.top < innerHeight
+    }
+    async function check() {
+      timer = undefined
+      if (closed || current) return
+      const first = visible.entries().next().value
+      if (!first) {
+        status(false)
+        return
+      }
+      const [el, m] = first
+      visible.delete(el)
       const work = new AbortController()
-      jobs.set(el, work)
-      status(true)
-      const timer = window.setTimeout(async () => {
+      current = { el, work }
+      try {
+        if (result(m) || !onScreen(el)) return
+        const ctx = contextFor(unit.text, m, unit.lang, s.prefs.register)
         let approved: Match['entry'] | undefined
         try {
           const text = await translate(ctx, work.signal)
@@ -101,35 +118,51 @@ export function useChecks(
         } catch {
           /* Keep the original on error, without retrying every scroll. */
         }
-        if (closed || work.signal.aborted || c !== getEngine() || !el.isConnected) return
-        const pos = el.getBoundingClientRect()
-        jobs.delete(el)
-        status(jobs.size > 0)
-        if (document.hidden || pos.bottom <= 0 || pos.top >= innerHeight) return
-        results.set(m, { engine: c, accepted: !!approved && unit.resolve(m, approved) })
+        if (closed || work.signal.aborted || engine !== getEngine() || !onScreen(el)) return
+        results.set(m, { engine, revision, accepted: !!approved && unit.resolve(m, approved) })
+        observer.unobserve(el)
         redraw()
-      }, 400)
-      work.signal.addEventListener('abort', () => clearTimeout(timer), { once: true })
+      } finally {
+        current = undefined
+        if (!closed) schedule(0)
+      }
+    }
+    function schedule(delay: number) {
+      if (current || timer !== undefined) return
+      status(!!visible.size)
+      if (visible.size) timer = window.setTimeout(check, delay)
     }
     const observer = new IntersectionObserver((entries) => {
-      for (const item of entries)
-        if (item.isIntersecting) inspect(item.target)
-        else cancel(item.target)
-      status(jobs.size > 0)
+      if (closed || document.hidden) return
+      for (const item of entries) {
+        const el = item.target as HTMLElement
+        const m = plans.get(el.dataset.check!)
+        if (!item.isIntersecting) {
+          visible.delete(el)
+          if (current?.el === el) current.work.abort()
+        } else if (m && !result(m) && (current?.el !== el || current.work.signal.aborted)) visible.set(el, m)
+      }
+      schedule(400)
     })
-    function sync() {
-      observer.disconnect()
-      for (const el of jobs.keys()) cancel(el)
-      status(false)
-      if (!document.hidden)
-        root.current?.querySelectorAll('[data-check]').forEach((el) => observer.observe(el))
-    }
     let settled: number | undefined
-    function scroll() {
+    function reset() {
       clearTimeout(settled)
+      clearTimeout(timer)
+      timer = undefined
       observer.disconnect()
-      for (const el of jobs.keys()) cancel(el)
-      status(false)
+      visible.clear()
+      current?.work.abort()
+      if (!closed) status(false)
+    }
+    function sync() {
+      reset()
+      if (!document.hidden)
+        root.current?.querySelectorAll<HTMLElement>('[data-check]').forEach((el) => {
+          if (plans.has(el.dataset.check!)) observer.observe(el)
+        })
+    }
+    function scroll() {
+      reset()
       settled = window.setTimeout(sync, 160)
     }
     sync()
@@ -137,12 +170,10 @@ export function useChecks(
     document.addEventListener('visibilitychange', sync)
     return () => {
       closed = true
-      clearTimeout(settled)
       window.removeEventListener('scroll', scroll)
       document.removeEventListener('visibilitychange', sync)
-      observer.disconnect()
-      for (const el of jobs.keys()) cancel(el)
+      reset()
     }
-  }, [key, unit, paused, active, c, root])
+  }, [key, revision, unit, paused, engine, root])
   return { pending, busy }
 }

@@ -57,8 +57,53 @@ export function engineName(c: Config) {
     vox: 'VoxNexus MT',
   }[c.mode]
 }
-function withTimeout(signal: AbortSignal, ms: number) {
-  return AbortSignal.any([signal, lifetime.signal, AbortSignal.timeout(ms)])
+async function request<T>(signal: AbortSignal, ms: number, run: (signal: AbortSignal) => Promise<T>) {
+  signal.throwIfAborted()
+  const owner = lifetime.signal
+  const task = new AbortController()
+  const cancel = () => task.abort(signal.reason ?? owner.reason)
+  signal.addEventListener('abort', cancel, { once: true })
+  owner.addEventListener('abort', cancel, { once: true })
+  const timer = setTimeout(() => task.abort(new DOMException('Request timed out', 'TimeoutError')), ms)
+  try {
+    const value = await run(task.signal)
+    task.signal.throwIfAborted()
+    return value
+  } finally {
+    clearTimeout(timer)
+    owner.removeEventListener('abort', cancel)
+    signal.removeEventListener('abort', cancel)
+  }
+}
+
+// The provider controls both the headers and the actual (decoded) body.
+// Bound the latter before parsing JSON, including chunked responses.
+async function responseData(r: Response, failure: string) {
+  const limit = 256 * 1024
+  const large = 'The service returned too much data. Try a shorter response.'
+  if (!r.ok || !r.body || Number(r.headers.get('Content-Length')) > limit) {
+    void r.body?.cancel().catch(() => {})
+    throw new Error(r.ok && r.body ? large : failure)
+  }
+  const reader = r.body.getReader()
+  const decoder = new TextDecoder()
+  let text = ''
+  let total = 0
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      total += value.byteLength
+      if (total > limit) {
+        void reader.cancel().catch(() => {})
+        throw new Error(large)
+      }
+      text += decoder.decode(value, { stream: true })
+    }
+    return JSON.parse(text + decoder.decode())
+  } finally {
+    reader.releaseLock()
+  }
 }
 async function query(c: Config, messages: Message[], signal: AbortSignal, tokens: number) {
   if (c.mode === 'qwen') return infer('qwen', messages, signal, tokens)
@@ -74,11 +119,14 @@ async function query(c: Config, messages: Message[], signal: AbortSignal, tokens
     headers: { 'Content-Type': 'application/json', ...(c.key ? { Authorization: 'Bearer ' + c.key } : {}) },
     body: JSON.stringify({ model: c.model, messages, temperature: 0.2, max_tokens: tokens }),
   })
-  if (!r.ok)
-    throw new Error('The configured service returned HTTP ' + r.status + '. Check the URL, key and model.')
-  const value = (await r.json())?.choices?.[0]?.message?.content
+  const data = await responseData(
+    r,
+    'The configured service returned HTTP ' + r.status + '. Check the URL, key and model.',
+  )
+  const value = data?.choices?.[0]?.message?.content
   if (typeof value !== 'string' || !value.trim()) throw new Error('The service returned no answer.')
-  return value.trim().slice(0, 4000)
+  if (value.length > 4000) throw new Error('The service returned too much text. Try a shorter response.')
+  return value.trim()
 }
 type Job = { work: Promise<string>; controller: AbortController; users: number }
 const pending = new Map<string, Job>()
@@ -133,16 +181,17 @@ export async function translate(ctx: Context, abort: AbortSignal) {
     )
   })
 }
-async function perform(ctx: Context, abort: AbortSignal, key: string) {
+function perform(ctx: Context, abort: AbortSignal, key: string) {
   const c = current
-  const signal = withTimeout(abort, 90000)
-  const result = isModel(c.mode)
-    ? await runOverlay(c.mode, ctx, signal)
-    : await externalTranslation(c, ctx, signal)
-  signal.throwIfAborted()
-  if (cache.size >= 64) cache.delete(cache.keys().next().value!)
-  cache.set(key, result)
-  return result
+  return request(abort, 90000, async (signal) => {
+    const result = isModel(c.mode)
+      ? await runOverlay(c.mode, ctx, signal)
+      : await externalTranslation(c, ctx, signal)
+    signal.throwIfAborted()
+    if (cache.size >= 64) cache.delete(cache.keys().next().value!)
+    cache.set(key, result)
+    return result
+  })
 }
 async function externalTranslation(
   c: Config,
@@ -161,8 +210,7 @@ async function externalTranslation(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ source: ctx.lang === 'zh' ? 'zh-TW' : 'en', text: ctx.source }),
     })
-    if (!r.ok) throw new Error('VoxNexus is unavailable. Check the local connector.')
-    result = (await r.json())?.translation
+    result = (await responseData(r, 'VoxNexus is unavailable. Check the local connector.'))?.translation
   } else {
     result = await query(
       c,
@@ -181,28 +229,30 @@ async function externalTranslation(
     )
   }
   signal.throwIfAborted()
-  if (typeof result !== 'string' || !result.trim()) throw new Error('Translation unavailable.')
-  return result
+  if (typeof result !== 'string' || !result.trim() || result.length > 512)
+    throw new Error('Translation unavailable.')
+  return result.trim()
 }
 
 // Never use the open article or cache for a connectivity check.
 export async function probeConnection(abort: AbortSignal) {
   const c = current
   if (c.mode !== 'cloud' && c.mode !== 'local' && c.mode !== 'vox') throw Error('Select a service first.')
-  const response = await externalTranslation(
-    c,
-    { source: 'hospital', sentence: 'The hospital', lang: 'en', register: 'neutral' },
-    withTimeout(abort, 30000),
+  const response = await request(abort, 30000, (signal) =>
+    externalTranslation(
+      c,
+      { source: 'hospital', sentence: 'The hospital', lang: 'en', register: 'neutral' },
+      signal,
+    ),
   )
   return response.trim().replace(/。$/u, '') === '病院'
 }
 export async function tutor(ctx: Context, lang: Lang, history: Message[], abort: AbortSignal) {
-  const signal = withTimeout(abort, 120000)
+  abort.throwIfAborted()
   const e = ctx.target
   if (readingQuestion(history.at(-1)?.content ?? ''))
     return (lang === 'zh' ? '字典讀音 · ' : 'Dictionary reading · ') + e.ja + '（' + e.kana + '）'
   const question = history.at(-1)?.content ?? ''
-  signal.throwIfAborted()
   const reference = grammarReference(question, lang)
   if (reference) return reference
   const parts = kanjiReference(question, lang, e.base)
@@ -283,7 +333,7 @@ export async function tutor(ctx: Context, lang: Lang, history: Message[], abort:
     : messages
   // Short instructions and the most recent exchange fit small local models
   // better than a long multilingual chat transcript.
-  const request: Message[] =
+  const prompt: Message[] =
     current.mode === 'qwen' && !chosen
       ? [
           {
@@ -301,8 +351,8 @@ export async function tutor(ctx: Context, lang: Lang, history: Message[], abort:
           ...history.slice(-3).map((msg) => ({ ...msg, content: msg.content.slice(0, 360) })),
         ]
       : input
-  const result = await query(current, request, signal, chosen ? 72 : 200)
-  signal.throwIfAborted()
+  const result = await request(abort, 120000, (signal) => query(current, prompt, signal, chosen ? 72 : 200))
+  abort.throwIfAborted()
   const zh = lang === 'zh'
   if (chosen) {
     const reference = chosen.example + (chosen.exampleCredit ? '\n' + chosen.exampleCredit : '')

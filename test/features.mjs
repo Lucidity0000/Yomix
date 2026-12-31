@@ -117,11 +117,21 @@ async function practice() {
 async function chat() {
   const p = await create()
   const requests = []
+  let resume
+  const stalled = new Promise((resolve) => {
+    resume = resolve
+  })
   await p.route('https://fixture.invalid/v1/chat/completions', async (r) => {
     const req = r.request()
     const data = req.postDataJSON()
     requests.push(data)
     assert.equal(req.headers().authorization, 'Bearer ephemeral')
+    if (data.messages.at(-1).content === 'Cancel this example') {
+      await stalled
+      return r.abort().catch(() => {})
+    }
+    if (data.messages.at(-1).content === 'Retry this example' && requests.length === 5)
+      return r.fulfill({ status: 503, body: '{}', headers: { 'Access-Control-Allow-Origin': '*' } })
     const content = data.max_tokens === 36 ? '電車' : 'Example number ' + requests.length
     await r.fulfill({
       json: { choices: [{ message: { content } }] },
@@ -174,6 +184,37 @@ async function chat() {
     ),
   )
   await p.screenshot({ path: 'artifacts/tutor.png' })
+  const input = p.getByLabel('Ask tutor', { exact: true })
+  const send = btn(p, 'Send question')
+  const slow = p.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/chat/completions'))
+  await input.fill('Cancel this example')
+  await send.click()
+  await slow
+  await p.locator('.tutor').getByRole('button', { name: 'Cancel', exact: true }).click()
+  resume()
+  assert.equal(await input.inputValue(), 'Cancel this example')
+  assert.equal(await p.locator('.chat .user').count(), 3)
+  await input.fill('Retry this example')
+  await send.click()
+  await p.locator('.tutor [role=alert]').filter({ hasText: 'HTTP 503' }).waitFor()
+  assert.equal(await input.inputValue(), 'Retry this example')
+  await send.click()
+  await p.getByText('Example number 6').waitFor()
+  assert.equal(requests.length, 6)
+  assert.deepEqual(
+    requests[5].messages.map((m) => m.role),
+    ['system', 'user', 'assistant', 'user', 'assistant', 'user'],
+  )
+  assert.equal(requests[5].messages.filter((m) => m.content === 'Retry this example').length, 1)
+  assert.ok(!JSON.stringify(requests[5]).includes('Cancel this example'))
+  for (let i = 0; i < 18; i++) {
+    await input.fill('What is the reading?')
+    await send.click()
+  }
+  await p.getByText('Showing the last 20 exchanges.').waitFor()
+  assert.equal(await p.locator('.chat .user').count(), 20)
+  assert.equal(await p.locator('.chat .assistant').count(), 20)
+  assert.equal(requests.length, 6)
   await p.reload()
   await btn(p, 'Settings').click()
   await btn(p, 'Translation & tutor').click()

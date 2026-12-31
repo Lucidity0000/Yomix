@@ -1,0 +1,227 @@
+import assert from 'node:assert/strict'
+import test, { type TestContext } from 'node:test'
+import { createHash } from 'node:crypto'
+import { Wllama } from '@wllama/wllama'
+import { infer, install, models, release } from '../src/ai/models'
+import { assetBytes } from '../src/base64'
+
+function replace(t: TestContext, obj: object, key: string, value: unknown) {
+  const previous = Object.getOwnPropertyDescriptor(obj, key)
+  Object.defineProperty(obj, key, { value, configurable: true })
+  t.after(() => {
+    if (previous) Object.defineProperty(obj, key, previous)
+    else Reflect.deleteProperty(obj, key)
+  })
+}
+
+function storage(t: TestContext, writer?: () => WritableStream<Uint8Array>) {
+  const directory = {
+    getDirectoryHandle: async () => directory,
+    getFileHandle: async (key: string) => ({
+      getFile: async () => ({ size: Object.values(models).find((model) => model.sha === key)?.size }),
+      createWritable: async () => writer?.().getWriter(),
+    }),
+  }
+  replace(t, navigator, 'storage', { getDirectory: async () => directory })
+}
+
+test('older WebViews decode the same packed bytes across chunk and padding boundaries', (t) => {
+  replace(t, Uint8Array, 'fromBase64', undefined)
+  for (const size of [0, 1, 2, 3, 49152, 49153, 150002]) {
+    const input = Buffer.alloc(size, 0xab)
+    assert.deepEqual(Buffer.from(assetBytes(input.toString('base64'))), input)
+  }
+})
+
+test('local imports use bounded writes and commit only the complete verified file', async (t) => {
+  const bytes = Buffer.alloc(2 * 1024 * 1024 + 39, 0xc5)
+  replace(t, models.qwen, 'size', bytes.length)
+  replace(t, models.qwen, 'sha', createHash('sha256').update(bytes).digest('hex'))
+  const writes: number[] = []
+  let closed = 0
+  let aborted = 0
+  const writer = () =>
+    new WritableStream<Uint8Array>({
+      write(chunk) {
+        writes.push(chunk.byteLength)
+      },
+      close() {
+        closed++
+      },
+      abort() {
+        aborted++
+      },
+    })
+  storage(t, writer)
+  const controller = new AbortController()
+  const file = new File([bytes], 'model.gguf')
+  const progress: number[] = []
+  await install('qwen', file, controller.signal, (n) => progress.push(n))
+  assert.equal(progress.at(-1), 100)
+  assert.deepEqual(writes, [1048576, 1048576, 39])
+  assert.equal(closed, 1)
+  assert.equal(aborted, 0)
+})
+
+test('a damaged or cancelled model cannot overwrite the verified copy', async (t) => {
+  const file = new File([new Uint8Array(1048600)], 'model.gguf')
+  replace(t, models.qwen, 'size', file.size)
+  const controller = new AbortController()
+  let commits = 0
+  let aborted = 0
+  const writer = () =>
+    new WritableStream<Uint8Array>({
+      close() {
+        commits++
+      },
+      abort() {
+        aborted++
+      },
+    })
+  storage(t, writer)
+  await assert.rejects(
+    install('qwen', file, controller.signal, () => {}),
+    /verification failed/,
+  )
+  await assert.rejects(
+    install('qwen', file, controller.signal, () => controller.abort()),
+    { name: 'AbortError' },
+  )
+  assert.equal(aborted, 2)
+  assert.equal(commits, 0)
+})
+
+test('one model slot drops cancelled queued work, streams both APIs and releases on switch and idle', async (t) => {
+  storage(t)
+  replace(t, globalThis, 'window', globalThis)
+  replace(t, globalThis, 'location', new URL('https://yomu.test/'))
+  replace(t, globalThis, 'document', { getElementById: () => null })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let exits = 0
+  const limits: number[] = []
+  let started!: () => void
+  let resume!: () => void
+  const first = new Promise<void>((resolve) => {
+    started = resolve
+  })
+  const wait = new Promise<void>((resolve) => {
+    resume = resolve
+  })
+  t.mock.method(Wllama.prototype, 'loadModel', async (_files: Blob[], options: Record<string, number>) => {
+    assert.equal(options.n_ubatch, 32)
+    assert.equal(options.n_parallel, 1)
+    limits.push(options.n_ctx)
+  })
+  t.mock.method(Wllama.prototype, 'exit', async () => {
+    exits++
+  })
+  type Stream = { stream: boolean; onData: (chunk: unknown) => void }
+  t.mock.method(Wllama.prototype, 'createChatCompletion', async ({ stream, onData }: Stream) => {
+    assert.ok(stream)
+    started()
+    await wait
+    for (const content of ['病', '院']) onData({ choices: [{ delta: { content } }] })
+  })
+  t.mock.method(Wllama.prototype, 'createCompletion', async ({ stream, onData }: Stream) => {
+    assert.ok(stream)
+    for (const text of ['電', '車']) onData({ choices: [{ text }] })
+  })
+  const signal = new AbortController().signal
+  try {
+    const initial = infer('qwen', [], signal, 36)
+    await first
+    const stop = new AbortController()
+    const queued = infer('hymt3', [], stop.signal, 36)
+    stop.abort()
+    await assert.rejects(queued, { name: 'AbortError' })
+    assert.deepEqual(limits, [1536])
+    resume()
+    assert.equal(await initial, '病院')
+    assert.equal(await infer('qwen', [], signal, 36), '病院')
+    assert.equal(await infer('plamo2', 'test', signal, 36), '電車')
+    assert.deepEqual(limits, [1536, 1024])
+    assert.equal(exits, 1)
+    t.mock.timers.tick(89999)
+    await Promise.resolve()
+    assert.equal(exits, 1)
+    t.mock.timers.tick(1)
+    await Promise.resolve()
+    assert.equal(exits, 2)
+  } finally {
+    resume()
+    await release()
+  }
+})
+
+test('cancellation during startup or a stalled generation frees the slot for a retry', async (t) => {
+  storage(t)
+  replace(t, globalThis, 'window', globalThis)
+  replace(t, globalThis, 'location', new URL('https://yomu.test/'))
+  replace(t, globalThis, 'document', { getElementById: () => null })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let attempts = 0
+  let exits = 0
+  let ready!: () => void
+  let running!: () => void
+  const loading = new Promise<void>((resolve) => {
+    ready = resolve
+  })
+  const generating = new Promise<void>((resolve) => {
+    running = resolve
+  })
+  let stop: ((reason: Error) => void) | undefined
+  t.mock.method(Wllama.prototype, 'exit', async () => {
+    exits++
+    stop?.(new Error('Worker terminated'))
+    stop = undefined
+  })
+  t.mock.method(Wllama.prototype, 'loadModel', async () => {
+    if (++attempts === 1)
+      return new Promise((_ok, fail) => {
+        stop = fail
+        ready()
+      })
+  })
+  t.mock.method(
+    Wllama.prototype,
+    'createChatCompletion',
+    async ({ onData }: { onData: (chunk: unknown) => void }) => {
+      if (attempts === 2)
+        return new Promise((_ok, fail) => {
+          stop = fail
+          running()
+        })
+      onData({ choices: [{ delta: { content: '病院' } }] })
+    },
+  )
+  const cold = new AbortController()
+  const slow = new AbortController()
+  try {
+    const first = infer('qwen', [], cold.signal, 36)
+    await loading
+    const build = new AbortController()
+    const pendingImport = install('qwen', undefined, build.signal, () => {})
+    await Promise.resolve()
+    build.abort()
+    await assert.rejects(pendingImport, { name: 'AbortError' })
+    assert.equal(exits, 0, 'a cancelled import must leave the current worker alone')
+    cold.abort()
+    await assert.rejects(first, { name: 'AbortError' })
+    assert.equal(exits, 1)
+    const second = infer('qwen', [], slow.signal, 36)
+    await generating
+    slow.abort()
+    t.mock.timers.tick(1499)
+    assert.equal(exits, 1, 'a cooperative worker has time to stop')
+    t.mock.timers.tick(1)
+    await assert.rejects(second, { name: 'AbortError' })
+    assert.equal(exits, 2)
+    assert.equal(await infer('qwen', [], new AbortController().signal, 36), '病院')
+    assert.equal(attempts, 3)
+  } finally {
+    cold.abort()
+    slow.abort()
+    t.mock.timers.tick(1500)
+    await release()
+  }
+})

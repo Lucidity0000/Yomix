@@ -2,6 +2,8 @@ import { Media, type MediaMode } from './media/Media'
 import { resetCorrections } from './learning'
 import { markReady } from './bench'
 import { runOverlay } from './ai/local'
+import { release } from './ai/models'
+import * as desktopTools from './desktop'
 import { clearResults } from './ai/service'
 import { useState, useRef, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -21,12 +23,27 @@ import '@fontsource/lora/latin-400.css'
 import './style.css'
 import './features.css'
 
-if (location.hostname === 'yomu.local') Object.defineProperty(window, 'yomuLocalCheck', { value: runOverlay })
-const share = document.querySelector<HTMLTemplateElement>('#shared')
-const received = share?.content.textContent
-if (share) {
+if (location.hostname === 'yomu.local') {
+  Object.defineProperty(window, 'yomuLocalCheck', { value: runOverlay })
+  Object.defineProperty(window, 'yomuDesktopTools', { value: desktopTools })
+}
+window.addEventListener('pagehide', () => {
+  clearResults()
+  void release()
+})
+// On phones the background reader can coexist with an independent overlay
+// WebView. Free the idle reader worker before the other app needs the memory.
+if (android)
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) void release()
+  })
+function takeSharedText() {
+  const share = document.querySelector<HTMLTemplateElement>('#shared')
+  if (!share) return
+  const text = share.content.textContent
   share.remove()
   if (!android) history.replaceState(null, '', './')
+  return text
 }
 const nav = [
   ['Reader', BookOpen],
@@ -68,8 +85,9 @@ function App() {
   const [mediaLanguage, setMediaLanguage] = useState<Lang>()
   const articlePosition = useRef(0)
   const [tab, set] = useState<Tab>('Reading')
-  const [doc, open] = useState<Document>(() =>
-    makeDocument(
+  const [doc, open] = useState<Document>(() => {
+    const received = takeSharedText()
+    return makeDocument(
       received
         ? {
             title: 'Shared text',
@@ -79,8 +97,8 @@ function App() {
             id: 'custom-share',
           }
         : samples[s.language][0],
-    ),
-  )
+    )
+  })
   const units = useRef(new Map<string, Document>())
   const scroll = useRef(0)
   const dark = s.theme === 'system' ? system : s.theme === 'dark'

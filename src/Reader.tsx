@@ -5,7 +5,7 @@ import { Pronounce, usePlayback, voiceMessage } from './Playback'
 import type { PassageProps } from './Passage'
 import type { MediaMode } from './media/Media'
 import { Clapperboard, PanelsTopLeft, FolderOpen, Blend } from 'lucide-react'
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useReducer } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useReducer, useMemo } from 'react'
 import type { ReactNode, RefObject } from 'react'
 import {
   BookOpen,
@@ -290,13 +290,11 @@ export function useReveal(shortcut: string) {
   return [reveal, hold] as const
 }
 function useVisible(body: RefObject<HTMLDivElement | null>, unit: Unit, matches: Match[]) {
-  const [, update] = useReducer((n) => n + 1, 0)
   const key =
     unit.immersion.frequency + ':' + matches.map((m) => rejectionKey(m) + (m.full ? 'f' : '')).join(',')
   useLayoutEffect(() => {
     if (!body.current) return
     const observer = new IntersectionObserver((items) => {
-      let changed = false
       for (const item of items)
         if (item.isIntersecting) {
           const marker = (item.target as HTMLElement).dataset.plan
@@ -307,13 +305,11 @@ function useVisible(body: RefObject<HTMLDivElement | null>, unit: Unit, matches:
           }
           const start = Number((item.target as HTMLElement).dataset.at)
           if (item.target.classList.contains('sentence-word')) unit.immersion.visit(start, true)
-          if (!unit.appeared.has(start)) {
-            unit.appeared.add(start)
-            changed = true
-          }
+          // Visibility affects future limit checks only. Rerendering the
+          // entire document as each line scrolls into view does no work.
+          unit.appeared.add(start)
           observer.unobserve(item.target)
         }
-      if (changed) update()
     })
     body.current.querySelectorAll('[data-at],[data-plan]').forEach((el) => observer.observe(el))
     return () => observer.disconnect()
@@ -351,8 +347,13 @@ export function Reader({
     if (offer && (!suggestion || !s.adaptive)) suggest(undefined)
   }, [offer, suggestion, s.adaptive])
   const body = useRef<HTMLDivElement>(null)
-  const checking = useAutomaticChecks(s) && !embedded
-  const mixed = unit.getMatches(s, checking)
+  const engine = useAutomaticChecks(s, !embedded)
+  const mixed = unit.getMatches(s, !!engine)
+  const minutes = useMemo(() => {
+    if (embedded) return 0
+    const length = story.lang === 'en' ? story.text.split(/\s+/).length : story.text.length
+    return Math.max(1, Math.ceil(length / 180))
+  }, [story.lang, story.text, !!embedded])
   const immersion = unit.immersion
   const plans = embedded ? [] : immersion.eligible(s, unit.rejected)
   const matches = immersion.apply(mixed, plans, unit.sections, unit.appeared, s.prefs.limit)
@@ -361,14 +362,7 @@ export function Reader({
   const eligible = matches.filter(
     (m) => unit.appeared.has(m.start) || !unit.sections.atLimit(m, s.prefs.limit),
   )
-  const checks = useChecks(
-    body,
-    unit,
-    s,
-    eligible.filter((m) => !m.full),
-    !!modal || !!study,
-    checking,
-  )
+  const checks = useChecks(body, unit, s, eligible, !!modal || !!study, engine)
   const busy = checks.busy
   const pending = (m: Match) => !m.full && checks.pending(m)
   const available = eligible.filter((m) => !pending(m))
@@ -750,10 +744,6 @@ export function Reader({
         {popup}
       </>
     )
-  const minutes = Math.max(
-    1,
-    Math.ceil((story.lang === 'en' ? story.text.split(/\s+/).length : story.text.length) / 180),
-  )
   const custom = story.id.startsWith('custom-')
   return (
     <main className="workspace">

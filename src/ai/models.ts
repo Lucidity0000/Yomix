@@ -63,21 +63,24 @@ export async function installed() {
   const files = await Promise.all(modelIds.map(privateFile))
   return modelIds.filter((id, i) => files[i] || keys.includes(models[id].sha))
 }
-export async function readModel(id: ModelId): Promise<Blob | undefined> {
+export async function readModel(id: ModelId, signal?: AbortSignal): Promise<Blob | undefined> {
+  signal?.throwIfAborted()
   const file = await privateFile(id)
   if (file) return file
   const legacy: Blob | undefined = await transaction('readonly', (s) => s.get(models[id].sha))
   if (!legacy) return
+  signal?.throwIfAborted()
   const writer = await openWriter(id)
   if (writer) {
     try {
-      await legacy.stream().pipeTo(writer)
+      await legacy.stream().pipeTo(writer, { signal })
       const migrated = await privateFile(id)
       if (migrated) {
         await transaction('readwrite', (s) => s.delete(models[id].sha)).catch(() => {})
         return migrated
       }
     } catch {
+      signal?.throwIfAborted()
       /* Keep using the original on low storage or unsupported filesystems. */
     }
   }
@@ -89,19 +92,25 @@ export async function install(
   signal: AbortSignal,
   report: (n: number) => void,
 ) {
+  signal.throwIfAborted()
   const m = models[id]
   if (file && file.size !== m.size)
     throw new Error('Choose the exact ' + m.file + ' from the linked release.')
   const capacity = await navigator.storage?.estimate?.()
   if (capacity?.quota && capacity.quota - (capacity.usage || 0) < m.size)
     throw new Error('Not enough space for this model.')
+  // Release the previous model before allocating storage and hashing a new one.
+  await enqueue(unload, signal)
+  signal.throwIfAborted()
   const url = 'https://huggingface.co/' + m.repo + '/resolve/' + m.revision + '/' + m.file
   const stream =
     file?.stream() ??
     (await fetch(url, { signal, credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' }).then(
       (r) => {
-        if (!r.ok || !r.body)
+        if (!r.ok || !r.body) {
+          void r.body?.cancel().catch(() => {})
           throw new Error('Download unavailable. Import the verified file from the model page.')
+        }
         return r.body
       },
     ))
@@ -116,10 +125,25 @@ export async function install(
   let received = 0
   // Flush small batches to private storage so large model
   // downloads never accumulate the whole model on the JavaScript heap.
-  const block = 8 * 1024 * 1024
+  const block = 1024 * 1024
   const buffer = new Uint8Array(block)
   const parts: Blob[] = []
   let batch = 0
+  // A full write can take multiple frames to hash on a phone. Yield between
+  // smaller slices without multiplying filesystem writes or copying the data.
+  const scheduler = (globalThis as { scheduler?: { yield?: () => Promise<void> } }).scheduler
+  async function verify(chunk: Uint8Array) {
+    const step = 128 * 1024
+    let since = performance.now()
+    for (let pos = 0; pos < chunk.length; pos += step) {
+      hash.update(chunk.subarray(pos, pos + step))
+      if (pos + step < chunk.length && performance.now() - since >= 10) {
+        await (scheduler?.yield?.() ?? new Promise<void>((r) => setTimeout(r, 0)))
+        signal.throwIfAborted()
+        since = performance.now()
+      }
+    }
+  }
   try {
     while (true) {
       signal.throwIfAborted()
@@ -127,22 +151,26 @@ export async function install(
       if (done) break
       received += value.length
       if (received > m.size) throw new Error('Unexpected model size.')
-      hash.update(value)
       for (let start = 0; start < value.length;) {
         const count = Math.min(value.length - start, block - batch)
         buffer.set(value.subarray(start, start + count), batch)
         batch += count
         start += count
         if (batch === block) {
+          signal.throwIfAborted()
+          await verify(buffer)
           if (writer) await writer.write(buffer)
-          else parts.push(new Blob([buffer]))
+          else {
+            parts.push(new Blob([buffer]))
+            await new Promise<void>((r) => setTimeout(r, 0))
+          }
           batch = 0
-          await new Promise<void>((r) => setTimeout(r, 0))
         }
       }
       report(Math.floor((received / m.size) * 100))
     }
     signal.throwIfAborted()
+    if (batch) await verify(buffer.subarray(0, batch))
     if (received !== m.size || bytesToHex(hash.digest()) !== m.sha)
       throw new Error('File verification failed. No model was saved.')
     signal.throwIfAborted()
@@ -170,26 +198,47 @@ export async function install(
     }
     throw error
   } finally {
+    hash.destroy()
     signal.removeEventListener('abort', cancel)
     await reader.cancel().catch(() => {})
+    reader.releaseLock()
   }
 }
-let active: { id: ModelId; instance: Wllama; url: string } | undefined
-let tail: Promise<unknown> = Promise.resolve()
+let active: { id: ModelId; instance: Wllama } | undefined
 let idle: number | undefined
-function enqueue<T>(work: () => Promise<T>): Promise<T> {
-  const task = tail.then(work, work)
-  tail = task.catch(() => {})
-  return task
+// The CPU runtime has a single slot. Remove cancelled waiting jobs immediately,
+// even if the preceding model is still loading. Never retain the last reply.
+const waiting = new Set<() => void>()
+let busy = false
+function next() {
+  const start = waiting.values().next().value
+  busy = !!start
+  if (start) {
+    waiting.delete(start)
+    start()
+  }
+}
+function enqueue<T>(work: () => Promise<T>, signal?: AbortSignal) {
+  return new Promise<T>((resolve, reject) => {
+    signal?.throwIfAborted()
+    function cancel() {
+      waiting.delete(start)
+      reject(signal?.reason)
+    }
+    function start() {
+      signal?.removeEventListener('abort', cancel)
+      work().then(resolve, reject).then(next)
+    }
+    signal?.addEventListener('abort', cancel, { once: true })
+    waiting.add(start)
+    if (!busy) next()
+  })
 }
 async function unload() {
   clearTimeout(idle)
   const prev = active
   active = undefined
-  if (prev) {
-    if (prev.url.startsWith('blob:')) URL.revokeObjectURL(prev.url)
-    await prev.instance.exit().catch(() => {})
-  }
+  if (prev) await prev.instance.exit().catch(() => {})
 }
 export function release() {
   return enqueue(unload)
@@ -207,70 +256,104 @@ export function remove(id: ModelId) {
   })
 }
 export type Message = { role: 'system' | 'user' | 'assistant'; content: string }
+async function runtime(id: ModelId, signal: AbortSignal) {
+  if (active?.id === id) return active.instance
+  await unload()
+  signal.throwIfAborted()
+  const blob = await readModel(id, signal)
+  signal.throwIfAborted()
+  if (!blob) throw new Error('Install or import this model under Settings → Translation & tutor.')
+  const url = assetURL('wasm/wllama.wasm', 'application/wasm')
+  try {
+    const quiet = () => {}
+    const instance = new Wllama(
+      { default: url },
+      { suppressNativeLog: true, logger: { log: quiet, error: quiet, warn: quiet, debug: quiet } },
+    )
+    // Never fetch a CDN compatibility worker in local-only mode.
+    instance.setCompat(null)
+    active = { id, instance }
+    const stop = () => void unload()
+    signal.addEventListener('abort', stop, { once: true })
+    try {
+      await instance.loadModel([blob], {
+        // Only Qwen needs a multi-turn conversation. Translators receive a
+        // clipped sentence, a short fragment and at most two glossary entries.
+        n_ctx: id === 'qwen' ? 1536 : 1024,
+        n_threads: 1,
+        n_parallel: 1,
+        n_gpu_layers: 0,
+        n_batch: 64,
+        n_ubatch: 32,
+        n_ctx_checkpoints: 0,
+        cache_idle_slots: false,
+        warmup: false,
+      })
+      signal.throwIfAborted()
+      return instance
+    } catch (err) {
+      await unload()
+      signal.throwIfAborted()
+      throw new Error(
+        'Could not start the model. Try closing other tabs or using a recent Chromium browser.',
+        { cause: err },
+      )
+    } finally {
+      signal.removeEventListener('abort', stop)
+    }
+  } finally {
+    // The portable WASM has already been compiled by the worker.
+    if (url.startsWith('blob:')) URL.revokeObjectURL(url)
+  }
+}
+
 export function infer(id: ModelId, input: string | Message[], signal: AbortSignal, maxTokens: number) {
   return enqueue(async () => {
     signal.throwIfAborted()
     clearTimeout(idle)
+    const model = await runtime(id, signal)
+    // The streaming API checks for cancellation between generated tokens.
+    // Keep a responsive worker warm, but never leave a stuck one blocking
+    // the queue after cancellation or a deadline.
+    let watchdog: number | undefined
+    const stop = () => {
+      watchdog = window.setTimeout(() => void unload(), 1500)
+    }
+    signal.addEventListener('abort', stop, { once: true })
     try {
-      if (active?.id !== id) {
-        await unload()
-        signal.throwIfAborted()
-        const blob = await readModel(id)
-        signal.throwIfAborted()
-        if (!blob) throw new Error('Install or import this model under Settings → Translation & tutor.')
-        const url = assetURL('wasm/wllama.wasm', 'application/wasm')
-        const quiet = () => {}
-        const instance = new Wllama(
-          { default: url },
-          { suppressNativeLog: true, logger: { log: quiet, error: quiet, warn: quiet, debug: quiet } },
-        )
-        // The runtime defaults to a remote compatibility worker on older
-        // browsers. Never fetch code from a CDN when the user selects local.
-        instance.setCompat(null)
-        active = { id, instance, url }
-        const stop = () => {
-          void instance.exit().catch(() => {})
-        }
-        signal.addEventListener('abort', stop, { once: true })
-        try {
-          await instance.loadModel([blob], {
-            n_ctx: 1536,
-            n_threads: 1,
-            n_parallel: 1,
-            n_gpu_layers: 0,
-            n_batch: 128,
-            warmup: false,
-          })
-          signal.throwIfAborted()
-        } catch (err) {
-          await unload()
-          signal.throwIfAborted()
-          throw new Error(
-            'Could not start the model. Try closing other tabs or using a recent Chromium browser.',
-            { cause: err },
-          )
-        } finally {
-          signal.removeEventListener('abort', stop)
-        }
+      signal.throwIfAborted()
+      const options = { temperature: 0.1, max_tokens: maxTokens, abortSignal: signal, stream: true as const }
+      let answer = ''
+      if (typeof input === 'string') {
+        await model.createCompletion({
+          ...options,
+          prompt: input,
+          stop: ['<|plamo:tag|>', '<|plamo:bos|>'],
+          onData: (chunk) => {
+            answer += chunk.choices[0]?.text ?? ''
+          },
+        })
+      } else {
+        await model.createChatCompletion({
+          ...options,
+          messages: input,
+          onData: (chunk) => {
+            answer += chunk.choices[0]?.delta?.content ?? ''
+          },
+        })
       }
       signal.throwIfAborted()
-      const options = { temperature: 0.1, max_tokens: maxTokens, abortSignal: signal, stream: false as const }
-      const runtime = active.instance
-      const answer =
-        typeof input === 'string'
-          ? (
-              await runtime.createCompletion({
-                ...options,
-                prompt: input,
-                stop: ['<|plamo:tag|>', '<|plamo:bos|>'],
-              })
-            ).choices[0]?.text
-          : (await runtime.createChatCompletion({ ...options, messages: input })).choices[0]?.message.content
-      signal.throwIfAborted()
-      if (!answer?.trim()) throw new Error('The model returned no text.')
+      if (!answer.trim()) throw new Error('The model returned no text.')
       return answer.trim()
+    } catch (error) {
+      signal.throwIfAborted()
+      // A failed runtime may have lost its worker. Allow a clean retry.
+      await unload()
+      throw error
     } finally {
-      idle = window.setTimeout(() => void release(), 90000)
+      signal.removeEventListener('abort', stop)
+      clearTimeout(watchdog)
+      if (active) idle = window.setTimeout(() => void release(), 90000)
     }
-  })
+  }, signal)
 }
