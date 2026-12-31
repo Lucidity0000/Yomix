@@ -1,12 +1,11 @@
 import { useLayoutEffect, useState, useRef } from 'react'
 import { ScanText, X } from 'lucide-react'
-import { createWorker, OEM, PSM, type Worker } from 'tesseract.js'
-import { assetURL, bytes } from './assets'
+import { recognize } from './ocrWorker'
 import { resolveLanguage } from './language'
 import { cleanScan, ocrCodes } from './media/source'
 import type { Lang } from './types'
 
-type ScanJob = { worker?: Worker; path?: string; controller: AbortController; canvas?: HTMLCanvasElement }
+type ScanJob = { controller: AbortController; canvas?: HTMLCanvasElement }
 export function useScan(lang: Lang, autoLanguage = false) {
   const task = useRef<ScanJob | undefined>(undefined)
   const mode = autoLanguage ? 'auto' : lang
@@ -19,8 +18,6 @@ export function useScan(lang: Lang, autoLanguage = false) {
     task.current = undefined
     job?.controller.abort()
     if (job?.canvas) job.canvas.width = 0
-    if (job?.path?.startsWith('blob:')) URL.revokeObjectURL(job.path)
-    void job?.worker?.terminate().catch(() => {})
   }
   function cancel() {
     stop()
@@ -72,41 +69,15 @@ export function useScan(lang: Lang, autoLanguage = false) {
         if (bitmap instanceof ImageBitmap) bitmap.close()
         else if (typeof image === 'function') bitmap.width = 0
       }
-      const codes = ocrCodes(lang, autoLanguage)
-      const data = await Promise.all(
-        codes.map(async (code) => ({
-          code,
-          data: await bytes('ocr/' + code + '.bin', job.controller.signal),
-        })),
-      )
-      if (task.current !== job) return
-      const path = (job.path = assetURL('ocr/read.js', 'text/javascript'))
-      job.worker = await createWorker(data, OEM.LSTM_ONLY, {
-        workerPath: path,
-        workerBlobURL: false,
-        corePath: path,
-        cacheMethod: 'none',
-        errorHandler: () => {},
-        logger: ({ status, progress }) => {
-          if (task.current === job && status === 'recognizing text') set(Math.round(progress * 100))
+      const text = await recognize(
+        canvas,
+        ocrCodes(lang, autoLanguage),
+        layout,
+        job.controller.signal,
+        (n) => {
+          if (task.current === job) set(n)
         },
-      })
-      // Recognition never reinitializes the worker with the same data.
-      data.length = 0
-      if (job.path?.startsWith('blob:')) URL.revokeObjectURL(job.path)
-      job.path = undefined
-      if (task.current !== job) {
-        await job.worker.terminate()
-        return
-      }
-      await job.worker.setParameters({
-        tessedit_pageseg_mode: layout === 'page' ? PSM.AUTO : PSM.SINGLE_BLOCK,
-        user_defined_dpi: '200',
-      })
-      if (task.current !== job) return
-      const {
-        data: { text },
-      } = await job.worker.recognize(canvas)
+      )
       if (task.current !== job) return
       if (!text.trim()) throw new Error('No readable text found. Try a closer crop.')
       show(cleanScan(text))

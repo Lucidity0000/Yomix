@@ -12,13 +12,16 @@ for (const language of ['eng', 'chi_tra']) {
 }
 const core = await readFile(root + 'tesseract.js-core/tesseract-core-lstm.wasm.js', 'utf8')
 const worker = await readFile(root + 'tesseract.js/dist/worker.min.js', 'utf8')
-// Tesseract.js 7.0 loads Lang.data correctly but initialize() passes those
-// bytes as filenames. Pass just the already loaded language codes to Init.
-const languageCodes = `
-self.addEventListener('message', ({data})=>{
-  if (data.action==='initialize' && Array.isArray(data.payload.langs))
-    data.payload.langs=data.payload.langs.map(l=>typeof l==='string'? l : l.code)
-})
+// Tesseract.js 7 echoes the entire language payload on success. Caching
+// is disabled and each scan uses a fresh worker. Drop the already-loaded
+// packs here, before postMessage would copy them back to the reader.
+const acknowledgePacks = `
+const reply = self.postMessage.bind(self)
+self.postMessage = (message, ...args) => {
+  if (message.action === 'loadLanguage' && message.status === 'resolve' && Array.isArray(message.data))
+    message.data.length = 0
+  reply(message, ...args)
+}
 `
 // The legacy Chinese trained data emits explicit warnings about parameters
 // unused by the LSTM engine. Preserve the messages at their actual severity.
@@ -29,7 +32,7 @@ self.TesseractCore = options => loadCore({
   ...options
 });
 `
-await writeFile('public/ocr/read.js', languageCodes + core + '\n;' + workerCore + worker)
+await writeFile('public/ocr/read.js', core + '\n;' + workerCore + acknowledgePacks + worker)
 await copyFile(root + '@wllama/wllama/esm/wasm/wllama.wasm', 'public/wasm/wllama.wasm')
 // Keep PDF parsing out of the main bundle and use a local, version-matched worker.
 for (const name of ['pdf', 'pdf.worker'])

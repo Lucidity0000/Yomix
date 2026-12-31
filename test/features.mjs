@@ -28,6 +28,23 @@ async function ocr(portable) {
   const p = await create(portable)
   await p.context().setOffline(true)
   await btn(p, 'New text').click()
+  await p.evaluate(() => {
+    const send = Worker.prototype.postMessage
+    window.ocrTransfers = []
+    Worker.prototype.postMessage = function (packet, ...args) {
+      if (packet?.action === 'loadLanguage')
+        this.addEventListener('message', ({ data }) => {
+          if (data.action === 'loadLanguage' && data.status === 'resolve')
+            window.ocrTransfers.push(['ack', data.data.length])
+        })
+      send.call(this, packet, ...args)
+      // Transferring leaves the original typed arrays detached.
+      if (packet?.action === 'loadLanguage')
+        window.ocrTransfers.push(['packs', ...packet.payload.langs.map(({ data }) => data.byteLength)])
+      if (packet?.action === 'initialize') window.ocrTransfers.push(['init', packet.payload.langs])
+      if (packet?.action === 'recognize') window.ocrTransfers.push(['image', packet.payload.image.byteLength])
+    }
+  })
   for (const [lang, phrase] of [
     ['en', 'The train arrived at the station.'],
     ['zh', '今天早上我搭火車去車站。'],
@@ -53,7 +70,14 @@ async function ocr(portable) {
     const result = await p.getByLabel('Recognized text').inputValue()
     console.log(portable ? 'portable' : 'web', 'OCR', lang, result)
     assert.ok(lang === 'en' ? result.includes('station') : result.includes('火車'))
+    assert.deepEqual(await p.evaluate(() => window.ocrTransfers.splice(0).sort()), [
+      ['ack', 0],
+      ['image', 0],
+      ['init', lang === 'en' ? 'eng' : 'chi_tra+eng'],
+      lang === 'en' ? ['packs', 0] : ['packs', 0, 0],
+    ])
     await btn(p, 'Insert text').click()
+    assert.equal(p.workers().length, 0)
     assert.ok((await p.locator('#article').inputValue()).includes(result))
   }
   await p.context().close()
