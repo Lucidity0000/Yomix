@@ -1,5 +1,5 @@
 import { handwritten } from './dictionary'
-import { extendedEntry, extendedIndex, listings } from './lexicon'
+import { extendedEntry, extendedIndex, extendedListing, extendedSpelling, listings } from './lexicon'
 import type { Entry } from './types'
 
 export const foldSearch = (s: string) =>
@@ -9,7 +9,7 @@ export const foldSearch = (s: string) =>
     .replace(/[ァ-ヶ]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 96))
 
 // Only the hand-written lessons have inflections of the same sense.
-// Keep the extended lexicon compact for short saved lists and backups.
+// Listing and backup validation never need to load the example sentence.
 function buildCatalog() {
   const words = new Map<string, Entry>()
   const forms = new Map<string, Entry[]>()
@@ -27,6 +27,10 @@ function buildCatalog() {
       const i = extendedIndex(id)
       return i === undefined ? words.get(id) : extendedEntry(i)
     },
+    listing(id: string) {
+      const i = extendedIndex(id)
+      return i === undefined ? words.get(id) : extendedListing(i)
+    },
     has(id: string) {
       return words.has(id) || extendedIndex(id) !== undefined
     },
@@ -39,7 +43,9 @@ function buildCatalog() {
     headwords,
     forms,
     hasForm(id: string, ja: string) {
-      return headwords.get(id)?.ja === ja || !!forms.get(id)?.some((entry) => entry.ja === ja)
+      const i = extendedIndex(id)
+      if (i !== undefined) return extendedSpelling(i) === ja
+      return words.get(id)?.ja === ja || !!forms.get(id)?.some((entry) => entry.ja === ja)
     },
   }
 }

@@ -47,16 +47,16 @@ export function WordCollection({ view }: { view: View }) {
     easy ? s.easy[id]?.date : view === 'Saved' ? s.saved[id] : s.history[id]?.last
   const lang = s.explainLang === 'source' ? s.language : s.explainLang
   const browse = view === 'Dictionary'
-  useEffect(() => (browse ? releaseDetails : undefined), [browse])
+  useEffect(() => releaseDetails, [])
   const due = view === 'Review'
   const term = foldSearch(query.trim())
   const { headwords, forms } = vocabulary()
   const records = browse ? undefined : easy ? s.easy : view === 'Saved' ? s.saved : s.history
   const all = useMemo(() => {
     if (!records) return [...headwords.values()]
-    const list: Entry[] = []
+    const list: Listing[] = []
     for (const id of Object.keys(records)) {
-      const e = headwords.get(id)
+      const e = headwords.listing(id)
       if (e) list.push(e)
     }
     return list

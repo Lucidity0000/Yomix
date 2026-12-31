@@ -64,8 +64,14 @@ test('compact listings preserve every level, filter and normalized search term b
   clearCache()
   const entries = [...listings()]
   assert.equal(entries.length, extended.length)
-  assert.ok(entries.filter((word) => 'index' in word).length > 10000)
-  const { headwords } = vocabulary()
+  assert.ok(entries.every((word) => 'index' in word))
+  const { headwords, hasForm } = vocabulary()
+  for (const [i, item] of entries.entries()) {
+    assert.deepEqual(headwords.listing(item.id), item)
+    assert.ok(hasForm(item.id, extended[i].ja))
+    assert.equal(hasForm(item.id, 'not a dictionary form'), false)
+  }
+  assert.equal([...listings()].filter((word) => 'index' in word).length, extended.length)
   for (const [i, item] of entries.entries()) {
     const original = extended[i]
     assert.equal(item.id, original.id)

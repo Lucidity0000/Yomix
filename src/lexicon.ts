@@ -237,6 +237,9 @@ export function extendedEntry(index: number): Entry {
   // Preserve identity across languages, flashcards and open dialogs.
   return (entries[index] ??= expand(index))
 }
+export function extendedSpelling(index: number) {
+  return details.get(index).ja[index % blockSize]
+}
 
 export function expandDictionary(): Entry[] {
   return spellings().ids.map((_, i) => extendedEntry(i))
@@ -252,12 +255,14 @@ export function* extraExamples(term: string) {
 
 // Browse with just the filter keys. Only the visible page needs full entries.
 export type Listing = Entry | (Pick<Entry, 'level' | 'kind' | 'id'> & { index: number })
-export function* listings(): Generator<Listing> {
+export function extendedListing(index: number): Listing {
+  if (entries[index]) return entries[index]
   const { ids, level, group } = spellings()
-  for (let i = 0; i < ids.length; i++) {
-    const id = ids[i]
-    yield entries[i] ?? { index: i, id, level: wordLevel(level[i]), kind: wordKind(group[i]) }
-  }
+  return { index, id: ids[index], level: wordLevel(level[index]), kind: wordKind(group[index]) }
+}
+export function* listings(): Generator<Listing> {
+  const { ids } = spellings()
+  for (let i = 0; i < ids.length; i++) yield extendedListing(i)
 }
 export function displayed(item: Listing) {
   return 'index' in item ? extendedEntry(item.index) : item

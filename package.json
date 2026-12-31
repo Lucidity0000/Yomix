@@ -13,7 +13,7 @@
     "test:relay": "node --import tsx test/relay.mjs",
     "test:model": "node test/local-model.mjs",
     "benchmark": "node --import tsx scripts/benchmark.ts",
-    "benchmark:memory": "node --expose-gc --import tsx scripts/session-memory.mjs && node test/memory.mjs",
+    "benchmark:memory": "node --expose-gc --import tsx scripts/session-memory.mjs && node --import tsx test/memory.mjs",
     "prebuild": "node scripts/assets.mjs",
     "predev": "node scripts/assets.mjs",
     "review": "node --import tsx scripts/review.ts",

@@ -1,9 +1,10 @@
-// Production reader and packaged extension content script. Run with node test/memory.mjs after npm run build.
+// Production reader and packaged extension. Run with node --import tsx test/memory.mjs after npm run build.
 // CDP reports the main realm's live JS heap after collection, not total device RAM.
 import { chromium } from 'playwright'
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { resolve, sep } from 'node:path'
+import { dictionary } from '../src/dictionary.ts'
 
 const browser = await chromium.launch({
   executablePath:
@@ -20,6 +21,14 @@ const subtitles = Buffer.from(
       (_, i) => stamp(i) + ' --> ' + stamp(i + 1) + '\nCue ' + i + '. I made it in time for the train.',
     ).join('\n\n'),
 )
+const savedWords = dictionary.filter((entry) => entry.extended).slice(0, 5000)
+const profile = JSON.stringify({
+  saved: Object.fromEntries(savedWords.map(({ id }, i) => [id, i + 1])),
+  forms: Object.fromEntries(savedWords.map(({ id, ja }) => [id, [ja]])),
+  history: Object.fromEntries(
+    savedWords.map(({ id }, i) => [id, { count: 2, posts: 1, last: i + 1, due: i + 2 }]),
+  ),
+})
 async function collector(page) {
   const cdp = await page.context().newCDPSession(page)
   return async function collect(stage) {
@@ -190,6 +199,33 @@ async function measure() {
   assert.deepEqual(await words.allTextContents(), before)
   await paste('The supermarket.')
   assert.match(await words.first().textContent(), /スーパーマーケット/)
+
+  // Start a new document in this profile. Exercise beyond the initial 40
+  // entries and keep learning data in local storage for the return trip.
+  await page.evaluate((data) => localStorage.setItem('yomu-v1', data), profile)
+  await page.reload()
+  await words.first().waitFor()
+  await collect('Reader with 5,000 saved words')
+  await button('Vocabulary').click()
+  const rows = page.locator('.collection-row .item')
+  const search = page.getByLabel('Search words and phrases')
+  const needle = savedWords[1732]
+  for (const view of ['Saved', 'History', 'Review']) {
+    await page.locator('.tabs').getByRole('button', { name: view, exact: true }).click()
+    await rows.first().waitFor()
+    assert.equal(await rows.count(), 40)
+    assert.match(await page.locator('.more-words').textContent(), /4960 left/)
+    if (view === 'Saved') await collect('5,000 saved words')
+    await search.fill(needle.ja)
+    const label = view === 'Review' ? needle.meaning.en : needle.ja
+    await rows.getByText(label, { exact: true }).first().waitFor()
+    if (view === 'History') await collect('5,000-word history search')
+    await search.fill('')
+  }
+  await button('Reader').click()
+  await words.first().waitFor()
+  assert.equal(await page.evaluate(() => localStorage.getItem('yomu-v1')), profile)
+  await collect('After vocabulary')
   assert.deepEqual(errors, [])
   await context.close()
 }
