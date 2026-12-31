@@ -126,7 +126,11 @@ internal sealed partial class Layer
                     announcement = Explanation(body, m, true);
                 }
                 var actions = new WrapPanel();
-                if (!expanded) actions.Children.Add(Control("Explain", () => _ = Run("explain")));
+                if (!expanded)
+                {
+                    actions.Children.Add(Control("Explain", () => _ = Run("explain")));
+                    actions.Children.Add(PronounceButton(body, m, true));
+                }
                 actions.Children.Add(SaveButton(m, true));
                 actions.Children.Add(Control("Too easy", () => _ = Run("master")));
                 actions.Children.Add(Control("Doesn’t fit here", () => _ = Run("reject")));

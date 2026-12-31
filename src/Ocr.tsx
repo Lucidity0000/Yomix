@@ -2,11 +2,14 @@ import { useLayoutEffect, useState, useRef } from 'react'
 import { ScanText, X } from 'lucide-react'
 import { createWorker, OEM, PSM, type Worker } from 'tesseract.js'
 import { assetURL, bytes } from './assets'
+import { resolveLanguage } from './language'
+import { cleanScan, ocrCodes } from './media/source'
 import type { Lang } from './types'
 
 type ScanJob = { worker?: Worker; path?: string }
-export function useScan(lang: Lang) {
+export function useScan(lang: Lang, autoLanguage = false) {
   const task = useRef<ScanJob | undefined>(undefined)
+  const mode = autoLanguage ? 'auto' : lang
   const [percent, set] = useState<number>()
   const [result, show] = useState('')
   const [reviewing, review] = useState(false)
@@ -25,9 +28,12 @@ export function useScan(lang: Lang) {
     review(false)
   }
   useLayoutEffect(() => {
-    cancel()
+    // End an in-flight recognition job when the model choice changes.
+    // Keep completed text and corrections until the reader discards them.
+    set(undefined)
+    fail('')
     return stop
-  }, [lang])
+  }, [mode])
   async function scan(
     image: File | HTMLCanvasElement | (() => HTMLCanvasElement),
     layout: 'block' | 'page' = 'block',
@@ -60,7 +66,7 @@ export function useScan(lang: Lang) {
       } finally {
         bitmap.close()
       }
-      const codes = lang === 'en' ? ['eng'] : ['chi_tra', 'eng']
+      const codes = ocrCodes(lang, autoLanguage)
       const data = await Promise.all(
         codes.map(async (code) => ({ code, data: await bytes('ocr/' + code + '.bin') })),
       )
@@ -90,11 +96,7 @@ export function useScan(lang: Lang) {
       } = await job.worker.recognize(canvas)
       if (task.current !== job) return
       if (!text.trim()) throw new Error('No readable text found. Try a closer crop.')
-      const value =
-        lang === 'zh'
-          ? text.replace(/(?<=\p{Script=Han})[ \t]+(?=[\p{Script=Han}。！？、，；：])/gu, '')
-          : text
-      show(value.trim())
+      show(cleanScan(text))
       review(true)
     } catch (e) {
       if (task.current === job)
@@ -121,9 +123,18 @@ export function useScan(lang: Lang) {
   }
 }
 
-export function Ocr({ lang, append }: { lang: Lang; append: (text: string) => void }) {
+export function Ocr({
+  lang,
+  autoLanguage = false,
+  append,
+}: {
+  lang: Lang
+  autoLanguage?: boolean
+  append: (text: string) => void
+}) {
   const input = useRef<HTMLInputElement>(null)
-  const { scan, result, show, error, percent, cancel, reviewing } = useScan(lang)
+  const { scan, result, show, error, percent, cancel, reviewing } = useScan(lang, autoLanguage)
+  const detected = resolveLanguage(result, { language: lang, autoLanguage })
   return (
     <div className="scan">
       <input
@@ -153,7 +164,14 @@ export function Ocr({ lang, append }: { lang: Lang; append: (text: string) => vo
             Scanning {percent}% · Cancel
           </button>
         ) : (
-          <small>Offline · {lang === 'en' ? 'English' : 'Traditional Chinese'}</small>
+          <small>
+            Offline ·{' '}
+            {autoLanguage && !result.trim()
+              ? 'Auto-detect'
+              : detected === 'en'
+                ? 'English'
+                : 'Traditional Chinese'}
+          </small>
         )}
       </div>
       {error && <small role="alert">{error}</small>}

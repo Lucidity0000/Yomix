@@ -1,7 +1,7 @@
 {
   "name": "yomu-language-overlay",
   "private": true,
-  "version": "4.0.1",
+  "version": "4.0.2",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -9,7 +9,7 @@
     "extension": "npm run build",
     "test": "node --import tsx --test test/*.test.ts && node --test windows/test/metrics.test.mjs",
     "preview": "vite preview --strictPort --host 0.0.0.0 --port 3000",
-    "test:ui": "node --import tsx test/reader.mjs && node extension/smoke.mjs && node test/features.mjs && node test/bugs.mjs && node test/transfer.mjs && node test/additions.mjs && node test/media.mjs && node test/sync.mjs && node test/recovery.mjs && node test/accessibility.mjs && node test/device-check.mjs && npm run review && node test/review.mjs",
+    "test:ui": "node --import tsx test/reader.mjs && node extension/smoke.mjs && node test/features.mjs && node test/bugs.mjs && node test/transfer.mjs && node test/additions.mjs && node test/pronunciation.mjs && node test/media.mjs && node test/sync.mjs && node test/recovery.mjs && node test/accessibility.mjs && node test/device-check.mjs && npm run review && node test/review.mjs",
     "test:relay": "node --import tsx test/relay.mjs",
     "test:model": "node test/local-model.mjs",
     "benchmark": "node --import tsx scripts/benchmark.ts",

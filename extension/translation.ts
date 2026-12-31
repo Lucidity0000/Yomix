@@ -1,3 +1,4 @@
+import { resolveLanguage } from '../src/language'
 import { manualMatches } from '../src/extras'
 import { levels, type Entry, type Preferences, type State } from '../src/types'
 import { control, el, explanation, meaning, position, saveButton, silence } from './cards'
@@ -86,13 +87,16 @@ export function translator(
         originalFocus.focus({ preventScroll: true })
     }
     const seen = new Set<string>()
-    const { explainLang, language } = state()
+    const { explainLang } = state()
+    const language = resolveLanguage(text, state())
     const lang = explainLang === 'source' ? language : explainLang
     const buttons = new Map<Entry, HTMLButtonElement>()
     const closeButton = control('×', close, 'close')
     closeButton.setAttribute('aria-label', 'Dismiss translation')
     const header = el('div', 'selection-title')
-    header.append(el('strong', '', text), closeButton)
+    const source = el('strong', '', text)
+    source.lang = language === 'en' ? 'en' : 'zh-Hant'
+    header.append(source, closeButton)
     const results = el('div')
     const guard = () => valid() && header.isConnected
     function showResults(preferred?: Entry) {
@@ -132,7 +136,7 @@ export function translator(
     }
     function lookup() {
       if (!valid()) return clear()
-      const entries = manualMatches(text, state().language)
+      const entries = manualMatches(text, language)
       const { min, max } = prefs()
       if (!entries.length)
         results.append(el('p', '', 'No reliable match. Try selecting a shorter phrase or a different word.'))

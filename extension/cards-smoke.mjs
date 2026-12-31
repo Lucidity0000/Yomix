@@ -104,6 +104,10 @@ export async function checkCards(page) {
   assert.equal(await sentence.innerText(), full)
   await sentence.click()
   assert.equal(await sentence.innerText(), original)
+  const earlier = await page.evaluate(() => state().history)
+  await button('Pronounce').click()
+  await page.waitForFunction((full) => voiceRequests.some((r) => r.text === full && r.speed === 0.75), full)
+  assert.deepEqual(await page.evaluate(() => state().history), earlier)
   await button('Explain').click()
   assert.equal(await page.locator('.card .full-example').innerText(), full)
   assert.match(await page.locator('.reader small').innerText(), /^1 /)
@@ -118,6 +122,7 @@ export async function checkCards(page) {
   await page.evaluate(() => document.querySelector('#trial').remove())
 
   // Simulate a host's enabled WebVTT track. No media or microphone access.
+  await page.evaluate(() => settings({ type: 'language', lang: 'auto' }))
   await page.evaluate(() => {
     getSelection().removeAllRanges()
     window.player = document.createElement('video')
@@ -171,9 +176,15 @@ export async function checkCards(page) {
   assert.match(await panel.innerText(), /Train: Hello!\nStation: Bye\./)
   await page.keyboard.up('Alt')
   await page.evaluate(() => {
+    frames.push(new VTTCue(307, 309, '<v Alice>趕上了！'))
+    cue(3)
+  })
+  assert.equal(await token.innerText(), '間に合った')
+  await page.evaluate(() => {
     track.mode = 'disabled'
   })
   await panel.waitFor({ state: 'hidden' })
+  await page.evaluate(() => settings({ type: 'language', lang: 'en' }))
   await page.evaluate(() => settings({ type: 'site', host: 'localhost', status: 'enabled', auto: true }))
   await page.evaluate(() => getSelection().selectAllChildren(document.querySelector('#en')))
   await button('Translate').click()
@@ -183,7 +194,7 @@ export async function checkCards(page) {
   const before = await page.evaluate(() => state())
   const denied = await page.evaluate(async () => {
     window.granted = false
-    const context = { oneOff: false, grant: true, language: 'en', erase: 0 }
+    const context = { oneOff: false, grant: true, language: 'en', autoLanguage: false, erase: 0 }
     const actions = [
       { type: 'lookup', id: 'station', newPost: true },
       { type: 'save', id: 'station', ja: '駅' },
@@ -211,7 +222,7 @@ export async function checkCards(page) {
   await dialog.waitFor({ state: 'hidden' })
   const late = await page.evaluate(async () => {
     document.querySelector('#en').removeAttribute('data-private')
-    const context = { oneOff: true, grant: false, language: 'en', erase: 0 }
+    const context = { oneOff: true, grant: false, language: 'en', autoLanguage: false, erase: 0 }
     const queued = () => chrome.runtime.sendMessage({ type: 'lookup', id: 'train', newPost: true, context })
     await patch({ paused: true })
     const paused = await queued()
@@ -222,5 +233,70 @@ export async function checkCards(page) {
   assert.deepEqual(late, { paused: { error: true }, erased: { error: true }, history: {} })
   console.log(
     'PASS — extension translation, comparison, offline voice requests, collections, immersion and external captions',
+  )
+}
+
+export async function checkLanguages(page) {
+  const choice = (lang) => page.evaluate((lang) => settings({ type: 'language', lang }), lang)
+  const direct = () =>
+    page.evaluate(() => {
+      getSelection().selectAllChildren(document.querySelector('#probe'))
+      return requestOverlay({ translate: true })
+    })
+  await page.evaluate(() => {
+    const sample = document.createElement('div')
+    sample.id = 'probe'
+    sample.textContent = '趕上了'
+    document.body.prepend(sample)
+  })
+  await choice('en')
+  assert.deepEqual(await direct(), {})
+  assert.match(await page.locator('.translation').innerText(), /No reliable match/)
+  await choice('auto')
+  assert.deepEqual(await direct(), {})
+  assert.match(await page.locator('.translation').innerText(), /間に合った/)
+  assert.equal(await page.locator('.translation .meaning').first().getAttribute('lang'), 'zh-Hant')
+  assert.deepEqual(await page.evaluate(() => readSelection('#probe')), {})
+  const token = page.locator('.reader .token')
+  await token.click()
+  assert.equal(await token.getAttribute('lang'), 'zh-Hant')
+  await page.getByRole('button', { name: 'Pronounce' }).click()
+  await page.locator('.voice-status').getByText('まにあった').waitFor()
+  await page.waitForFunction(() => voiceRequests.some((r) => r.text === 'まにあった' && r.speed === 1))
+  assert.deepEqual(await page.evaluate(() => state().history), {})
+  assert.equal(await page.evaluate(() => state().language), 'en')
+  await page.getByRole('button', { name: 'Close reader' }).click()
+  await page.evaluate(async () => {
+    getSelection().removeAllRanges()
+    document.querySelector('#probe').remove()
+    document.querySelector('#zh').remove()
+    const article = document.querySelector('article')
+    const lines = ['The train. ', '火車站。'].map((text) => {
+      const p = document.createElement('p')
+      p.textContent = text.repeat(15)
+      return p
+    })
+    article.replaceChildren(...lines)
+    await settings({ type: 'site', host: 'localhost', status: 'enabled', auto: true })
+  })
+  await page.locator('.marker[data-source="train"]').first().waitFor()
+  const zh = page.locator('.marker[data-source="火車站"]').first()
+  await zh.waitFor()
+  // Auto mode must allow a bounded Chinese check with an English fallback.
+  // Overriding detection while the request is pending invalidates that result.
+  await page.evaluate(async () => {
+    document.querySelector('article p').remove()
+    await chrome.storage.local.set({ 'yomu-v1': { ...state(), overlayModel: 'qwen' } })
+  })
+  await page.waitForFunction(() => modelRequests.length === 1)
+  assert.equal(await page.evaluate(() => modelRequests[0].data.ctx.lang), 'zh')
+  await choice('en')
+  await page.waitForFunction(() => stopped.includes(modelRequests[0].data.id))
+  await page.evaluate(() => modelRequests[0].resolve('駅'))
+  await page.waitForTimeout(350)
+  assert.equal(await page.locator('.marker').count(), 0)
+  assert.equal(await page.evaluate(() => state().autoLanguage), false)
+  console.log(
+    'PASS — extension source detection, language override, local model cancellation and pronunciation',
   )
 }

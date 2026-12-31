@@ -156,12 +156,19 @@ try {
   assert.deepEqual((await ask(paragraph)).words, plan.words)
   assert.deepEqual((await state()).history, {})
 
-  const zh = await ask({
+  const chinese = {
     type: 'analyze',
     unit: 'profile-1',
     text: '趕上了！'.repeat(12),
-    profile: { language: 'zh', density: 30 },
-  })
+    profile: { density: 30 },
+  }
+  const detected = await ask(chinese)
+  assert(detected.words.some((w) => w.ja === '間に合った' && w.meaning.includes('趕上')))
+  const forced = await ask({ ...chinese, profile: { ...chinese.profile, language: 'en' } })
+  assert.deepEqual(forced.words, [])
+  await change({ autoLanguage: false })
+  assert.deepEqual((await ask(chinese)).words, [])
+  const zh = await ask({ ...chinese, profile: { ...chinese.profile, language: 'zh' } })
   assert(zh.words.some((w) => w.ja === '間に合った'))
   assert.equal((await state()).language, 'en')
   const timing = zh.words.find((w) => w.ja === '間に合った')
@@ -170,6 +177,7 @@ try {
   const tool = (command) =>
     ask({ type: 'action', unit: 'profile-1', key: timing.key, command, text: 'Never speak this source.' })
   assert.ok((await tool('save')).error)
+  assert.ok((await tool('listen')).error)
   await acknowledge('profile-1', zh)
   const originalCount = (await state()).history
   await page.evaluate(() => {
@@ -201,6 +209,7 @@ try {
   })
   assert.equal((await tool('slow')).speed, 0.75)
   await tool('listen')
+  assert.deepEqual((await state()).history, originalCount)
   await tool('example')
   await page.evaluate(() => window.deliver({ type: 'silence' }))
   assert.deepEqual(await page.evaluate(() => window.audio), [

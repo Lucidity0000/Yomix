@@ -8,7 +8,7 @@ import { partAt, type Caption } from './captions'
 export class ReadingSession {
   private sections = new Map<string, Sections>()
   private sentences = new Map<string, number>()
-  private runs = new Map<string, Unit>()
+  private runs = new Map<string, Partial<Record<Lang, Unit>>>()
   getSection(id: string) {
     if (!this.sections.has(id)) this.sections.set(id, new Sections('', false))
     return this.sections.get(id)!
@@ -22,13 +22,17 @@ export class ReadingSession {
     return () => undo.forEach((fn) => fn())
   }
   run(text: string, lang: Lang, id: string, section: string, caption?: Caption) {
-    const old = this.runs.get(id)
-    if (old?.text === text && old.lang === lang) return old
+    // Switching source language preserves both the shared sentence counter
+    // and the highlights for each language. A text edit invalidates both.
+    let variants = this.runs.get(id)
+    if ((variants?.en ?? variants?.zh)?.text !== text) variants = {}
+    const old = variants?.[lang]
+    if (old) return old
     const progress = new RunProgress(this, id, section, caption)
     const unit = caption
       ? new CueUnit(text, lang, id, false, progress)
       : new Unit(text, lang, id, false, progress)
-    this.runs.set(id, unit)
+    this.runs.set(id, { ...variants, [lang]: unit })
     return unit
   }
 }

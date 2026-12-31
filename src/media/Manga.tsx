@@ -3,10 +3,11 @@ import type { PointerEvent } from 'react'
 import { ArrowDown, ArrowUp, BoxSelect, RotateCw, ScanText, Trash2, ZoomIn, ZoomOut } from 'lucide-react'
 import { useScan } from '../Ocr'
 import { Passage } from '../Passage'
+import { resolveLanguage } from '../language'
 import type { Unit } from '../session'
 import { useData } from '../store'
 import { ReadingSession } from './units'
-import { Count, PickFile, Start, type ViewProps } from './common'
+import { Count, PickFile, Start, useLanguageHint, type ViewProps } from './common'
 import { crop, detect, rotateBox, styleFor, type Box } from './bubbles'
 
 type Bubble = { id: number; box: Box; text: string }
@@ -77,7 +78,14 @@ export function Manga(props: ViewProps) {
   )
 }
 
-function Board({ bitmap, boxes, lang, reveal }: ViewProps & { bitmap: ImageBitmap; boxes: Box[] }) {
+function Board({
+  bitmap,
+  boxes,
+  lang,
+  autoLanguage,
+  onLanguage,
+  reveal,
+}: ViewProps & { bitmap: ImageBitmap; boxes: Box[] }) {
   const [bubbles, set] = useState<Bubble[]>(() => boxes.map((box, i) => ({ id: i + 1, box, text: '' })))
   const [selected, select] = useState<number | undefined>(bubbles[0]?.id)
   const [zoom, scale] = useState(1)
@@ -88,10 +96,12 @@ function Board({ bitmap, boxes, lang, reveal }: ViewProps & { bitmap: ImageBitma
   const next = useRef(boxes.length + 1)
   const start = useRef<{ x: number; y: number } | undefined>(undefined)
   const stage = useRef<HTMLCanvasElement>(null)
-  const session = useMemo(() => new ReadingSession(), [lang])
+  const session = useMemo(() => new ReadingSession(), [])
   const current = bubbles.find((b) => b.id === selected)
   const index = bubbles.findIndex((b) => b.id === selected)
-  const unitFor = (b: Bubble) => session.run(b.text, lang, 'bubble-' + b.id, 'manga')
+  const unitFor = (b: Bubble) =>
+    session.run(b.text, resolveLanguage(b.text, { language: lang, autoLanguage }), 'bubble-' + b.id, 'manga')
+  const linkedUnit = current && linked.has(current.id) && current.text ? unitFor(current) : undefined
   useLayoutEffect(() => {
     const c = stage.current!
     const { width, height } = bitmap
@@ -168,7 +178,7 @@ function Board({ bitmap, boxes, lang, reveal }: ViewProps & { bitmap: ImageBitma
             <canvas ref={stage} aria-label="Original manga page" />
             {bubbles.map((b, i) => (
               <Layer
-                key={b.id + '-' + lang}
+                key={b.id}
                 bubble={b}
                 number={i + 1}
                 reveal={reveal}
@@ -260,21 +270,23 @@ function Board({ bitmap, boxes, lang, reveal }: ViewProps & { bitmap: ImageBitma
                   </button>
                 </div>
               </div>
-              {linked.has(current.id) && current.text && (
+              {linkedUnit && (
                 <div className="media-linked">
                   <small>This bubble fits better in the reading panel.</small>
                   <Passage
-                    key={current.id + '-' + current.text + '-' + lang}
-                    unit={unitFor(current)}
+                    key={current.id + '-' + current.text + '-' + linkedUnit.lang}
+                    unit={linkedUnit}
                     reveal={reveal}
                   />
                 </div>
               )}
               <Editor
-                key={current.id + lang}
+                key={current.id}
                 bitmap={bitmap}
                 bubble={current}
                 lang={lang}
+                autoLanguage={autoLanguage}
+                onLanguage={onLanguage}
                 save={(patch) => set(bubbles.map((b) => (b.id === selected ? { ...b, ...patch } : b)))}
               />
             </>
@@ -291,17 +303,27 @@ function Editor({
   bitmap,
   bubble,
   lang,
+  autoLanguage,
+  onLanguage,
   save,
-}: {
+}: Pick<ViewProps, 'lang' | 'autoLanguage' | 'onLanguage'> & {
   bitmap: ImageBitmap
   bubble: Bubble
-  lang: ViewProps['lang']
   save: (patch: Partial<Bubble>) => void
 }) {
-  const { result, reviewing, error, percent, scan, cancel } = useScan(lang)
   const [vertical, orient] = useState(false)
+  const canReadVertical = autoLanguage || lang === 'zh'
+  const verticalMode = canReadVertical && vertical
+  const { result, reviewing, error, percent, scan, cancel } = useScan(
+    verticalMode ? 'zh' : lang,
+    autoLanguage && !verticalMode,
+  )
   const [edited, edit] = useState<string>()
   const text = edited ?? (reviewing ? result : bubble.text)
+  useLanguageHint(
+    onLanguage,
+    text.trim() ? resolveLanguage(text, { language: lang, autoLanguage }) : undefined,
+  )
   return (
     <>
       <details>
@@ -328,7 +350,7 @@ function Editor({
           </label>
         ))}
       </details>
-      {lang === 'zh' && (
+      {canReadVertical && (
         <label className="inline">
           <input
             type="checkbox"
@@ -348,7 +370,7 @@ function Editor({
           className="outline"
           onClick={() => {
             edit(undefined)
-            void scan(() => crop(bitmap, bubble.box, vertical))
+            void scan(() => crop(bitmap, bubble.box, verticalMode))
           }}
         >
           <ScanText size={17} />
@@ -453,7 +475,7 @@ function Layer({
           data-original={original || reveal}
           onClick={choose}
         >
-          <Passage key={bubble.text} unit={unit} reveal={reveal} onReveal={show} />
+          <Passage key={unit.lang + bubble.text} unit={unit} reveal={reveal} onReveal={show} />
         </div>
       )}
     </div>

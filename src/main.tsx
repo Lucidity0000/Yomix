@@ -13,6 +13,7 @@ import { samples, type Story } from './stories'
 import { Library } from './Library'
 import { Settings, type Tab } from './Settings'
 import type { Lang } from './types'
+import { detectLanguage, resolveLanguage, type SourceChoice } from './language'
 import '@fontsource-variable/dm-sans'
 import '@fontsource/lora/latin-600.css'
 import '@fontsource/lora/latin-400.css'
@@ -63,6 +64,7 @@ function App() {
   const [system, setSystem] = useState(prefersDark.matches)
   const [page, show] = useState<Page>('Reader')
   const [media, setMedia] = useState<MediaMode>()
+  const [mediaLanguage, setMediaLanguage] = useState<Lang>()
   const articlePosition = useRef(0)
   const [tab, set] = useState<Tab>('Reading')
   const [doc, open] = useState<Document>(() =>
@@ -71,7 +73,7 @@ function App() {
         ? {
             title: 'Shared text',
             text: received,
-            lang: /[\u4e00-\u9fff]/.test(received) ? 'zh' : 'en',
+            lang: resolveLanguage(received, s),
             category: 'Shared',
             id: 'custom-share',
           }
@@ -93,13 +95,15 @@ function App() {
     show(next)
     requestAnimationFrame(() => window.scrollTo(0, next === 'Reader' && next !== page ? scroll.current : 0))
   }
-  function load(story: Story) {
+  function load(story: Story, autoLanguage = s.autoLanguage) {
     if (samples[doc.story.lang].includes(doc.story)) units.current.set(doc.story.lang + doc.story.id, doc)
     const key = story.lang + story.id
     const next = units.current.get(key) ?? makeDocument(story)
     setMedia(undefined)
+    setMediaLanguage(undefined)
     open(next)
-    if (story.lang !== s.language) change({ language: story.lang })
+    if (story.lang !== s.language || autoLanguage !== s.autoLanguage)
+      void change({ language: story.lang, autoLanguage })
     window.scrollTo(0, 0)
     scroll.current = 0
   }
@@ -111,7 +115,7 @@ function App() {
       load({
         title: 'Selected text',
         text,
-        lang: /[\u4e00-\u9fff]/.test(text) ? 'zh' : 'en',
+        lang: resolveLanguage(text, s),
         category: 'Selection',
         id: 'selection-' + Date.now(),
       })
@@ -119,15 +123,18 @@ function App() {
     }
     window.addEventListener('yomu-selection', receive)
     return () => window.removeEventListener('yomu-selection', receive)
-  }, [doc, s.language])
-  function language(lang: Lang) {
+  }, [doc, s.language, s.autoLanguage])
+  function language(choice: SourceChoice) {
     const story = doc.story
+    const autoLanguage = choice === 'auto'
     if (media) {
-      void change({ language: lang })
+      void change({ language: choice === 'auto' ? s.language : choice, autoLanguage })
       return
     }
-    if (lang !== story.lang) load(samples[lang].find((it) => it.id === story.id) ?? { ...story, lang })
-    else if (lang !== s.language) change({ language: lang })
+    const lang = choice === 'auto' ? detectLanguage(story.text, story.lang) : choice
+    if (lang !== story.lang)
+      load(samples[lang].find((it) => it.id === story.id) ?? { ...story, lang }, autoLanguage)
+    else void change({ language: lang, autoLanguage })
   }
   useEffect(() => {
     clearResults()
@@ -171,7 +178,11 @@ function App() {
             ))}
           </nav>
           <div className="inline utilities">
-            <LanguageMenu lang={media ? s.language : doc.story.lang} setLang={language} />
+            <LanguageMenu
+              lang={media ? (s.autoLanguage && mediaLanguage) || s.language : doc.story.lang}
+              auto={s.autoLanguage}
+              setLang={language}
+            />
             <span className="divider" />
             <button
               className="icon theme"
@@ -187,8 +198,16 @@ function App() {
         {page === 'Reader' && media ? (
           <Media
             mode={media}
+            onLanguage={setMediaLanguage}
             onClose={() => {
-              setMedia(undefined)
+              const { story } = doc
+              const lang = resolveLanguage(story.text, s)
+              if (lang !== story.lang) {
+                load(samples[lang].find((it) => it.id === story.id) ?? { ...story, lang })
+              } else {
+                setMedia(undefined)
+                setMediaLanguage(undefined)
+              }
               requestAnimationFrame(() => {
                 window.scrollTo(0, articlePosition.current)
                 document
@@ -204,6 +223,7 @@ function App() {
             load={load}
             openMedia={(mode) => {
               articlePosition.current = window.scrollY
+              setMediaLanguage(undefined)
               setMedia(mode)
               window.scrollTo(0, 0)
             }}

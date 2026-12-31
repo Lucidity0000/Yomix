@@ -1,6 +1,7 @@
 import { SelectionTools, selectedText } from './SelectionTools'
 import { Popup } from './Popup'
 import { Gloss } from './Gloss'
+import { Pronounce, usePlayback, voiceMessage } from './Playback'
 import type { PassageProps } from './Passage'
 import type { MediaMode } from './media/Media'
 import { Clapperboard, PanelsTopLeft, FolderOpen, Blend } from 'lucide-react'
@@ -26,8 +27,11 @@ import {
   PencilLine,
   MousePointerClick,
   Sparkles,
+  Volume2,
+  Square,
 } from 'lucide-react'
-import type { Match, Lang, Preferences } from './types'
+import type { Match, Preferences } from './types'
+import { detectLanguage, type SourceChoice } from './language'
 import { change, useData, notify } from './store'
 import { samples, type Story } from './stories'
 import { rejectionKey } from './engine'
@@ -143,36 +147,48 @@ function NewText({
   story,
   editing,
 }: {
-  onOpen: (s: Story) => void
+  onOpen: (s: Story, autoLanguage: boolean) => void
   close: () => void
   story: Story
   editing: boolean
 }) {
   const [value, edit] = useState(editing ? story.text : '')
-  const [lang, setLang] = useState<Lang>(story.lang)
+  const s = useData()
+  const [choice, choose] = useState<SourceChoice>(s.autoLanguage ? 'auto' : story.lang)
   const [title, name] = useState(editing ? story.title : '')
-  const manualLang = useRef(false)
   const [selection, selected] = useState('')
+  const input = useRef<HTMLTextAreaElement>(null)
+  useEffect(() => {
+    // Mobile selection handles can move without a keyup or mouseup event.
+    const field = input.current!
+    const read = () => selected(field.value.slice(field.selectionStart, field.selectionEnd))
+    field.addEventListener('select', read)
+    field.addEventListener('selectionchange', read)
+    return () => {
+      field.removeEventListener('select', read)
+      field.removeEventListener('selectionchange', read)
+    }
+  }, [])
+  const source = selection.trim() ? selection : value
+  const lang = choice === 'auto' ? detectLanguage(source, story.lang) : choice
   function update(text: string) {
     edit(text)
     selected('')
-    if (!manualLang.current && text.trim()) setLang(/[\u4e00-\u9fff]/.test(text) ? 'zh' : 'en')
   }
   return (
     <Dialog title={editing ? 'Edit text' : 'New text'} close={close}>
       <div className="stack">
-        <div className="between">
+        <div className="between wrap source-choice">
           <label htmlFor="article">Original text</label>
-          <Language
-            lang={lang}
-            setLang={(next) => {
-              manualLang.current = true
-              setLang(next)
-            }}
-          />
+          <Language lang={choice} setLang={choose} detected={source.trim() ? lang : undefined} />
         </div>
-        <Ocr lang={lang} append={(text) => update(value ? value + '\n' + text : text)} />
+        <Ocr
+          lang={lang}
+          autoLanguage={choice === 'auto'}
+          append={(text) => update(value ? value + '\n' + text : text)}
+        />
         <textarea
+          ref={input}
           autoFocus
           id="article"
           rows={9}
@@ -200,13 +216,16 @@ function NewText({
             className="primary"
             disabled={!value.trim()}
             onClick={() => {
-              onOpen({
-                id: 'custom-' + Date.now(),
-                title: title.trim() || (lang === 'en' ? 'My text' : '我的文章'),
-                category: selection.trim() ? 'Selection' : 'My text',
-                text: selection.trim() ? selection : value,
-                lang,
-              })
+              onOpen(
+                {
+                  id: 'custom-' + Date.now(),
+                  title: title.trim() || (lang === 'en' ? 'My text' : '我的文章'),
+                  category: selection.trim() ? 'Selection' : 'My text',
+                  text: source,
+                  lang,
+                },
+                choice === 'auto',
+              )
               close()
             }}
           >
@@ -311,7 +330,7 @@ export function Reader({
   doc: Document
   embedded?: PassageProps
   openMedia?: (mode: MediaMode) => void
-  load?: (s: Story) => void
+  load?: (s: Story, autoLanguage?: boolean) => void
   settings?: (tab?: Tab) => void
 }) {
   const { story, unit } = doc
@@ -391,6 +410,12 @@ export function Reader({
     if (reveal && active?.mode !== 'pinned') close()
   }, [reveal, active, close])
   const live = active && available.includes(active.m) ? active : undefined
+  const { playing, play, stop } = usePlayback<Match>(unit, () => notify(voiceMessage(lang)))
+  const audible = (m: Match) => m.full || !unit.recall.has(m.start) || unit.revealed.has(m.start)
+  const listenable = available.filter(audible)
+  useEffect(() => {
+    if (playing && (live || modal || reveal || !listenable.includes(playing))) stop()
+  }, [playing, live, modal, reveal, listenable, stop])
   const studying = study && available.includes(study)
   useEffect(() => {
     if (study && !studying) focusTerm(undefined)
@@ -424,7 +449,14 @@ export function Reader({
     leaving.current = undefined
   }
   function preview(m: Match, e: React.PointerEvent<HTMLElement>) {
-    if (e.buttons || e.pointerType !== 'mouse' || reveal || live?.mode === 'pinned' || live?.mode === 'strip')
+    if (
+      playing ||
+      e.buttons ||
+      e.pointerType !== 'mouse' ||
+      reveal ||
+      live?.mode === 'pinned' ||
+      live?.mode === 'strip'
+    )
       return
     const el = e.currentTarget
     if (live?.m === m) {
@@ -503,6 +535,7 @@ export function Reader({
             (flipped ? ' flipped' : '') +
             (reverse && flipped ? ' recall' : '') +
             (live?.m === m ? ' current' : '') +
+            (playing === m ? ' speaking' : '') +
             (reveal ? ' revealed' : '')
           }
           key={rejectionKey(m)}
@@ -566,6 +599,9 @@ export function Reader({
           enter={enter}
           close={close}
         >
+          {live.mode === 'strip' && (
+            <Pronounce key={rejectionKey(live.m)} entry={live.m.entry} sentence={live.m.full} lang={lang} />
+          )}
           {live.mode !== 'strip' && (
             <>
               <div className="buttons">
@@ -698,7 +734,7 @@ export function Reader({
                   load({
                     title: 'Selected text',
                     category: 'Selection',
-                    lang: story.lang,
+                    lang: s.autoLanguage ? detectLanguage(text, story.lang) : story.lang,
                     text,
                     id: 'selection-' + Date.now(),
                   })
@@ -842,6 +878,29 @@ export function Reader({
               <Clock3 size={14} />
               {minutes} min read
             </span>
+            {!!listenable.length && (
+              <button
+                className="speak listen-replacements"
+                aria-label={playing ? 'Stop pronunciation' : 'Listen to replacements'}
+                title={playing ? 'Stop pronunciation' : 'Pronounce Japanese replacements in order'}
+                onClick={
+                  playing
+                    ? stop
+                    : () => {
+                        close()
+                        play(
+                          listenable.map((match) => ({
+                            key: match,
+                            text: match.full ?? match.entry.kana,
+                          })),
+                        )
+                      }
+                }
+              >
+                {playing ? <Square size={15} /> : <Volume2 size={17} />}
+                <span>{playing ? 'Stop' : 'Listen'}</span>
+              </button>
+            )}
           </div>
           <h1 lang={story.lang}>{story.title}</h1>
           {!enabled && (
@@ -968,7 +1027,6 @@ export function Reader({
                   <button
                     className="vocab"
                     title={'Explain ' + m.entry.ja}
-
                     onClick={(e) => pin(m, e.currentTarget)}
                   >
                     <span className="jp-row">
@@ -976,6 +1034,21 @@ export function Reader({
                       <span lang="ja">{m.entry.kana}</span>
                     </span>
                     <span>{m.entry.meaning[lang]}</span>
+                  </button>
+                  <button
+                    className="icon speak"
+                    aria-label={playing === m ? 'Stop ' + m.entry.ja : 'Listen to ' + m.entry.ja}
+                    title={playing === m ? 'Stop' : 'Pronounce ' + m.entry.ja}
+                    onClick={
+                      playing === m
+                        ? stop
+                        : () => {
+                            close()
+                            play([{ key: m, text: m.entry.kana }])
+                          }
+                    }
+                  >
+                    {playing === m ? <Square size={15} /> : <Volume2 size={18} />}
                   </button>
                   <BookmarkButton entry={m.entry} />
                 </div>

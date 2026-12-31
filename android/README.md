@@ -1,6 +1,6 @@
 # Yomu for Android
 
-These development builds use version 4.0.1 (code 6), require Android 8.0 or later with an up-to-date Android System WebView, and target API 34.
+These development builds use version 4.0.2 (code 7), require Android 8.0 or later with an up-to-date Android System WebView, and target API 34.
 
 | Build                              | Android package                 | Network access                                                                                                          |
 | ---------------------------------- | ------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
@@ -23,10 +23,10 @@ In **Explain**, use **Listen** for the displayed reading or **Play example** for
 
 1. Open **Settings → Apps & sites → Manage apps**. Read the disclosure, switch on **Enable reading overlay** and confirm consent. All source switches start off.
 2. Select a public reading app. The 19 predefined candidates include Wikipedia, Feeder, Google News and ReadEra. **Add a public reading app** accepts an exact package ID for an additional reading app. It starts disabled. The package filter checks reading-related names and rejects likely sensitive categories. It cannot verify the publisher or the type of content. Yomu never lists installed apps.
-3. Use **Profile** for an app's reading mode, source and explanation languages, any inclusive N5–N1 range, Japanese register, density, lengths, sentence limit and preferred topics. Crossing a level boundary adjusts the opposite end. The last finite limit is retained when choosing **No limit**. **Reset** restores inherited settings.
+3. By default, Yomu detects English or Traditional Chinese for each visible block of text. Use **Profile** to override the reader’s language setting for an app, or choose its reading mode, explanation language, any inclusive N5–N1 range, Japanese register, density, lengths, sentence limit and preferred topics. Crossing a level boundary adjusts the opposite end. The last finite limit is retained when choosing **No limit**. **Reset** restores inherited settings.
 4. Open **Android accessibility settings** and enable the chosen installation's reading overlay. Android controls this grant. Use Share if your device or administrator disallows the service.
 5. Open an article. Tap the floating **Yomu** button to read the current view. **Automatic replacements** is optional and runs after scrolling settles. Support depends on the app version, layout and accessibility information supplied.
-6. Tap a Japanese label to reveal the original. Tap again to switch back. The attached strip offers **Explain**, **Too easy** with a short Undo, and **Doesn’t fit here**. Only **Explain** records a lookup. Corrections suppress the mapping in this context for the session. Hold **Hold originals** to temporarily reveal all labels. The strip and cards follow the reader's colors and text size together with Android font scaling.
+6. Tap a Japanese label to reveal the original. Tap again to switch back. Choose **Pronounce** on the strip to hear the Japanese reading with your offline voice. The strip also offers **Explain**, **Save**, **Too easy** with a short Undo, and **Doesn’t fit here**. Only **Explain** records a lookup. Corrections suppress the mapping in this context for the session. Hold **Hold originals** to temporarily reveal all labels. The strip and cards follow the reader's colors and text size together with Android font scaling.
 7. **Pause** can pause the current app, all reading overlays, or the entire installation including the reader. Resume a paused app in **Manage apps**, or switch it off to exclude it. For a global pause, turn off **Pause everywhere** in **Apps & sites**. **Disconnect and clear app choices** removes Android app settings and disables the connected service. Revoke the system grant directly in Android Accessibility at any time.
 
 ## Check automatic replacements with an installed model

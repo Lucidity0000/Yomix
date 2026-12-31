@@ -1,10 +1,22 @@
 import type { ReactNode } from 'react'
-import { useRef } from 'react'
+import { useEffect, useRef } from 'react'
 import { FolderOpen } from 'lucide-react'
 import { useData } from '../store'
 import type { Lang } from '../types'
 
-export type ViewProps = { lang: Lang; reveal: boolean }
+export type ViewProps = {
+  lang: Lang
+  autoLanguage: boolean
+  onLanguage?: (language: Lang | undefined) => void
+  reveal: boolean
+}
+
+export function useLanguageHint(onLanguage: ViewProps['onLanguage'], language?: Lang) {
+  useEffect(() => {
+    onLanguage?.(language)
+    return () => onLanguage?.(undefined)
+  }, [onLanguage, language])
+}
 
 export function PickFile({
   accept,

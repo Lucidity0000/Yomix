@@ -66,7 +66,11 @@ async function save(action: Action, sender: chrome.runtime.MessageSender) {
         state.paused = action.paused
         break
       case 'language':
-        state.language = action.lang
+        if (action.lang === 'auto') state.autoLanguage = true
+        else if (action.lang === 'zh' || action.lang === 'en') {
+          state.language = action.lang
+          state.autoLanguage = false
+        } else throw new Error('Unsupported language')
         break
     }
     await chrome.storage.local.set({ [key]: state })
@@ -108,6 +112,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
     before?.eraseRevision !== after?.eraseRevision ||
     before?.battery !== after?.battery ||
     before?.language !== after?.language ||
+    before?.autoLanguage !== after?.autoLanguage ||
     before?.mode !== after?.mode ||
     before?.paused !== after?.paused ||
     JSON.stringify(before?.sites) !== JSON.stringify(after?.sites)

@@ -111,6 +111,8 @@ try {
   assert.equal((await data()).history['in-time'].count, 1)
   assert.deepEqual((await data()).forms['in-time'], ['間に合った'])
   await close()
+  await click(/^Reading languages/)
+  await click('Auto-detect')
   await paste('I hope we can make it in time.')
   await word.click()
   await popup.getByRole('button', { name: 'Save 間に合う', exact: true }).click()

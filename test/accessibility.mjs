@@ -50,6 +50,14 @@ try {
     }
     const scope = dark ? 'dark mobile' : 'light desktop'
     await audit(scope + ' reader')
+    await btn(/^Reading languages/).click()
+    await audit(scope + ' languages')
+    await p.keyboard.press('Escape')
+    await p.locator('.word').first().click()
+    await btn(/^Pronounce /).waitFor()
+    await audit(scope + ' pronunciation')
+    await p.keyboard.press('Escape')
+    await p.mouse.move(0, 0)
     await p.locator('.word').first().press('ArrowDown')
     await p.getByText('Why this word?', { exact: true }).click()
     await p.getByText('Collections', { exact: true }).click()
@@ -75,7 +83,7 @@ try {
   }
   assert.deepEqual(errors, [])
   assert.deepEqual(issues, [])
-  console.log('PASS — 18 WCAG 2.0 and 2.1 A/AA scans across the light desktop and dark mobile layouts')
+  console.log('PASS — 22 WCAG 2.0 and 2.1 A/AA scans across the light desktop and dark mobile layouts')
 } finally {
   await browser.close()
 }

@@ -368,14 +368,20 @@ final class FloatingControls {
         return c;
     }
 
-    private LinearLayout actions(Marker m, boolean explain) {
+    private LinearLayout actions(Marker m, Runnable pronounce) {
         LinearLayout panel = column();
         LinearLayout line = row();
         panel.addView(line, -1, -2);
-        if (explain) action(line, "Explain", () -> owner.action(m, "explain"));
+        if (pronounce != null) {
+            action(line, "Explain", () -> owner.action(m, "explain"));
+            action(line, "Pronounce", pronounce);
+            balance(line);
+            line = row();
+            panel.addView(line, -1, -2);
+        }
         action(line, "Too easy", () -> owner.action(m, "master"));
-        if (explain) action(line, "Save", () -> owner.action(m, "save"));
-        if (explain) {
+        if (pronounce != null) {
+            action(line, "Save", () -> owner.action(m, "save"));
             balance(line);
             line = row();
             panel.addView(line, -1, -2);
@@ -402,8 +408,8 @@ final class FloatingControls {
         }
     }
 
-    void strip(Marker m) {
-        show(actions(m, true), m.rect);
+    void strip(Marker m, float rate) {
+        show(actions(m, () -> listen(m, m.data.optString("kana"), rate)), m.rect);
     }
 
     private void listen(Marker marker, String text, float rate) {
@@ -473,7 +479,7 @@ final class FloatingControls {
             body.addView(details);
         }
         action(body, "Save", () -> owner.action(m, "save"));
-        body.addView(actions(m, false), -1, -2);
+        body.addView(actions(m, null), -1, -2);
         show(body, m.rect);
     }
 

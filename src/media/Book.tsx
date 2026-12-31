@@ -5,7 +5,8 @@ import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex } from '@noble/hashes/utils.js'
 import { Passage } from '../Passage'
 import { useScan } from '../Ocr'
-import { Count, PickFile, Start, type ViewProps } from './common'
+import { resolveLanguage } from '../language'
+import { Count, PickFile, Start, useLanguageHint, type ViewProps } from './common'
 import { pdfLoader, readEpub, type BookData } from './books'
 import { ReadingSession } from './units'
 import { firstOffset, restoreOffset } from './location'
@@ -112,6 +113,8 @@ function BookReader({
   id,
   resume,
   lang,
+  autoLanguage,
+  onLanguage,
   reveal,
 }: ViewProps & { data: BookData; id: string; resume?: Position }) {
   const [position, set] = useState<Position | undefined>(() => (resume ? undefined : first))
@@ -119,13 +122,18 @@ function BookReader({
   const [error, fail] = useState('')
   const view = useRef<HTMLDivElement>(null)
   const location = useRef<Position>(first)
-  const session = useMemo(() => new ReadingSession(), [lang])
+  const session = useMemo(() => new ReadingSession(), [])
   const page = position?.page ?? resume?.page ?? 0
   const part = data.pages?.[page]
   const chapter = part?.chapter ?? data.chapters.filter((c) => c.page <= page).length - 1
   const chapterStart = data.chapters[chapter]?.page ?? 0
   const chapterEnd = data.chapters[chapter + 1]?.page ?? data.total
-  const unit = part && session.run(part.text, lang, 'epub-' + page, part.section)
+  const source = useMemo(
+    () => part && resolveLanguage(part.text, { language: lang, autoLanguage }),
+    [part, lang, autoLanguage],
+  )
+  useLanguageHint(data.pages ? onLanguage : undefined, source)
+  const unit = part && source && session.run(part.text, source, 'epub-' + page, part.section)
   function write(value: Position | null) {
     try {
       if (value) localStorage.setItem(id, JSON.stringify(value))
@@ -137,10 +145,14 @@ function BookReader({
       return false
     }
   }
+  // A language switch replaces the passage DOM. Reattach the observer and
+  // restore the live reading offset without resetting to the page's first line.
+  useLayoutEffect(() => {
+    if (position) location.current = position
+  }, [position])
   useLayoutEffect(() => {
     if (!position || !view.current) return
     const el = view.current
-    location.current = position
     const restore = () => {
       const { offset, ratio } = location.current
       if (offset !== undefined && restoreOffset(el, offset)) return
@@ -150,9 +162,9 @@ function BookReader({
     const resize = new ResizeObserver(restore)
     resize.observe(el)
     if (el.firstElementChild) resize.observe(el.firstElementChild)
-    if (remember) write(position)
+    if (remember) write(location.current)
     return () => resize.disconnect()
-  }, [position, remember])
+  }, [position, remember, source])
   const turn = (page: number) => set({ page, ratio: 0 })
   const forget = (
     <button
@@ -271,15 +283,17 @@ function BookReader({
       >
         {data.pdf ? (
           <PdfPage
-            key={page + lang}
+            key={page}
             pdf={data.pdf}
             page={page}
             session={session}
             lang={lang}
+            autoLanguage={autoLanguage}
+            onLanguage={onLanguage}
             reveal={reveal}
           />
         ) : (
-          unit && <Passage key={page + lang} unit={unit} reveal={reveal} />
+          unit && <Passage key={page + unit.lang} unit={unit} reveal={reveal} />
         )}
       </div>
       <div className="between wrap">
@@ -308,12 +322,14 @@ function PdfPage({
   page,
   session,
   lang,
+  autoLanguage,
+  onLanguage,
   reveal,
 }: ViewProps & { pdf: PDFDocumentProxy; page: number; session: ReadingSession }) {
   const image = useRef<HTMLCanvasElement>(null)
   const [text, set] = useState<string>()
   const [error, fail] = useState('')
-  const { scan, result, show, error: scanError, percent, cancel, reviewing } = useScan(lang)
+  const { scan, result, show, error: scanError, percent, cancel, reviewing } = useScan(lang, autoLanguage)
   useEffect(() => {
     let closed = false,
       render: RenderTask | undefined
@@ -348,7 +364,13 @@ function PdfPage({
       render?.cancel()
     }
   }, [pdf, page])
-  const unit = text && session.run(text, lang, 'pdf-' + page, 'page-' + page)
+  const original = text || result
+  const source = useMemo(
+    () => resolveLanguage(original, { language: lang, autoLanguage }),
+    [original, lang, autoLanguage],
+  )
+  useLanguageHint(onLanguage, original.trim() ? source : undefined)
+  const unit = text && session.run(text, source, 'pdf-' + page, 'page-' + page)
   return (
     <div className="media-columns">
       <canvas ref={image} aria-label={'PDF page ' + (page + 1)} />
@@ -360,7 +382,7 @@ function PdfPage({
           <small role="status">Rendering page…</small>
         ) : unit ? (
           <>
-            <Passage unit={unit} reveal={reveal} />
+            <Passage key={unit.lang} unit={unit} reveal={reveal} />
             <Count count={unit.count} />
           </>
         ) : (

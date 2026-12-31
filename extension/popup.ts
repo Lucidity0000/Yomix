@@ -1,5 +1,5 @@
 import { read, change, protectedAddress } from './shared'
-import type { Lang } from '../src/types'
+import type { SourceChoice } from '../src/language'
 
 function element(id: string) {
   return document.getElementById(id)!
@@ -43,7 +43,7 @@ async function setup() {
       return
     }
     element('host').innerText = host
-    language.value = state.language
+    language.value = state.autoLanguage ? 'auto' : state.language
     const status = state.sites[host]?.status
     const granted = (await chrome.permissions.getAll()).origins?.includes(origin)
     const automatic = !!granted && state.mode === 'automatic' && status === 'enabled'
@@ -89,7 +89,16 @@ async function setup() {
       await refresh()
     }
   }
-  language.onchange = () => change({ type: 'language', lang: language.value as Lang })
+  language.onchange = async () => {
+    language.disabled = true
+    for (const id of ['read', 'translate', 'captions', 'auto']) button(id).disabled = true
+    try {
+      await change({ type: 'language', lang: language.value as SourceChoice })
+    } finally {
+      language.disabled = false
+      await refresh()
+    }
+  }
   await refresh()
 }
 window.addEventListener('unhandledrejection', (event) => {

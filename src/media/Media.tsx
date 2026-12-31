@@ -7,6 +7,7 @@ import { useData } from '../store'
 import { Book } from './Book'
 import { Video } from './Video'
 import { Manga } from './Manga'
+import type { ViewProps } from './common'
 import './media.css'
 
 const modes = {
@@ -15,7 +16,15 @@ const modes = {
   manga: { title: 'Manga mode', icon: PanelsTopLeft, view: Manga },
 }
 export type MediaMode = keyof typeof modes
-export function Media({ mode, onClose }: { mode: MediaMode; onClose: () => void }) {
+export function Media({
+  mode,
+  onClose,
+  onLanguage,
+}: {
+  mode: MediaMode
+  onClose: () => void
+  onLanguage?: ViewProps['onLanguage']
+}) {
   const s = useData()
   const { title, icon: Icon, view: View } = modes[mode]
   const [reveal, hold] = useReveal(s.shortcut)
@@ -67,7 +76,13 @@ export function Media({ mode, onClose }: { mode: MediaMode; onClose: () => void 
       {s.paused || s.sites.reader.status !== 'enabled' ? (
         <p role="status">Reading is paused. Resume reading in Settings to open a local file.</p>
       ) : (
-        <View lang={s.language} reveal={reveal} key={mode + s.eraseRevision} />
+        <View
+          lang={s.language}
+          autoLanguage={s.autoLanguage}
+          onLanguage={onLanguage}
+          reveal={reveal}
+          key={mode + s.eraseRevision}
+        />
       )}
     </main>
   )

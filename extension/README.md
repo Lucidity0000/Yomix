@@ -10,14 +10,16 @@ This Manifest V3 extension uses the same offline dictionary and learner settings
 
 ## Read
 
-- **Selection** is the default. Select ordinary page text, click the toolbar icon, choose English or Traditional Chinese, and press **Read selection**. The panel uses the selected passage as one learning unit. For unavailable pages, paste a non-sensitive passage into the reader.
+- **Selection** is the default. Select ordinary page text, click the toolbar icon and press **Read selection**. The panel uses the selected passage as one learning unit. For unavailable pages, paste a non-sensitive passage into the reader.
+- **Read from → Auto-detect** identifies English and Traditional Chinese locally for each visible paragraph, selection or subtitle cue. Choose **English** or **繁體中文** to override detection. If you return to Auto-detect, the last manual language is the fallback for ambiguous input.
 - **Automatic reading** requires a separate grant for each site. Open the popup on a public reading page, choose **Enable automatic reading**, then approve browser access to that site. Automatic mode applies to the current page and later visits on approved sites. Refresh other already-open tabs to activate the overlay there. Use the popup to pause, exclude or turn off access.
-- Click an underlined item to toggle its original. Tab to a replacement and press Enter to toggle by keyboard. Press Tab again to choose **Explain** or **Too easy**. Escape dismisses the card. Hold Alt or use **Hold for originals** to reveal everything temporarily.
+- Click an underlined item to toggle its original. Tab to a replacement and press Enter to toggle by keyboard. Press Tab again to reach **Explain**, then Tab to **Pronounce** or the other actions. Escape dismisses the card. Hold Alt or use **Hold for originals** to reveal everything temporarily.
 - Leaving an explanation preview visible for a full second records a lookup. An explicit explanation records one immediately. The button for a poor contextual match restores that occurrence without adding a lookup.
 
 ## Learn from a word or sentence
 
 - For a word or short expression, select up to 96 characters in a visible passage and choose **Translate** in the toolbar popup. Approved automatic sites also show **Translate** beside the selection. Pick the intended meaning when there are several. A manual result can include a mastered term or a term outside your level range. **Explain** counts in a separate unit for this selection. The original paragraph and reading profile stay intact.
+- Choose **Pronounce** beside **Explain** to hear the Japanese form or a full immersion sentence immediately. The button changes to **Stop** during playback. This action uses your saved speed and adds no lookup.
 - In an explanation, **Listen** plays the dictionary reading and **Play example** plays the Japanese example. Use **Stop**, **Replay**, and the speed menu to practice. Only installed Japanese voices are eligible. If the browser has none, install a Japanese speech pack in your operating system and reopen the page. The kana and examples work without audio.
 - Open **Why this word?** where a reviewed comparison is available. **Save** bookmarks the displayed form. To organize it, pick an existing collection before saving. Manage collections in **Open reader → Vocabulary → Saved**.
 - The **Read selection** panel starts in **Mixed** mode. For a reviewed sentence, open a word's actions and choose **Try this sentence**. Tap the Japanese sentence to reveal the complete source. Use the panel's **Immersion** menu to try 10%, 25% or 50% of eligible sentences in this passage. Frequency changes affect upcoming choices. **Return to mixed** restores the previous word choices. The page itself keeps its original text.

@@ -2,14 +2,16 @@ import { useMemo, useState } from 'react'
 import { Lightbulb, X } from 'lucide-react'
 import { manualMatches } from './extras'
 import { Gloss } from './Gloss'
+import { Pronounce } from './Playback'
 import { Unit } from './session'
 import { useData } from './store'
 import { levels, type Entry, type Lang } from './types'
 import { BookmarkButton } from './ui'
+import { detectLanguage } from './language'
 
 export function Manual({
   text,
-  lang,
+  lang: source,
   close,
   onExplain,
 }: {
@@ -19,6 +21,7 @@ export function Manual({
   onExplain?: () => void
 }) {
   const s = useData()
+  const lang = s.autoLanguage ? detectLanguage(text, source) : source
   const language = s.explainLang === 'source' ? lang : s.explainLang
   const unit = useMemo(() => new Unit(text, lang, 'manual'), [text, lang])
   const senses = useMemo(() => manualMatches(text, lang), [text, lang])
@@ -52,9 +55,7 @@ export function Manual({
             <Gloss entry={entry} lang={language} collections />
           ) : (
             <>
-              <div className="gloss-title">
-                <b lang="ja">{entry.ja}</b> <span lang="ja">{entry.kana}</span>
-              </div>
+              <Pronounce entry={entry} lang={language} />
               <div className="meaning">{entry.meaning[language]}</div>
             </>
           )}

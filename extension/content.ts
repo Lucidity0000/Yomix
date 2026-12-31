@@ -1,5 +1,6 @@
+import { resolveLanguage } from '../src/language'
 import { SelectionImmersion } from './immersion'
-import { control, el, explanation, position, saveButton, silence } from './cards'
+import { control, el, explanation, position, pronounce, saveButton, silence } from './cards'
 import { translator } from './translation'
 import { watchCaptions, type Frame } from './captions'
 import { partAt, type Caption } from '../src/media/captions'
@@ -7,7 +8,7 @@ import { OverlayChecks, overlayModel } from '../src/ai/overlay'
 import type { CheckRequest } from './relay'
 import { recallOpportunities, rememberRejection, wasRejected, resetCorrections } from '../src/learning'
 import { candidates, rejectionKey, sample } from '../src/engine'
-import { normalizeState, type State, type Match } from '../src/types'
+import { normalizeState, type State, type Match, type Lang } from '../src/types'
 import { allowed, read, key, change } from './shared'
 import {
   placement,
@@ -31,6 +32,7 @@ type Progress = {
   hidden: Set<string>
 }
 type Block = Progress & {
+  language: Lang
   text: string
   matches: Match[]
   keys?: Map<Match, string>
@@ -127,7 +129,13 @@ function install() {
     )
   }
   function readingContext(oneOff = !!manual) {
-    return { oneOff, grant: permission, erase: state.eraseRevision ?? 0, language: state.language }
+    return {
+      oneOff,
+      grant: permission,
+      erase: state.eraseRevision ?? 0,
+      language: state.language,
+      autoLanguage: state.autoLanguage,
+    }
   }
   const translate = translator(ui, () => state, prefs, eligible, readingContext, message, dismiss)
   let requestId = 0
@@ -146,6 +154,8 @@ function install() {
     try {
       const text = await chrome.runtime.sendMessage({
         type: 'check',
+        language: state.language,
+        autoLanguage: state.autoLanguage,
         id,
         model,
         ctx,
@@ -194,6 +204,7 @@ function install() {
     const { min, max, kinds, density, register, topics } = prefs()
     return JSON.stringify([
       state.language,
+      state.autoLanguage,
       min,
       max,
       kinds,
@@ -219,14 +230,15 @@ function install() {
   }
   function manualBlock(text: string, existing?: Block): Block {
     if (existing?.signature === signature()) return existing
-    const b: Block = existing ?? { ...progress(unit()), text, matches: [] }
+    const b: Block = existing ?? { ...progress(unit()), text, language: state.language, matches: [] }
     b.signature = signature()
     // Mask each speaker label with equal-length whitespace for matching
     // only. Preserve the original labels, offsets and line breaks.
     const source = b.caption
       ? text.replace(/^[ \t]*(?:[-–—][ \t]*)?[^\n:：]{1,40}[:：]/gm, (label) => ' '.repeat(label.length))
       : text
-    b.matches = sample(source, state.language, prefs(), state, {
+    b.language = resolveLanguage(source, state)
+    b.matches = sample(source, b.language, prefs(), state, {
       seed: String(b.id),
       rejected: b.rejected,
     })
@@ -274,11 +286,14 @@ function install() {
       j.recall.clear()
     }
     const keys = new Map<Match, string>()
-    const block: Block = { ...j, text, matches: [], keys }
+    // Classify just the permitted visible paragraph. Adjacent posts can
+    // have different source languages on the same page.
+    const language = resolveLanguage(text, state)
+    const block: Block = { ...j, text, language, matches: [], keys }
     const rows: { match: Match; piece: Fragment; key: string }[] = []
     const grouping = new Map<number, number>()
     let pieceIndex = 0
-    for (const match of candidates(text, state.language, prefs(), state)) {
+    for (const match of candidates(text, language, prefs(), state)) {
       while (pieces[pieceIndex]?.end <= match.start) pieceIndex++
       const piece = pieces[pieceIndex]
       if (!piece || match.start < piece.start || match.end > piece.end) continue
@@ -288,7 +303,7 @@ function install() {
         nodeIds.set(piece.node, id)
       }
       const start = piece.offset + match.start - piece.start
-      const key = id + '/' + start + '/' + (match.end - match.start) + '/' + match.entry.id
+      const key = language + '/' + id + '/' + start + '/' + (match.end - match.start) + '/' + match.entry.id
       const sentenceId = j.sentences.get(key)
       if (sentenceId !== undefined) grouping.set(match.sentence, sentenceId)
       rows.push({ match, piece, key })
@@ -297,7 +312,7 @@ function install() {
     // transition and lookups cannot shuffle decisions already made.
     if (rows.some((r) => !j.chosen.has(r.key))) {
       const seed = String(j.id)
-      const sampled = sample(text, state.language, prefs(), state, {
+      const sampled = sample(text, language, prefs(), state, {
         seed,
         automatic: true,
         battery: savings(),
@@ -442,7 +457,7 @@ function install() {
   function reject(token: Token) {
     const target = token.match.target ?? token.match
     token.block.rejected.add(occurrence(token.block, target))
-    rememberRejection(token.block.text, target, state.language)
+    rememberRejection(token.block.text, target, token.block.language)
     render()
     message('Original restored for this passage.')
   }
@@ -454,7 +469,7 @@ function install() {
     active = token
     pinned = mode !== 'preview'
     const entry = token.match.entry
-    const lang = state.explainLang === 'source' ? state.language : state.explainLang
+    const lang = state.explainLang === 'source' ? token.block.language : state.explainLang
     const tools = el('div', 'tools')
     const close = control(
       '×',
@@ -483,6 +498,16 @@ function install() {
       )
     }
     if (mode !== 'explain') tools.append(control('Explain', () => show(token, 'explain', true)))
+    const audio =
+      mode === 'actions'
+        ? pronounce(
+            token.match.full ?? entry.kana,
+            lang,
+            () => active === token && valid(token),
+            readingContext(),
+          )
+        : undefined
+    if (audio) tools.append(audio.button)
     token.block.immersion?.action(
       tools,
       token.match,
@@ -496,6 +521,7 @@ function install() {
       close,
     )
     card.append(tools)
+    if (audio) card.append(audio.notice)
     ui.append(card)
     position(card, token.button.getBoundingClientRect())
     if (mode === 'preview') {
@@ -554,7 +580,7 @@ function install() {
         : block.originals.has(occurrence(block, match)))
     button.classList.toggle('source', original)
     button.textContent = original ? source : (match.full ?? match.entry.ja)
-    button.lang = original ? (state.language === 'en' ? 'en' : 'zh-Hant') : 'ja'
+    button.lang = original ? (block.language === 'en' ? 'en' : 'zh-Hant') : 'ja'
     button.setAttribute('aria-label', button.textContent + ' · Toggle and show actions')
   }
   function toggle(token: Token) {
@@ -622,7 +648,7 @@ function install() {
     return (
       !block.hidden.has(match.entry.id) &&
       !block.rejected.has(occurrence(block, match)) &&
-      !wasRejected(block.text, match, state.language) &&
+      !wasRejected(block.text, match, block.language) &&
       (limit === null ||
         count(session(block, match)) < limit ||
         block.displayed.has(occurrence(block, match)))
@@ -646,6 +672,7 @@ function install() {
         block = blocks.get(frame) ?? {
           ...progress(unit()),
           text: frame.text,
+          language: state.language,
           signature: '',
           matches: [],
           caption: frame.caption,
@@ -693,8 +720,9 @@ function install() {
     header.append(el('strong', '', captions ? 'Captions' : 'Yomu'), revealControl(), close)
     wrap.append(header)
     const body = el('p')
-    if (!captions && block.immersion?.language !== state.language)
-      block.immersion = new SelectionImmersion(block.text, state.language)
+    body.lang = block.language === 'zh' ? 'zh-Hant' : 'en'
+    if (!captions && block.immersion?.language !== block.language)
+      block.immersion = new SelectionImmersion(block.text, block.language)
     const profile = prefs()
     const matches =
       block.immersion?.choose(
@@ -775,7 +803,7 @@ function install() {
         if (model) {
           const scope = block.id + '/' + occurrence(block, match)
           scopes.add(scope)
-          if (!checks.check(scope, model, block.text, match, state.language, preferences)) continue
+          if (!checks.check(scope, model, block.text, match, block.language, preferences)) continue
         }
         const { rect, font } = pos
         const button = makeToken(block, match, { node, offset })

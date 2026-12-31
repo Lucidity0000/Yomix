@@ -1,4 +1,4 @@
-# Yomix 4.0.1 release candidate verification
+# Yomix 4.0.2 release candidate verification
 
 This evaluation build combines the proposed 3.1, 3.2 and 4.0 milestones in [FEATURES.md](FEATURES.md). It builds on the 3.0 code at `ad9d0bf`. No production distribution or public sync service is part of this build.
 
@@ -6,7 +6,25 @@ This evaluation build combines the proposed 3.1, 3.2 and 4.0 milestones in [FEAT
 
 **Ready for controlled evaluation. Public distribution remains on hold.** No physical Windows or Android device was attached to the Linux build environment. The signed production builds, native interactions, fluent-language review and production sync deployment below still need verification. Automated tests cover specific scenarios and cannot guarantee the absence of defects.
 
-## Changes since 4.0.0
+## Pronunciation and auto-detect in 4.0.2
+
+**Pronounce** plays a selected Japanese form or an immersion sentence. **Listen** above the article title plays the replacements in reading order. Unrevealed recall prompts stay silent. The existing glossary still controls playback speed. All pronunciation uses local Japanese voices and requires no microphone. It leaves the lookup history and sentence limit unchanged.
+
+**Auto-detect** uses the main writing system in a passage or selection. It can use a different source language for each book page, caption or manga bubble. It defaults to the previous source when the input contains no language clues. It recognizes only English and Traditional Chinese. A mixed passage, short name or inaccurate scan can lead to the wrong choice. Select a language manually when needed. The choice persists until you select **Auto-detect** again.
+
+| Check | Result |
+| --- | --- |
+| Production build and unit tests | TypeScript and Vite completed. All 124 individual tests passed, including language detection, migration, manual overrides, subtitle fallbacks and OCR language packs. |
+| Phone controls | Offline Chromium with simulated voices verified pronunciation of 電車 and 間に合った, sentence playback, list and ordered playback, cancellation between words, missing voice feedback, no lookup writes and source detection from just the selected text. The action card fit at 320, 360, 390 and 430 CSS pixels. |
+| Accessibility | All 22 automated axe-core WCAG 2.0 and 2.1 A/AA scans passed on light desktop and dark phone layouts. These include the new language menu and pronunciation strip. |
+| Packages | The browser extension fixture exercised selection, caption and paragraph detection, cancellation, pronunciation, grant checks and language overrides. Both debug Android packages passed signature checks. Chromium fixtures exercised the packaged Android and Windows documents and simulated overlay events. |
+| Hardware | Audio output on real phones, Japanese voice availability, native overlay placement and signed production builds remain unverified. |
+
+## Archived 4.0.1 evaluation
+
+The results below are from the previous release candidate. They include checks that were outside the scope of the pronunciation and language update.
+
+### Changes since 4.0.0
 
 - Repaired blank vocabulary screens caused by malformed local rows. Valid entries survive. Sync stops when a damaged record could affect a merge. Unreadable local storage requires explicit confirmation before reset. A retry after a failed save can no longer remove a concurrent bookmark.
 - Made Back dismiss the top panel and return focus on mobile. A delayed history event no longer closes the next card. Undo restores all occurrences suppressed by the same mark.
@@ -14,7 +32,7 @@ This evaluation build combines the proposed 3.1, 3.2 and 4.0 milestones in [FEAT
 - Fixed double counting of identical history at first sync, recovery from interrupted enrollment and rejection of stale updates after retries. The relay keeps a retired random identifier to prevent an erased pairing from being recreated.
 - Rechecked site permission and pause state before extension saves and voice requests. Updated Android speech callbacks and file selection so an old result cannot be delivered to the next document.
 
-## Automated checks
+### Automated checks
 
 | Area | Evidence from Linux |
 | --- | --- |
@@ -33,7 +51,7 @@ This evaluation build combines the proposed 3.1, 3.2 and 4.0 milestones in [FEAT
 
 In a local Node.js 24 run, 4,000 warm dictionary sampling operations had a median of 0.1091 ms and a 95th percentile of 0.3963 ms. Peak RSS for the benchmark process was 182.0 MiB. These figures exclude the UI, OS overlays, OCR, models and device power use.
 
-## Remaining checks and limitations
+### Remaining checks and limitations
 
 - Follow the [device checklist](test/DEVICES.md) on real Windows and Android hardware. Verify system voices in airplane mode, codec support, native overlay placement, screen readers, large text, Back and Escape, real grants, revocation, power saving, energy, latency and memory. The APKs are debug-signed and the desktop executable is unsigned.
 - Fluent Japanese speakers familiar with each source language still need to assess the four comparison sets and 18 exact sentence pairs. Other sentences stay in ordinary mixed or source text. Immersion is available in the prose reader and the browser selection panel. It is separate from captions, manga and book reading.

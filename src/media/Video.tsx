@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { Passage } from '../Passage'
-import { Count, PickFile, Start, type ViewProps } from './common'
+import { Count, PickFile, Start, useLanguageHint, type ViewProps } from './common'
 import { advanceCaption, cueWindow, parseCaptions, type Caption, type Cue } from './captions'
+import { captionLanguages } from './source'
 import { ReadingSession } from './units'
 
 function useTrack(file?: File) {
@@ -97,6 +98,8 @@ function Player({
   cues,
   chapters,
   lang,
+  autoLanguage,
+  onLanguage,
   reveal,
 }: ViewProps & { video?: File; cues?: Cue[]; chapters?: Cue[] }) {
   const player = useRef<HTMLVideoElement>(null)
@@ -114,7 +117,11 @@ function Player({
       return { id, cue, caption }
     })
     return [session, rows] as const
-  }, [video, cues, chapters, lang])
+  }, [video, cues, chapters])
+  const languages = useMemo(
+    () => captionLanguages(cues ?? [], lang, autoLanguage),
+    [cues, lang, autoLanguage],
+  )
   const options = useMemo(
     () =>
       rows.map(({ id, cue }) => (
@@ -169,7 +176,13 @@ function Player({
   }
   const current = pinned ?? time
   const { active: visible, before, next } = cueWindow(rows, current)
-  const active = seeking ? [] : visible
+  const active = seeking
+    ? []
+    : visible.map(({ id, cue, caption }) => ({
+        id,
+        unit: session.run(cue.text, languages.forCue(cue), 'cue-' + id, '', caption),
+      }))
+  useLanguageHint(onLanguage, rows.length ? (active[0]?.unit.lang ?? languages.track) : undefined)
   return (
     <>
       {video && (
@@ -259,10 +272,9 @@ function Player({
           </div>
           <div className="media-cues">
             {active.length ? (
-              active.map(({ id, cue, caption }) => {
-                const unit = session.run(cue.text, lang, 'cue-' + id, '', caption)
+              active.map(({ id, unit }) => {
                 return (
-                  <div key={revision + '-' + id}>
+                  <div key={revision + '-' + id + '-' + unit.lang}>
                     <Passage
                       unit={unit}
                       reveal={reveal}

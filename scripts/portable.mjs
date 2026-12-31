@@ -50,8 +50,8 @@ const guide = `Yomu for Windows
 
 1. Extract the ZIP to a folder you plan to keep.
 2. Open Yomu.html in a current version of Chrome or Edge.
-3. Choose New text to paste a passage. A Japanese dictionary, fonts and sample stories are included.
-4. Click a highlighted word to see the original. Choose Explain for a reading, meaning, note and example.
+3. Choose New text to paste a passage. Auto-detect recognizes English and Traditional Chinese. A Japanese dictionary, fonts and sample stories are included.
+4. Use Listen above the title for all replacements, or click a highlight and choose Pronounce for just that word. Install a local Japanese voice if prompted.
 5. Open Settings → Learning → Too easy to restore items.
 6. Use New text → Scan image for offline recognition. Review the result before inserting it.
 7. In Vocabulary, try the searchable dictionary and import UTF-8 lesson lists under Wishlist.

@@ -1,6 +1,6 @@
 # Reading local files
 
-Choose **Reader → Open file**, then **Video subtitles**, **Manga mode** or **Book mode**. The folder icon opens the same menu on compact screens. Choose English or Traditional Chinese in the header. Use **Aa** for text size and hold the eye button to see the originals. Select text to translate a phrase or open **Explain** on a highlight.
+Choose **Reader → Open file**, then **Video subtitles**, **Manga mode** or **Book mode**. The folder icon opens the same menu on compact screens. By default, Yomix detects English or Traditional Chinese for each page, subtitle cue or speech bubble. Use the language menu in the header to override detection. Use **Aa** for text size and hold the eye button to see the originals. Select text to translate a phrase or tap a highlight for **Pronounce** and **Explain**.
 
 These modes use the installed dictionary. Opening a file grants access to that file for the current session. Closing the mode, switching away from Reader or pausing reading releases the file and its in-memory reading session. Reopen the local file to read it again. Files, text, images, OCR results, book positions and session counters stay outside vocabulary backups and sync.
 

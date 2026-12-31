@@ -338,3 +338,27 @@ button:focus-visible {
   font-size: var(--size);
   color: var(--accent);
 }
+.control.pronounce {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 8.8em;
+  color: var(--paper);
+  background: var(--accent);
+}
+.pronounce svg {
+  width: 1.25em;
+  height: 1.25em;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.strip .voice-status {
+  width: 0;
+  min-width: 100%;
+  padding-inline: 5px;
+  overflow-wrap: anywhere;
+}

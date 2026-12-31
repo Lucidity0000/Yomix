@@ -1,9 +1,19 @@
+import { resolveLanguage } from '../src/language'
 import type { Context } from '../src/ai/context'
 import type { ModelId } from '../src/ai/models'
 import { allowed, canAct, read, type ReadingContext } from './shared'
 
 export type CheckRequest =
-  | { type: 'check'; id: number; model: ModelId; ctx: Context; erase: number; revision: number }
+  | {
+      type: 'check'
+      id: number
+      model: ModelId
+      ctx: Context
+      erase: number
+      revision: number
+      language: Context['lang']
+      autoLanguage: boolean
+    }
   | { type: 'cancel'; id: number }
 export type LocalRequest =
   { type: 'local'; id: string; model: ModelId; ctx: Context } | { type: 'stop' | 'release'; id: string }
@@ -24,7 +34,11 @@ async function permitted(
     !request.model ||
     s.battery === 'on' ||
     s.overlayModel !== request.model ||
-    request.ctx.lang !== s.language ||
+    request.language !== s.language ||
+    request.autoLanguage !== s.autoLanguage ||
+    // Recheck the bounded sentence at the relay. If it disagrees with the
+    // visible paragraph, leave the source alone instead of widening access.
+    request.ctx.lang !== resolveLanguage(request.ctx.sentence, s) ||
     request.erase !== (s.eraseRevision ?? 0) ||
     request.revision !== (s.overlayCacheRevision ?? 0) ||
     s.easy[request.ctx.target.id]

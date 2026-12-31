@@ -1,4 +1,5 @@
 import { contrast } from '../src/extras'
+import { resolveLanguage } from '../src/language'
 import { saveForm } from '../src/phrasebook'
 import { readSpeed, setSpeed } from '../src/speech'
 // The service imports only the local runner. It has no remote provider, token,
@@ -158,7 +159,7 @@ const kinds: Record<string, Preferences['kinds']> = {
 
 function preferences(s: State, app: string, profile: Request['profile'] = {}) {
   const p = { ...s.prefs, ...s.sites['android:' + app]?.profile }
-  const lang = language(profile.language) ?? s.language
+  const override = language(profile.language)
   const explain =
     language(profile.explain) ?? (profile.explain === 'Source language' ? 'source' : s.explainLang)
   const register = profile.register?.toLowerCase()
@@ -181,7 +182,7 @@ function preferences(s: State, app: string, profile: Request['profile'] = {}) {
     const selected = profile.topics.split(',')
     p.topics = topics.filter((topic) => selected.includes(topic))
   }
-  return { p, lang, meaning: explain === 'source' ? lang : explain }
+  return { p, override, explain }
 }
 function count(counter: Counter) {
   return Array.from(counter.explained.values()).filter((set) => set.size).length
@@ -233,15 +234,14 @@ function run(r: Request) {
         undo = undefined
       }
       activeApp = r.app
-      const { p, lang, meaning } = preferences(s, r.app, r.profile)
+      const { p, override, explain } = preferences(s, r.app, r.profile)
       const battery = r.hot || s.battery === 'on' || (s.battery === 'auto' && r.low === true)
       const model = r.auto && !r.hot ? overlayModel(s, r.low === true) : undefined
       const probes = []
       const scopes = new Set<string>()
       const confirmed = r.confirmed && new Set(r.confirmed.slice(0, 8))
       // Limits and appearance never reshuffle a sampled post.
-      const sig = JSON.stringify([
-        lang,
+      const settings = JSON.stringify([
         p.min,
         p.max,
         p.kinds,
@@ -256,6 +256,10 @@ function run(r: Request) {
       const result = []
       const occurrences = new Map<string, number>()
       for (const [index, source] of r.rows.entries()) {
+        // Neighboring posts in the same viewport can use different languages.
+        const lang = override ?? resolveLanguage(source.text, s)
+        const meaning = explain === 'source' ? lang : explain
+        const sig = lang + settings
         const revision = fingerprint(source.text)
         const address = r.app + '/' + fingerprint(source.id) + '/' + revision
         // A heading can slide out of the accessibility tree while its content
@@ -397,7 +401,7 @@ function run(r: Request) {
       case 'toggle': {
         if (row.flipped.has(k)) row.flipped.delete(k)
         else row.flipped.add(k)
-        return { ok: true, original: row.flipped.has(k) }
+        return { ok: true, original: row.flipped.has(k), speed: readSpeed() }
       }
       case 'reject':
         if (!r.text || fingerprint(r.text) !== ref.revision) return { ok: false }

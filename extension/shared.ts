@@ -1,3 +1,4 @@
+import type { SourceChoice } from '../src/language'
 import { initialState, normalizeState, type State, type Site, type Lang } from '../src/types'
 
 export const key = 'yomu-v1'
@@ -15,6 +16,7 @@ export type ReadingContext = {
   grant: boolean
   erase: number
   language: Lang
+  autoLanguage: boolean
 }
 
 export async function canAct(state: State, sender: chrome.runtime.MessageSender, context?: ReadingContext) {
@@ -26,7 +28,8 @@ export async function canAct(state: State, sender: chrome.runtime.MessageSender,
     sender.tab.incognito ||
     sender.tab.active === false ||
     context.erase !== (state.eraseRevision ?? 0) ||
-    context.language !== state.language
+    context.language !== state.language ||
+    context.autoLanguage !== state.autoLanguage
   )
     return false
   const url = new URL(sender.url)
@@ -47,7 +50,7 @@ export type Action =
   | (LearningAction & { context: ReadingContext })
   | { type: 'site'; host: string; status: Site['status']; auto?: boolean }
   | { type: 'pause'; paused: boolean }
-  | { type: 'language'; lang: Lang }
+  | { type: 'language'; lang: SourceChoice }
 
 export async function change(action: Action): Promise<State> {
   const result = await chrome.runtime.sendMessage(action)

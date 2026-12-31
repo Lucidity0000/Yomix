@@ -20,10 +20,16 @@ self.addEventListener('message', ({data})=>{
     data.payload.langs=data.payload.langs.map(l=>typeof l==='string'? l : l.code)
 })
 `
-await writeFile(
-  'public/ocr/read.js',
-  languageCodes + core + '\n;self.TesseractCore=TesseractCore;\n' + worker,
-)
+// The legacy Chinese trained data emits explicit warnings about parameters
+// unused by the LSTM engine. Preserve the messages at their actual severity.
+const workerCore = `
+const loadCore = TesseractCore
+self.TesseractCore = options => loadCore({
+  printErr: message => message.startsWith('Warning:') ? console.warn(message) : console.error(message),
+  ...options
+});
+`
+await writeFile('public/ocr/read.js', languageCodes + core + '\n;' + workerCore + worker)
 await copyFile(root + '@wllama/wllama/esm/wasm/wllama.wasm', 'public/wasm/wllama.wasm')
 // Keep PDF parsing out of the main bundle and use a local, version-matched worker.
 for (const name of ['pdf', 'pdf.worker'])

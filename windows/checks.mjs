@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto'
 export function verifyAssets() {
   const root = 'artifacts/windows/'
   const manifest = JSON.parse(readFileSync(root + 'reader.sha256.json', 'utf8'))
-  assert.equal(manifest.version, '4.0.1')
+  assert.equal(manifest.version, '4.0.2')
   assert.deepEqual(Object.keys(manifest.files).sort(), ['bridge.js', 'index.html', 'yomu-extension.zip'])
   for (const [file, hash] of Object.entries(manifest.files)) {
     const actual = createHash('sha256')

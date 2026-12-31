@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
 
 const root = 'artifacts/windows'
-const version = '4.0.1'
+const version = '4.0.2'
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex')
 const dependencies = JSON.parse(await readFile(join(root, 'Yomu.deps.json'), 'utf8'))
 const targets = dependencies.targets[dependencies.runtimeTarget.name]

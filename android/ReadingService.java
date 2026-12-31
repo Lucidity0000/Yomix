@@ -361,7 +361,7 @@ public final class ReadingService extends AccessibilityService implements Shared
                 if ("toggle".equals(op)) {
                     marker.flipped = result.optBoolean("original");
                     marker.paint();
-                    ui.strip(marker);
+                    ui.strip(marker, (float)result.optDouble("speed", 1));
                 } else if ("explain".equals(op)) ui.explain(marker, result);
                 else if ("save".equals(op)) message("Saved to vocabulary");
                 else if ("master".equals(op) || "reject".equals(op)) ui.removeMatch(marker, "master".equals(op));

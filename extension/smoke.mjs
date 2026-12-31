@@ -2,7 +2,7 @@
 // fixture. No extensions are installed and no network traffic is required.
 import { chromium } from 'playwright'
 import { checkOffscreen } from './offscreen-smoke.mjs'
-import { checkCards } from './cards-smoke.mjs'
+import { checkCards, checkLanguages } from './cards-smoke.mjs'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { existsSync } from 'node:fs'
@@ -163,6 +163,8 @@ try {
     assert.ok((await page.evaluate(() => readSelection('[contenteditable]'))).error)
     await page.evaluate(() => settings({ type: 'language', lang: 'zh' }))
   }
+  await freshDocument()
+  await checkLanguages(page)
   await freshDocument()
   await checkCards(page)
   await freshDocument()
@@ -685,6 +687,10 @@ try {
   await popup.goto('http://localhost/popup.html')
   await popup.getByText('example.com').waitFor()
   if (process.argv.includes('--capture')) await popup.screenshot({ path: 'artifacts/popup.png' })
+  await popup.locator('#language').selectOption('auto')
+  await page.waitForFunction(() => state().autoLanguage)
+  await popup.locator('#language').selectOption('zh')
+  await page.waitForFunction(() => !state().autoLanguage && state().language === 'zh')
   await popup.getByText('Read selection').click()
   await popup.getByText('Fixture selection').waitFor()
   await popup.getByText('Enable automatic reading').click()

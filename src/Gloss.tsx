@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { ChevronDown, Lightbulb, RotateCcw, Square, Volume2 } from 'lucide-react'
 import { AddToCollection } from './Collections'
 import { contrast } from './extras'
-import { speeds, readSpeed, setSpeed, speak, stopSpeech } from './speech'
+import { speeds, readSpeed, setSpeed } from './speech'
+import { usePlayback, VoiceError } from './Playback'
 import type { Entry, Lang } from './types'
 
 type Item = 'word' | 'example'
@@ -18,41 +19,13 @@ export function Gloss({
   collections?: boolean
 }) {
   const [speed, update] = useState(readSpeed)
-  const [playing, setPlaying] = useState<Item>()
+  const { playing, play: start, stop, error } = usePlayback<Item>(entry)
   const [last, remember] = useState<Item>()
   const [comparing, compare] = useState(false)
-  const [error, fail] = useState(false)
   const why = contrast(entry, lang, passage)
-  function stop() {
-    stopSpeech()
-    setPlaying(undefined)
-  }
-  useEffect(() => {
-    // Start local voice enumeration before the first request on Chromium.
-    window.speechSynthesis?.getVoices()
-    const hide = () => {
-      if (document.hidden) stop()
-    }
-    document.addEventListener('visibilitychange', hide)
-    window.addEventListener('pagehide', stop)
-    window.addEventListener('blur', stop)
-    return () => {
-      document.removeEventListener('visibilitychange', hide)
-      window.removeEventListener('pagehide', stop)
-      window.removeEventListener('blur', stop)
-      stopSpeech()
-    }
-  }, [entry])
   function play(which: Item) {
-    fail(false)
-    setPlaying(which)
     remember(which)
-    const finish = () => setPlaying(undefined)
-    const unavailable = () => {
-      finish()
-      fail(true)
-    }
-    if (!speak(which === 'word' ? entry.kana : entry.example, speed, finish, unavailable)) unavailable()
+    start([{ key: which, text: which === 'word' ? entry.kana : entry.example }], speed)
   }
   return (
     <>
@@ -93,13 +66,7 @@ export function Gloss({
           )
         )}
       </div>
-      {error && (
-        <p className="voice-error" role="status">
-          {lang === 'zh'
-            ? '找不到離線日語語音。請在裝置的文字轉語音設定中安裝日語語音，再重新開啟閱讀器。'
-            : 'No offline Japanese voice available. Install a Japanese voice in your device’s speech settings, then reopen the reader.'}
-        </p>
-      )}
+      {error && <VoiceError lang={lang} />}
       <div className="meaning">{entry.meaning[lang]}</div>
       <div className="caption">{lang === 'en' ? 'Usage' : '用法'}</div>
       <p>{entry.note[lang]}</p>

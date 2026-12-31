@@ -64,12 +64,36 @@ internal sealed partial class Layer
         return button;
     }
 
-    TextBlock Explanation(StackPanel body, Marker marker, bool focusable = false)
+    TextBlock BeginTools()
     {
-        var word = marker.Data.Word;
         var status = playbackStatus = Ui.Text("", 13, false, Accent);
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
         status.Visibility = Visibility.Collapsed;
+        return status;
+    }
+
+    async Task PlayItem(Marker marker, TextBlock status, string command)
+    {
+        if (status != playbackStatus) return;
+        status.Visibility = Visibility.Collapsed;
+        var result = await act(marker.Data, command);
+        if (status == playbackStatus && result.Error != null) Report(result.Error);
+    }
+
+    Button PronounceButton(StackPanel body, Marker marker, bool focusable = false)
+    {
+        var status = BeginTools();
+        body.Children.Add(status);
+        var control = Command("Pronounce", () => _ = PlayItem(marker, status, "listen"));
+        control.Focusable = focusable;
+        AutomationProperties.SetHelpText(control, "Play the Japanese reading " + marker.Data.Word.Kana);
+        return control;
+    }
+
+    TextBlock Explanation(StackPanel body, Marker marker, bool focusable = false)
+    {
+        var word = marker.Data.Word;
+        var status = BeginTools();
         var header = Ui.Text(word.Ja + "  " + word.Kana, Size, true, Ink);
         AutomationProperties.SetName(header, $"{header.Text}\n{word.Meaning}  ·  {word.Level}\n{word.Note}\n{word.Example}");
         AutomationProperties.SetLiveSetting(header, AutomationLiveSetting.Polite);
@@ -81,13 +105,7 @@ internal sealed partial class Layer
             return control;
         }
         string last = "listen";
-        async Task Play(string which)
-        {
-            last = which;
-            status.Visibility = Visibility.Collapsed;
-            var result = await act(marker.Data, which);
-            if (status == playbackStatus && result.Error != null) Report(result.Error);
-        }
+        Task Play(string which) => PlayItem(marker, status, last = which);
 
         var term = new DockPanel();
         term.Children.Add(Ui.Right(Tool("Listen", () => _ = Play("listen"))));

@@ -70,6 +70,7 @@ export interface State extends Learning {
   overlayCacheRevision?: number
   eraseRevision?: number
   prefs: Preferences
+  autoLanguage: boolean
   language: Lang
   explainLang: Lang | 'source'
   mode: 'selection' | 'automatic'
@@ -93,6 +94,7 @@ export const initialState: State = {
     register: 'neutral',
     topics: [],
   },
+  autoLanguage: true,
   language: 'en',
   explainLang: 'source',
   mode: 'selection',
@@ -174,6 +176,7 @@ export function normalizeState(value?: Partial<State> | null, onRepair?: () => v
     onRepair?.()
   }
   if (!['zh', 'en'].includes(s.language)) s.language = initialState.language
+  if (typeof s.autoLanguage !== 'boolean') s.autoLanguage = initialState.autoLanguage
   if (!['zh', 'en', 'source'].includes(s.explainLang)) s.explainLang = initialState.explainLang
   if (typeof s.shortcut !== 'string' || !s.shortcut) s.shortcut = initialState.shortcut
   if (!Number.isFinite(s.size) || s.size < 15 || s.size > 31) s.size = initialState.size

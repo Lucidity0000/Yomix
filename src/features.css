@@ -244,3 +244,82 @@ p.voice-error {
     gap: 1px;
   }
 }
+
+.auto-label {
+  color: var(--accent);
+  font-weight: 650;
+  font-size: 12px;
+}
+.option .source-auto {
+  margin-left: 0;
+}
+.meta {
+  flex-wrap: wrap;
+}
+.listen-replacements {
+  margin-left: auto;
+  font-size: 13px;
+  min-height: 36px;
+}
+.word.speaking {
+  color: white;
+  background: var(--primary);
+  box-shadow: none;
+}
+.vocab-line .speak {
+  padding: 0;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+}
+.popup.strip:has(.pronunciation) {
+  width: min(318px, calc(100vw - 24px));
+}
+.pronunciation {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.strip .pronunciation {
+  border-bottom: 1px solid var(--rule);
+  padding: 7px 8px 10px;
+}
+.pronunciation .between {
+  gap: 10px;
+}
+.pronunciation .jp-row {
+  min-width: 0;
+}
+.pronunciation .speak {
+  min-height: 38px;
+  flex: none;
+}
+.pronunciation .voice-error {
+  font-size: 13px;
+  line-height: 1.5;
+  margin-bottom: 0;
+}
+@media (max-width: 460px) {
+  .meta {
+    gap: 7px;
+  }
+  .listen-replacements {
+    padding: 7px 9px;
+  }
+  .header .language-menu > button {
+    gap: 5px;
+  }
+}
+@media (max-width: 370px) {
+  .listen-replacements span {
+    display: none;
+  }
+  .header .language-menu .to {
+    margin: 0;
+  }
+  .header .utilities {
+    gap: 9px;
+  }
+  .language-menu .dropdown {
+    right: -30px;
+  }
+}

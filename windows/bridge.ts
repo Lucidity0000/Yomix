@@ -12,6 +12,7 @@ import {
   type Lang,
 } from '../src/types'
 import { contrast } from '../src/extras'
+import { resolveLanguage } from '../src/language'
 import { saveForm } from '../src/phrasebook'
 import { readSpeed, setSpeed, speak, stopSpeech } from '../src/speech'
 import { sample, lookup, rejectionKey } from '../src/engine'
@@ -158,6 +159,7 @@ let signature = ''
 let epoch: number | undefined
 function config(s: State) {
   return JSON.stringify([
+    s.autoLanguage,
     s.language,
     s.prefs,
     s.wishlist,
@@ -212,7 +214,7 @@ function analyze(q: Request, s: State) {
   const model = overlayModel(s, q.battery)
   // Only a live, explicitly declared viewport may initiate a local check.
   if (model && q.page === undefined) return { words: [] }
-  const source = q.profile?.language ?? s.language
+  const source = q.profile?.language ?? resolveLanguage(q.text, s)
   const lang = s.explainLang === 'source' ? source : s.explainLang
   const u: Session = sessions.get(q.unit) ?? {
     revision: 0,

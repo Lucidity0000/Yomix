@@ -2,6 +2,61 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { advanceCaption, captionText, cueWindow, parseCaptions, partAt } from '../src/media/captions'
 import { enclosed, rotateBox } from '../src/media/bubbles'
+import { captionLanguages, cleanScan, ocrCodes } from '../src/media/source'
+import { resolveLanguage } from '../src/language'
+
+test('auto uses both local OCR packs and keeps English spaces in mixed scans', () => {
+  assert.deepEqual(ocrCodes('en', true), ['eng', 'chi_tra'])
+  assert.deepEqual(ocrCodes('zh', true), ['eng', 'chi_tra'])
+  assert.deepEqual(ocrCodes('en', false), ['eng'])
+  assert.deepEqual(ocrCodes('zh', false), ['chi_tra', 'eng'])
+  const scan = cleanScan('  趕 上 了 ！\n我 在 車 站 。\nThe train.\n')
+  assert.equal(cleanScan('車 !'), '車!')
+  assert.equal(scan, '趕上了！\n我在車站。\nThe train.')
+  assert.equal(resolveLanguage(scan, { language: 'en', autoLanguage: true }), 'zh')
+  assert.equal(resolveLanguage(scan, { language: 'en', autoLanguage: false }), 'en')
+})
+
+test('subtitles follow the dialogue language with a track fallback and manual override', () => {
+  const cues = parseCaptions(
+    'WEBVTT\n\n00:00.000 --> 00:01.000\n<v John Smith>好！\n\n00:01.000 --> 00:02.000\n小明：Go!\n\n00:02.000 --> 00:03.000\n趕上了！\n\n00:03.000 --> 00:04.000\n♪ 123 ♪',
+  )
+  const auto = captionLanguages(cues, 'en', true)
+  assert.equal(auto.track, 'zh')
+  assert.deepEqual(cues.map(auto.forCue), ['zh', 'en', 'zh', 'zh'])
+  assert.equal(cues[0].text, 'John Smith: 好！')
+  assert.deepEqual(cues.map(captionLanguages(cues, 'en', false).forCue), ['en', 'en', 'en', 'en'])
+  assert.deepEqual(cues.map(captionLanguages(cues, 'zh', false).forCue), ['zh', 'zh', 'zh', 'zh'])
+})
+
+test('switching media language preserves highlights and shared sentence counts', async () => {
+  // The app store checks its host at module load. No browser storage is used.
+  const addHost = !('location' in globalThis)
+  if (addHost)
+    Object.defineProperty(globalThis, 'location', {
+      value: new URL('https://localhost/'),
+      configurable: true,
+    })
+  try {
+    const { ReadingSession } = await import('../src/media/units')
+    const { dictionary } = await import('../src/dictionary')
+    const session = new ReadingSession()
+    const match = { start: 0, end: 5, sentence: 0, entry: dictionary[0] }
+    const english = session.run('Train 火車', 'en', 'bubble-1', 'manga')
+    english.revealed.add(0)
+    english.sections.explain(match)
+    const chinese = session.run(english.text, 'zh', 'bubble-1', 'manga')
+    assert.equal(chinese.count, 1)
+    assert.equal(chinese.sections.explain(match), false)
+    assert.equal(chinese.count, 1)
+    assert.equal(session.run(english.text, 'en', 'bubble-1', 'manga'), english)
+    assert.equal(english.revealed.has(0), true)
+    session.run('Edited', 'en', 'bubble-1', 'manga')
+    assert.notEqual(session.run(english.text, 'zh', 'bubble-1', 'manga'), chinese)
+  } finally {
+    if (addHost) Reflect.deleteProperty(globalThis, 'location')
+  }
+})
 
 test('SRT and WebVTT preserve speaker text, timing and breaks', () => {
   const cues = parseCaptions(

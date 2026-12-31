@@ -77,6 +77,7 @@ export function speak(text: string, rate: number, done: () => void, failed = don
     synth.speak(u)
     return true
   } catch {
+    nativeTask = undefined
     current = undefined
     return false
   }

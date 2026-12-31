@@ -248,17 +248,14 @@ internal sealed partial class Layer(Func<Anchor, string, Task<Response>> act, Ac
         preview.Stop(); dwell.Stop(); leaving.Stop();
         EndTools();
         card?.Close();
-        var body = new StackPanel();
-        if (full)
-        {
-            body.Width = Math.Clamp(SystemParameters.WorkArea.Width - 70, 240, 350);
-            Explanation(body, m);
-        }
-        var buttons = new WrapPanel { Width = full ? body.Width : Math.Clamp(SystemParameters.WorkArea.Width - 70, 240, 310) };
+        var body = new StackPanel { Width = Math.Clamp(SystemParameters.WorkArea.Width - 70, 240, full ? 350 : 310) };
+        if (full) Explanation(body, m);
+        var buttons = new WrapPanel { Width = body.Width };
         if (!full || !pinned) buttons.Children.Add(Command("Explain", async () =>
         {
             pinned = true; ShowCard(m, true); await Count(m);
         }, true));
+        if (!full) buttons.Children.Add(PronounceButton(body, m));
         buttons.Children.Add(SaveButton(m));
         buttons.Children.Add(Command("Too easy", () => _ = Modify(m, "master")));
         buttons.Children.Add(Command("Doesn’t fit here", () => _ = Modify(m, "reject")));

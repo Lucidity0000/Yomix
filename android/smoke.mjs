@@ -161,7 +161,8 @@ async function fixture(network) {
     )
   }
   console.log('PASS — import, download and cloud consent gates, no remote startup requests')
-  const plain = '趕上了！</template><script>window.unexpected = true</script>'
+  const plain =
+    '我一路跑到月台。趕上了！上車後才發現，方向反了。</template><script>window.unexpected = true</script>'
   const encoded = plain.replaceAll('<', '&lt;').replaceAll('>', '&gt;')
   document = html.replace('<body>', '<body><template id="shared">' + encoded + '</template>')
   await page.reload()
@@ -180,6 +181,23 @@ async function fixture(network) {
   const run = (op, more = {}) =>
     engine.evaluate((input) => window.yomuOverlay(input), { app: 'org.wikipedia', op, ...more })
   const rows = [{ id: 'new-1', text: 'I made it in time!' }]
+  const mixed = [
+    { id: 'en-post', text: rows[0].text },
+    { id: 'zh-post', text: '趕上了！' },
+  ]
+  const detected = await run('plan', { rows: mixed })
+  assert.deepEqual(
+    detected.matches.map((m) => [m.index, m.meaning]),
+    [
+      [0, 'Made it in time'],
+      [1, '趕上了、趕得上'],
+    ],
+  )
+  const forced = await run('plan', { rows: mixed, profile: { language: 'English' } })
+  assert.deepEqual(
+    forced.matches.map((m) => m.index),
+    [0],
+  )
   const localized = await run('plan', {
     rows: [{ id: 'zh', text: '我一路跑到月台。趕上了！上車後才發現，方向反了。' }],
     profile: { language: 'Traditional Chinese', register: 'Neutral', density: '30%', kinds: 'Expressions' },
@@ -236,6 +254,9 @@ async function fixture(network) {
   )
   assert.equal((await run('speed', { token, speed: 5 })).ok, false)
   assert.equal((await run('speed', { token, speed: 0.75 })).ok, true)
+  // The first strip gets the pronunciation speed without opening Explain.
+  assert.equal((await run('toggle', { token })).speed, 0.75)
+  assert.equal((await run('toggle', { token })).original, false)
   assert.equal(
     await engine.evaluate(() => JSON.parse(localStorage.getItem('yomu-v1') ?? '{}')?.history?.['in-time']),
     undefined,
@@ -265,7 +286,17 @@ async function fixture(network) {
     }, patch)
     await engine.waitForFunction(() => window.yomuOverlay({ op: 'sync', app: 'org.wikipedia' }).dirty)
   }
-  await change({ theme: 'dark', size: 31 })
+  await change({ autoLanguage: false, language: 'en' })
+  assert.deepEqual(
+    (await run('plan', { rows: mixed })).matches.map((m) => m.index),
+    [0],
+  )
+  const chineseOnly = await run('plan', { rows: mixed, profile: { language: 'Traditional Chinese' } })
+  assert.deepEqual(
+    chineseOnly.matches.map((m) => m.index),
+    [1],
+  )
+  await change({ theme: 'dark', size: 31, autoLanguage: true })
   const profiled = await run('plan', {
     rows,
     profile: {

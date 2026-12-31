@@ -75,6 +75,88 @@ export function meaning(entry: Entry, language: Lang) {
   return { term, definition }
 }
 
+// Pronounce and the expanded explanation share one playback channel. Only
+// dictionary readings, examples and reviewed Japanese sentences reach it.
+async function playVoice(
+  text: string,
+  rate: number,
+  language: Lang,
+  context: ReadingContext,
+  notice: HTMLElement,
+  finished: () => void,
+  showReading = false,
+) {
+  silence()
+  const id = ++playback
+  current = id
+  notice.lang = language === 'zh' ? 'zh-Hant' : 'en'
+  notice.textContent = language === 'zh' ? '播放中…' : 'Playing…'
+  if (showReading) notice.prepend(japanese('span', text), ' · ')
+  let played = false
+  try {
+    played = await chrome.runtime.sendMessage({
+      type: 'voice',
+      id,
+      text,
+      speed: rate,
+      context,
+    } satisfies VoiceRequest)
+  } catch {
+    /* An unavailable voice still leaves the reading accessible. */
+  }
+  if (current !== id) return
+  current = undefined
+  finished()
+  notice.textContent =
+    language === 'zh'
+      ? played
+        ? '換你跟著唸。'
+        : '找不到離線日語語音。請在裝置的文字轉語音設定中安裝日語語音，然後再試一次。'
+      : played
+        ? 'Your turn to repeat.'
+        : 'No offline Japanese voice available. Install a Japanese speech pack in your system language settings, then try again.'
+  if (showReading) notice.prepend(japanese('span', text), ' · ')
+}
+
+function voiceStatus() {
+  const notice = el('small', 'voice-status')
+  notice.setAttribute('role', 'status')
+  return notice
+}
+
+export function pronounce(text: string, language: Lang, valid: () => boolean, context: ReadingContext) {
+  const notice = voiceStatus()
+  let playing = false
+  const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  icon.setAttribute('aria-hidden', 'true')
+  icon.setAttribute('viewBox', '0 0 24 24')
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+  path.setAttribute('d', 'M11 4 5 9H2v6h3l6 5zM15 8a6 6 0 0 1 0 8M18 5a10 10 0 0 1 0 14')
+  icon.append(path)
+  function ready() {
+    playing = false
+    button.replaceChildren(icon, 'Pronounce')
+  }
+  const button = control(
+    'Pronounce',
+    () => {
+      if (playing) {
+        silence()
+        notice.replaceChildren()
+        ready()
+        return
+      }
+      if (!valid()) return
+      playing = true
+      button.textContent = 'Stop'
+      void playVoice(text, speed, language, context, notice, ready, true)
+    },
+    'control pronounce',
+  )
+  ready()
+  return { button, notice }
+}
+
 export function explanation(
   card: HTMLElement,
   entry: Entry,
@@ -84,8 +166,7 @@ export function explanation(
   passage = '',
 ) {
   const { term, definition } = meaning(entry, language)
-  const notice = el('small', 'voice-status')
-  notice.setAttribute('role', 'status')
+  const notice = voiceStatus()
   const replay = control('Replay', () => play(last))
   const stop = control('Stop', () => {
     silence()
@@ -105,39 +186,13 @@ export function explanation(
   }
   let last = entry.kana
   replay.disabled = stop.disabled = true
-  async function play(text: string) {
+  function play(text: string) {
     if (!valid()) return
-    silence()
-    current = ++playback
-    const id = current
     last = text
     stop.disabled = replay.disabled = false
-    notice.textContent = 'Playing…'
-    const speed = Number(rate.value)
-    let played = false
-    try {
-      played = await chrome.runtime.sendMessage({
-        type: 'voice',
-        id,
-        text,
-        speed,
-        context,
-      } satisfies VoiceRequest)
-    } catch {
-      /* An unavailable voice still leaves the reading accessible. */
-    }
-    if (current !== id) return
-    current = undefined
-    stop.disabled = true
-    notice.lang = language === 'zh' ? 'zh-Hant' : 'en'
-    notice.textContent =
-      language === 'zh'
-        ? played
-          ? '換你跟著唸。'
-          : '找不到離線日語語音。請在裝置的文字轉語音設定中安裝日語語音，然後再試一次。'
-        : played
-          ? 'Your turn to repeat.'
-          : 'No offline Japanese voice available. Install a Japanese speech pack in your system language settings, then try again.'
+    void playVoice(text, Number(rate.value), language, context, notice, () => {
+      stop.disabled = true
+    })
   }
   const audio = el('div', 'playback')
   const example = el('div', 'example')

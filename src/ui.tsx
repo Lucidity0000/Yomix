@@ -1,7 +1,8 @@
 import { usePanelBack } from './back'
 import { useState, useEffect, useLayoutEffect, useRef, useId } from 'react'
 import type { ReactNode, CSSProperties } from 'react'
-import { Bookmark, Check, ChevronDown, CircleHelp, Minus, Plus, X } from 'lucide-react'
+import { Bookmark, Check, ChevronDown, CircleHelp, Languages, Minus, Plus, X } from 'lucide-react'
+import type { SourceChoice } from './language'
 import { change, useData, toggleSave } from './store'
 import { levels } from './types'
 import type { Preferences, Lang, Entry, Level } from './types'
@@ -162,9 +163,26 @@ export function BookmarkButton({ entry, wholeSense }: { entry: Entry; wholeSense
     </button>
   )
 }
-export function Language({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) {
+export function Language({
+  lang,
+  setLang,
+  detected,
+}: {
+  lang: SourceChoice
+  setLang: (l: SourceChoice) => void
+  detected?: Lang
+}) {
   return (
-    <select aria-label="Source language" value={lang} onChange={(e) => setLang(e.target.value as Lang)}>
+    <select
+      aria-label="Source language"
+      value={lang}
+      onChange={(e) => setLang(e.target.value as SourceChoice)}
+    >
+      <option value="auto">
+        {lang === 'auto' && detected
+          ? 'Auto · ' + (detected === 'en' ? 'English' : '繁體中文')
+          : 'Auto-detect'}
+      </option>
       <option value="en">English</option>
       <option value="zh">Traditional Chinese</option>
     </select>
@@ -345,15 +363,25 @@ export function Theme() {
     </div>
   )
 }
-export function LanguageMenu({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) {
+export function LanguageMenu({
+  lang,
+  auto,
+  setLang,
+}: {
+  lang: Lang
+  auto: boolean
+  setLang: (l: SourceChoice) => void
+}) {
+  const name = lang === 'en' ? 'English' : '繁體中文'
   return (
     <Menu
-      label={'Reading languages, ' + (lang === 'en' ? 'English' : '繁體中文') + ' → Japanese'}
+      label={'Reading languages, ' + (auto ? 'Auto ' : '') + name + ' → Japanese'}
       wrap="language-menu"
       button={
         <>
+          {auto && <span className="auto-label">{'Auto '}</span>}
           <span className={'flag ' + lang} />
-          <span className="lang-name">{lang === 'en' ? 'English' : '繁體中文'}</span>
+          <span className="lang-name">{name}</span>
           <span className="to">→</span>
           <span className="flag ja" />
           <span className="lang-name">Japanese</span>
@@ -363,19 +391,24 @@ export function LanguageMenu({ lang, setLang }: { lang: Lang; setLang: (l: Lang)
     >
       {(close) => (
         <>
-          <small>Translate into Japanese</small>
-          {(['en', 'zh'] as const).map((l) => (
+          <small>Source language</small>
+          {(['auto', 'en', 'zh'] as const).map((l) => (
             <button
               className="option"
+              aria-pressed={l === (auto ? 'auto' : lang)}
               key={l}
               onClick={() => {
                 setLang(l)
                 close()
               }}
             >
-              <span className={'flag ' + l} />
-              {l === 'en' ? 'English' : 'Traditional Chinese'}
-              {lang === l && <Check size={16} />}
+              {l === 'auto' ? (
+                <Languages className="source-auto" size={20} />
+              ) : (
+                <span className={'flag ' + l} />
+              )}
+              {l === 'auto' ? 'Auto-detect' : l === 'en' ? 'English' : 'Traditional Chinese'}
+              {(auto ? 'auto' : lang) === l && <Check size={16} />}
             </button>
           ))}
         </>

@@ -14,7 +14,8 @@ import {
   Trash2,
 } from 'lucide-react'
 import { topics } from './dictionary'
-import type { Kind, Preferences, Register, Site, State } from './types'
+import type { Kind, Preferences, Register, Site } from './types'
+import type { SourceChoice } from './language'
 import { levels } from './types'
 import { change, extension, android, notify, useData } from './store'
 import { Density, Dialog, FontSize, Language, Limit, Switch, Theme } from './ui'
@@ -332,7 +333,7 @@ export function Settings({
   tab: Tab
   go: (t: Tab) => void
   erase: () => void
-  setLang: (l: State['language']) => void
+  setLang: (l: SourceChoice) => void
 }) {
   const s = useData()
   const engine = useEngine()
@@ -355,8 +356,11 @@ export function Settings({
           <div className="settings-body">
             {tab === 'Reading' && (
               <>
-                <Row title="Source language">
-                  <Language lang={s.language} setLang={setLang} />
+                <Row
+                  title="Source language"
+                  info="Detect English or Traditional Chinese on this device, or choose one language."
+                >
+                  <Language lang={s.autoLanguage ? 'auto' : s.language} setLang={setLang} />
                 </Row>
                 <Row title="Explain in">
                   <Options
