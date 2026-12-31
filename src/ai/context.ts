@@ -7,6 +7,7 @@ export interface Context {
   sentence: string
   lang: Lang
   target: Entry
+  alternativeForms?: string[]
   register: Preferences['register']
 }
 export function contextFor(text: string, m: Match, lang: Lang, register: Preferences['register']): Context {
@@ -16,7 +17,9 @@ export function contextFor(text: string, m: Match, lang: Lang, register: Prefere
     .split(/[.!?。！？\r\n]/)
     .pop()!
   const after = text.slice(m.end, m.end + 94).split(/[.!?。！？\r\n]/)[0]
-  return { source, sentence: (before + source + after).trim(), lang, target: m.entry, register }
+  const ctx: Context = { source, sentence: (before + source + after).trim(), lang, target: m.entry, register }
+  if (m.alternatives?.length) ctx.alternativeForms = m.alternatives.map((e) => e.ja)
+  return ctx
 }
 const marker = (s: string) => s.replaceAll('<|', '＜|').replaceAll('|>', '|＞')
 export function plamoPrompt(c: Context) {

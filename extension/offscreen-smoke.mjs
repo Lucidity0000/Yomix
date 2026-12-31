@@ -153,7 +153,7 @@ export async function checkOffscreenModel(context, dir, origin) {
           register: 'neutral',
           source: 'hospital',
           sentence: 'The hospital',
-          target: { id: 'hospital', kind: 'word' },
+          target: { id: 'hospital', kind: 'word', ja: '病院' },
         },
       }),
     )

@@ -3,6 +3,10 @@ import test, { type TestContext } from 'node:test'
 import { createHash } from 'node:crypto'
 import { Wllama } from '@wllama/wllama'
 import { infer, install, models, release } from '../src/ai/models'
+import { basic, selectEngine, translate } from '../src/ai/service'
+import { contextFor } from '../src/ai/context'
+import { candidates } from '../src/engine'
+import { initialState } from '../src/types'
 import { assetBytes } from '../src/base64'
 
 function replace(t: TestContext, obj: object, key: string, value: unknown) {
@@ -149,6 +153,72 @@ test('one model slot drops cancelled queued work, streams both APIs and releases
     assert.equal(exits, 2)
   } finally {
     resume()
+    await release()
+  }
+})
+
+test('local verification stops only impossible replies and keeps vetted alternative senses eligible', async (t) => {
+  storage(t)
+  replace(t, globalThis, 'window', globalThis)
+  replace(t, globalThis, 'location', new URL('https://yomu.test/'))
+  replace(t, globalThis, 'document', { getElementById: () => null })
+  const text = 'The company made an investment.'
+  const [match] = candidates(text, 'en', initialState.prefs, initialState, { contextual: true })
+  const ctx = contextFor(text, match, 'en', initialState.prefs.register)
+  assert.deepEqual(ctx.alternativeForms, ['企業'])
+  const signal = new AbortController().signal
+  let loads = 0
+  let calls = 0
+  let tokens = 0
+  let parts = ['企', '業', '。']
+  let truncated = false
+  t.mock.method(Wllama.prototype, 'loadModel', async () => {
+    loads++
+  })
+  t.mock.method(Wllama.prototype, 'exit', async () => {})
+  type Stream = { seed?: number; onData: (chunk: unknown) => void }
+  t.mock.method(Wllama.prototype, 'createChatCompletion', async (options: Stream) => {
+    calls++
+    assert.doesNotMatch(JSON.stringify(options), /企業|会社/)
+    for (const content of parts) {
+      tokens++
+      options.onData({ choices: [{ delta: { content } }] })
+    }
+    if (truncated) options.onData({ choices: [{ finish_reason: 'length' }] })
+  })
+  t.mock.method(Wllama.prototype, 'createCompletion', async (options: Stream) => {
+    for (const text of parts) {
+      tokens++
+      options.onData({ choices: [{ text }] })
+    }
+  })
+  try {
+    selectEngine({ ...basic, mode: 'qwen' })
+    const single = { ...ctx, alternativeForms: undefined }
+    assert.equal(await translate(single, signal), '')
+    assert.equal(tokens, 1, 'no further decoding once every form is impossible')
+    assert.equal(await translate(single, signal), '')
+    assert.equal(calls, 1, 'a failed match is cached')
+    assert.equal(await translate(ctx, signal), '企業。')
+    assert.equal(calls, 2, 'different allowed forms do not share a failed result')
+    const checked = () => infer('qwen', [], signal, 36, ['企業'])
+    parts = ['  ', '企', '業', '！', '\n']
+    assert.equal(await checked(), '企業！')
+    parts = ['企業', 'では', 'ない']
+    assert.equal(await checked(), '', 'matching prefixes cannot override a later negation')
+    assert.equal(await infer('qwen', [], signal, 160), '企業ではない', 'tutor responses remain complete')
+    parts = ['企業']
+    truncated = true
+    assert.equal(await checked(), '', 'a token limit is not a confirmation')
+    assert.equal(loads, 1, 'routine mismatches keep the worker ready')
+    parts = ['駅', 'です']
+    tokens = 0
+    assert.equal(await infer('plamo', 'test', signal, 36, ['電車']), '')
+    assert.equal(tokens, 1)
+    parts = ['電', '車']
+    assert.equal(await infer('plamo', 'test', signal, 36, ['電車']), '電車')
+  } finally {
+    selectEngine(basic)
     await release()
   }
 })

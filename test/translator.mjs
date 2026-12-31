@@ -30,7 +30,7 @@ const bundle = await build({
   stdin: {
     resolveDir: process.cwd(),
     contents: `
-      export { models, install, installed, release } from './src/ai/models'
+      export { models, install, installed, release, infer } from './src/ai/models'
       export { basic, selectEngine, translate } from './src/ai/service'
       export { hyPrompt, plamoPrompt, contextFor, align } from './src/ai/context'
       export { candidates } from './src/engine'
@@ -164,10 +164,14 @@ async function run(id, env) {
             if (preflight) return data
             api.selectEngine({ ...api.basic, mode: id })
             const before = performance.now()
-            const raw = await api.translate(ctx, AbortSignal.timeout(95000))
+            const input = id === 'hymt3' ? [{ role: 'user', content: prompt }] : prompt
+            const raw = await api.infer(id, input, AbortSignal.timeout(95000), 36)
+            const ms = Math.round(performance.now() - before)
             const accepted = !!api.align(ctx, raw, prefs, {})
             const outside = !!api.align(ctx, raw, { ...prefs, min: 'N5', max: 'N5' }, {})
-            return { ...data, raw, accepted, outside, ms: Math.round(performance.now() - before) }
+            const checked = await api.translate(ctx, AbortSignal.timeout(95000))
+            const verified = !!api.align(ctx, checked, prefs, {})
+            return { ...data, raw, accepted, outside, ms, checked, verified }
           },
           { passage, register, id, preflight },
         )
@@ -200,6 +204,8 @@ async function run(id, env) {
         assert.doesNotMatch(check.raw, /<\|plamo:/)
         assert.notEqual(check.raw, check.source)
         assert.equal(check.accepted, check.raw.trim().replace(/[。！]$/u, '') === check.expected)
+        assert.equal(check.verified, check.checked.trim().replace(/[。！]$/u, '') === check.expected)
+        if (check.checked) assert.ok(check.expected.startsWith(check.checked) || check.verified)
         assert.equal(check.outside, false)
       }
     await p.evaluate(() => window.testAPI.release())

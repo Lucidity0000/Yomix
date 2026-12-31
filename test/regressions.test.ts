@@ -157,6 +157,7 @@ test('a model may choose only a vetted sense, subject to the current filters', (
   const choice = m.alternatives![0]
   assert.equal(choice.ja, '企業')
   const ctx = { ...contextFor(text, m, 'en', p.register), target: choice }
+  assert.deepEqual(ctx.alternativeForms, ['企業'])
   assert.equal(align(ctx, '企業', p, {}), choice)
   assert.equal(align(ctx, '企業', p, { [choice.id]: true }), undefined)
   assert.equal(align(ctx, '企業', { ...p, max: 'N5' }, {}), undefined)

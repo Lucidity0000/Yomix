@@ -138,10 +138,19 @@ export async function translate(ctx: Context, abort: AbortSignal) {
   const key = JSON.stringify(
     current.mode === 'vox'
       ? [current.mode, ctx.lang, ctx.source]
-      : [current.mode, ctx.source, ctx.lang, ctx.sentence, ctx.target.id, ctx.target.ja, ctx.register],
+      : [
+          current.mode,
+          ctx.source,
+          ctx.lang,
+          ctx.sentence,
+          ctx.target.id,
+          ctx.target.ja,
+          ctx.register,
+          ctx.alternativeForms,
+        ],
   )
   const cached = cache.get(key)
-  if (cached) {
+  if (cached !== undefined) {
     cache.delete(key)
     cache.set(key, cached)
     return cached

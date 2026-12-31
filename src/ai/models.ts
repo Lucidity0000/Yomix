@@ -309,7 +309,14 @@ async function runtime(id: ModelId, signal: AbortSignal) {
   }
 }
 
-export function infer(id: ModelId, input: string | Message[], signal: AbortSignal, maxTokens: number) {
+const mismatch = Symbol('unverified')
+export function infer(
+  id: ModelId,
+  input: string | Message[],
+  signal: AbortSignal,
+  maxTokens: number,
+  forms?: readonly string[],
+) {
   return enqueue(async () => {
     signal.throwIfAborted()
     clearTimeout(idle)
@@ -324,15 +331,35 @@ export function infer(id: ModelId, input: string | Message[], signal: AbortSigna
     signal.addEventListener('abort', stop, { once: true })
     try {
       signal.throwIfAborted()
-      const options = { temperature: 0.1, max_tokens: maxTokens, abortSignal: signal, stream: true as const }
+      const options = {
+        temperature: 0.1,
+        seed: forms ? 42 : undefined,
+        max_tokens: maxTokens,
+        abortSignal: signal,
+        stream: true as const,
+      }
       let answer = ''
+      function append(text: string, truncated: boolean) {
+        answer += text
+        if (!forms) return
+        // Wllama cancels the request and releases its slot when onData
+        // throws. Only reject early. Even an exact prefix might be followed
+        // by a negation or explanation, so require the full result to align.
+        const value = answer.trim()
+        if (
+          truncated ||
+          !forms.some((ja) => ja.startsWith(value) || value === ja + '。' || value === ja + '！')
+        )
+          throw mismatch
+      }
       if (typeof input === 'string') {
         await model.createCompletion({
           ...options,
           prompt: input,
           stop: ['<|plamo:tag|>', '<|plamo:bos|>'],
           onData: (chunk) => {
-            answer += chunk.choices[0]?.text ?? ''
+            const choice = chunk.choices[0]
+            append(choice?.text ?? '', choice?.finish_reason === 'length')
           },
         })
       } else {
@@ -340,7 +367,8 @@ export function infer(id: ModelId, input: string | Message[], signal: AbortSigna
           ...options,
           messages: input,
           onData: (chunk) => {
-            answer += chunk.choices[0]?.delta?.content ?? ''
+            const choice = chunk.choices[0]
+            append(choice?.delta?.content ?? '', choice?.finish_reason === 'length')
           },
         })
       }
@@ -349,6 +377,7 @@ export function infer(id: ModelId, input: string | Message[], signal: AbortSigna
       return answer.trim()
     } catch (error) {
       signal.throwIfAborted()
+      if (error === mismatch) return ''
       // A failed runtime may have lost its worker. Allow a clean retry.
       await unload()
       throw error
