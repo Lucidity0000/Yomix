@@ -17,7 +17,7 @@ import {
 import { foldSearch, vocabulary } from './catalog'
 import { displayed, searchValues, type Listing } from './lexicon'
 import { levels, type Entry } from './types'
-import { BookmarkButton, Dialog } from './ui'
+import { BookmarkButton, Dialog, useWordPage } from './ui'
 import { useData, change, notify, restore } from './store'
 import { StudyPath } from './StudyPath'
 import { parseLesson, reviewLater } from './learning'
@@ -46,9 +46,6 @@ export function WordCollection({ view }: { view: View }) {
   const when = (id: string) =>
     easy ? s.easy[id]?.date : view === 'Saved' ? s.saved[id] : s.history[id]?.last
   const lang = s.explainLang === 'source' ? s.language : s.explainLang
-  const [page, display] = useState({ key: '', n: 40 })
-  const pageKey = JSON.stringify([query, level, kind, group])
-  const n = page.key === pageKey ? page.n : 40
   const browse = view === 'Dictionary'
   const due = view === 'Review'
   const term = foldSearch(query.trim())
@@ -102,7 +99,8 @@ export function WordCollection({ view }: { view: View }) {
   const items = exact.length ? exact.concat(rest) : rest
   if (!browse)
     items.sort((a, b) => (due ? s.history[a.id].due - s.history[b.id].due : when(b.id) - when(a.id)))
-  const currentPage = items.slice(0, n).map(displayed)
+  const { count, more } = useWordPage(items.length, JSON.stringify([view, query, level, kind, group]))
+  const currentPage = items.slice(0, count).map(displayed)
   const ids = easy ? items.map((e) => e.id) : []
   const selection = new Set(checked)
   const active = ids.filter((id) => selection.has(id))
@@ -212,11 +210,7 @@ export function WordCollection({ view }: { view: View }) {
           )}
         </div>
       ))}
-      {items.length > n && (
-        <button className="outline more-words" onClick={() => display({ key: pageKey, n: n + 40 })}>
-          Show more · {items.length - n} left
-        </button>
-      )}
+      {more}
       {items.length === 0 && (
         <div className="empty">
           {easy ? <Check size={32} /> : view === 'Saved' ? <Bookmark size={32} /> : <History size={32} />}

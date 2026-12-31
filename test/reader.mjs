@@ -29,7 +29,7 @@ const idle = (p) => p.waitForTimeout(120)
 async function visit(p) {
   listen(p)
   await p.goto(url)
-  await p.locator('.word').first().waitFor()
+  await p.locator('.word').first().waitFor({ timeout: 20000 })
   await p.evaluate(() => navigator.serviceWorker.ready)
   await p.waitForFunction(() => !!navigator.serviceWorker.controller)
 }
@@ -50,8 +50,7 @@ async function vocabularyForms() {
   )
   const saved = Object.fromEntries(forms.map(({ id }, i) => [id, i + 1]))
   const p = await browser.newPage()
-  listen(p)
-  await p.goto(url)
+  await visit(p)
   for (const explainLang of ['en', 'zh']) {
     await p.evaluate((seed) => localStorage.setItem('yomu-v1', JSON.stringify(seed)), {
       history,
@@ -59,6 +58,7 @@ async function vocabularyForms() {
       explainLang,
     })
     await p.reload()
+    await p.locator('.prose .word').first().waitFor({ timeout: 20000 })
     await tab(p, 'Vocabulary')
     for (const view of ['Saved', 'History']) {
       await btn(p.locator('.tabs'), view).click()
@@ -293,8 +293,40 @@ async function desktop() {
   await p.locator('.gloss-title').waitFor()
   assert.equal(await first.getAttribute('aria-expanded'), 'true')
   assert.equal(await last.getAttribute('aria-expanded'), 'false')
-  await ctx.close()
+  await p.keyboard.press('Escape')
   console.log('✓ long article keyboard controls, reveal, focus and original copy across paragraph breaks')
+
+  const diverse = new Set(
+    dictionary.map((entry) => entry.source.en[0]).filter((word) => /^[a-z][a-z -]{1,20}$/.test(word)),
+  )
+  const passage = [...diverse].slice(0, 1200).join('. ') + '.'
+  await btn(p, 'New text').click()
+  await p.locator('#article').fill(passage)
+  await btn(p, 'Start reading').click()
+  const total = Number(await p.locator('.words-card .pill').textContent())
+  assert.ok(total > 80)
+  const rows = p.locator('.word-list .vocab-line')
+  const visible = await words.allTextContents()
+  assert.ok(visible.length >= total)
+  for (let n = 40; n < total; n += 40) {
+    assert.equal(await rows.count(), n)
+    await btn(p, 'Show more · ' + (total - n) + ' left').press('Enter')
+    assert.ok(
+      await rows
+        .nth(n)
+        .locator('.vocab')
+        .evaluate((el) => el === document.activeElement),
+    )
+  }
+  assert.equal(await rows.count(), total)
+  assert.equal(await p.locator('.word-list .more-words').count(), 0)
+  assert.deepEqual(await words.allTextContents(), visible)
+  await rows.last().locator('.vocab').click()
+  await p.locator('.gloss-title').waitFor()
+  await p.keyboard.press('Escape')
+  assert.equal(await copyArticle(p, article), passage)
+  await ctx.close()
+  console.log('✓ vocabulary panel keeps all highlights and keyboard focus while showing more words')
 }
 async function portable() {
   const ctx = await browser.newContext({ offline: true })

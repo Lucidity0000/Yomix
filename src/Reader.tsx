@@ -37,7 +37,19 @@ import { change, useData, notify } from './store'
 import { samples, type Story } from './stories'
 import { rejectionKey } from './engine'
 import { Unit } from './session'
-import { BookmarkButton, Density, Dialog, FontSize, Language, Levels, Limit, Menu, Switch, Theme } from './ui'
+import {
+  BookmarkButton,
+  Density,
+  Dialog,
+  FontSize,
+  Language,
+  Levels,
+  Limit,
+  Menu,
+  Switch,
+  Theme,
+  useWordPage,
+} from './ui'
 
 import type { Tab } from './Settings'
 import { suggestion as adapt } from './learning'
@@ -370,8 +382,13 @@ export function Reader({
   const allowed = new Set(eligible)
   useVisible(body, unit, available)
   const byId = new Map<string, Match>()
-  for (const m of available) if (!byId.has(m.entry.id)) byId.set(m.entry.id, m)
-  const list = [...byId.values()]
+  if (!embedded) for (const m of available) if (!byId.has(m.entry.id)) byId.set(m.entry.id, m)
+  const { count, more } = useWordPage(byId.size)
+  const list: Match[] = []
+  for (const m of byId.values()) {
+    list.push(m)
+    if (list.length === count) break
+  }
   const hovering = useRef<number | undefined>(undefined)
   const leaving = useRef<number | undefined>(undefined)
   const previewLogged = useRef<Match | undefined>(undefined)
@@ -976,7 +993,7 @@ export function Reader({
           <div className="side-head">
             <h2>
               <Languages size={21} />
-              In this text <span className="pill">{list.length}</span>
+              In this text <span className="pill">{byId.size}</span>
             </h2>
           </div>
           <div className="word-list">
@@ -1031,6 +1048,7 @@ export function Reader({
                 </div>
               ),
             )}
+            {more}
           </div>
         </section>
       </aside>

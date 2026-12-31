@@ -147,6 +147,32 @@ export function Info({ text }: { text: string }) {
     </span>
   )
 }
+// Keep the full word count and order without rendering every entry's
+// controls up front. Move focus to the first new row, even on the last page
+// where the Show more button disappears.
+const pageSize = 40
+export function useWordPage(total: number, key = '') {
+  const [page, display] = useState({ key, count: pageSize })
+  const count = page.key === key ? page.count : pageSize
+  const last = useRef<Element | null>(null)
+  useLayoutEffect(() => {
+    last.current?.nextElementSibling?.querySelector<HTMLElement>('input, button')?.focus()
+    last.current = null
+  }, [count])
+  const more = total > count && (
+    <button
+      className="outline more-words"
+      onClick={(event) => {
+        last.current = event.currentTarget.previousElementSibling
+        display({ key, count: count + pageSize })
+      }}
+    >
+      Show more · {total - count} left
+    </button>
+  )
+  return { count, more }
+}
+
 export function BookmarkButton({ entry, wholeSense }: { entry: Entry; wholeSense?: boolean }) {
   const s = useData()
   const saved = hasBookmark(s, entry, wholeSense)
