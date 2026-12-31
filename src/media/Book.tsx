@@ -1,8 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { BookOpen, ChevronLeft, ChevronRight, ScanText } from 'lucide-react'
 import type { PDFDocumentProxy, PDFPageProxy, RenderTask } from 'pdfjs-dist'
-import { sha256 } from '@noble/hashes/sha2.js'
-import { bytesToHex } from '@noble/hashes/utils.js'
+import { fileHash } from '../fileHash'
 import { Passage } from '../Passage'
 import { useScan } from '../Ocr'
 import { resolveLanguage } from '../language'
@@ -81,7 +80,7 @@ function LoadBook({ file, ...props }: { file: File } & ViewProps) {
         // takes ownership of a contiguous array. EPUB reads slices on demand.
         const pdf = /\.pdf$/i.test(file.name) || file.type === 'application/pdf'
         const bytes = pdf ? new Uint8Array(file.size) : undefined
-        const hash = sha256.create()
+        const hash = await fileHash(file.size)
         const step = 256 * 1024
         let id: string
         try {
@@ -91,9 +90,9 @@ function LoadBook({ file, ...props }: { file: File } & ViewProps) {
             hash.update(chunk)
             bytes?.set(chunk, pos)
           }
-          id = 'yomu-book-' + bytesToHex(hash.digest())
+          id = 'yomu-book-' + hash.digest()
         } finally {
-          hash.destroy()
+          hash.destroy?.()
         }
         let data: BookData
         if (bytes) {

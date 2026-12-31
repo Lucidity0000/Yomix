@@ -1,6 +1,5 @@
 import { Wllama } from '@wllama/wllama'
-import { sha256 } from '@noble/hashes/sha2.js'
-import { bytesToHex } from '@noble/hashes/utils.js'
+import { fileHash } from '../fileHash'
 import { assetURL } from '../assets'
 
 import { models, modelIds, type ModelId } from './registry'
@@ -121,7 +120,7 @@ export async function install(
   }
   signal.addEventListener('abort', cancel, { once: true })
   const writer = await openWriter(id)
-  const hash = sha256.create()
+  const hash = await fileHash(m.size)
   let received = 0
   // Flush small batches to private storage so large model
   // downloads never accumulate the whole model on the JavaScript heap.
@@ -171,7 +170,7 @@ export async function install(
     }
     signal.throwIfAborted()
     if (batch) await verify(buffer.subarray(0, batch))
-    if (received !== m.size || bytesToHex(hash.digest()) !== m.sha)
+    if (received !== m.size || hash.digest() !== m.sha)
       throw new Error('File verification failed. No model was saved.')
     signal.throwIfAborted()
     if (writer) {
@@ -198,7 +197,7 @@ export async function install(
     }
     throw error
   } finally {
-    hash.destroy()
+    hash.destroy?.()
     signal.removeEventListener('abort', cancel)
     await reader.cancel().catch(() => {})
     reader.releaseLock()

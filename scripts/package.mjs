@@ -3,6 +3,7 @@ const libraries = [
   'pdfjs-dist',
   'fflate',
   'unzipit',
+  'hash-wasm',
   '@noble/hashes',
   'react',
   'react-dom',
