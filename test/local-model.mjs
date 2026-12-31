@@ -124,6 +124,18 @@ try {
     .fill(
       'Write one short mnemonic in English to help me remember this word. Mention electricity and a vehicle.',
     )
+  const draft = await p.getByLabel('Ask tutor', { exact: true }).inputValue()
+  const starting = p.waitForEvent('worker', { timeout: 140000 })
+  await btn('Send question').click()
+  const cold = await starting
+  const stopped = cold.waitForEvent('close')
+  await btn('Cancel').click()
+  await stopped
+  await p.waitForFunction(() => window.liveModelAssets().length === 0)
+  assert.equal(p.workers().length, 0, 'cancelling a cold start releases its worker')
+  assert.equal(await p.getByLabel('Ask tutor', { exact: true }).inputValue(), draft)
+  assert.equal(await p.locator('.assistant').count(), 3)
+  console.log('✓ Cancelled cold start, released worker and URLs, and restored the draft')
   console.time('Open-ended tutor inference')
   await btn('Send question').click()
   const openReply = await p.locator('.assistant,[role="alert"]').nth(3).textContent({ timeout: 140000 })

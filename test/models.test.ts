@@ -153,6 +153,25 @@ test('one model slot drops cancelled queued work, streams both APIs and releases
   }
 })
 
+test('cancelling during model file preparation also stops a worker that starts late', async (t) => {
+  storage(t)
+  replace(t, globalThis, 'window', globalThis)
+  replace(t, globalThis, 'location', new URL('https://yomu.test/'))
+  replace(t, globalThis, 'document', { getElementById: () => null })
+  const stop = new AbortController()
+  let worker = false
+  t.mock.method(Wllama.prototype, 'loadModel', async () => {
+    stop.abort()
+    await Promise.resolve()
+    worker = true
+  })
+  t.mock.method(Wllama.prototype, 'exit', async () => {
+    worker = false
+  })
+  await assert.rejects(infer('qwen', [], stop.signal, 36), { name: 'AbortError' })
+  assert.equal(worker, false)
+})
+
 test('cancellation during startup or a stalled generation frees the slot for a retry', async (t) => {
   storage(t)
   replace(t, globalThis, 'window', globalThis)

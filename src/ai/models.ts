@@ -289,6 +289,9 @@ async function runtime(id: ModelId, signal: AbortSignal) {
         cache_idle_slots: false,
         warmup: false,
       })
+      // loadModel prepares the file asynchronously before it owns a worker.
+      // An earlier exit() can therefore succeed before the worker exists.
+      if (signal.aborted) await instance.exit().catch(() => {})
       signal.throwIfAborted()
       return instance
     } catch (err) {
