@@ -1,6 +1,8 @@
 // Optional integration test using the public Apache 2.0 Qwen release.
 import { chromium } from 'playwright'
-import { existsSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdtempSync, rmSync, unlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import assert from 'node:assert/strict'
 import { checkOffscreenModel } from '../extension/offscreen-smoke.mjs'
 const browser = await chromium.launch({
@@ -37,6 +39,7 @@ const settings = async () => {
   await btn('Translation & tutor').click()
 }
 const model = p.locator('.model').filter({ hasText: 'Qwen' })
+let scratch
 try {
   const offscreen = process.argv.includes('--offscreen')
   const portable = offscreen || process.argv.includes('--portable')
@@ -78,13 +81,23 @@ try {
         }),
     )
   console.time('Install')
-  await p.getByLabel('Local GGUF file').setInputFiles(process.env.MODEL_FILE || 'artifacts/models/qwen.gguf')
+  const modelPath = process.env.MODEL_FILE || 'artifacts/models/qwen.gguf'
+  if (legacy) {
+    scratch = mkdtempSync(join(tmpdir(), 'yomix-import-'))
+    copyFileSync(modelPath, join(scratch, 'copy.gguf'))
+  }
+  await p.getByLabel('Local GGUF file').setInputFiles(scratch ? join(scratch, 'copy.gguf') : modelPath)
   await model.getByText('Use model').or(p.locator('[role="alert"]')).first().waitFor({ timeout: 120000 })
   if (await p.locator('[role="alert"]').count())
     throw new Error(await p.locator('[role="alert"]').first().textContent())
   console.timeEnd('Install')
   if (offscreen) await checkOffscreenModel(p.context(), 'dist-extension', new URL(p.url()).origin)
-  if (legacy) assert.equal(await legacyFiles(), 1, 'Unavailable OPFS falls back to IndexedDB')
+  if (legacy) {
+    assert.equal(await legacyFiles(), 1, 'Unavailable OPFS falls back to IndexedDB')
+    // Private browsing can keep a File slice linked to its original path.
+    // Only remove the temporary test copy. Restart and infer without it.
+    unlinkSync(join(scratch, 'copy.gguf'))
+  }
   await p.reload()
   await settings()
   await model.getByText('Use model').click()
@@ -273,4 +286,5 @@ try {
   console.log('Verified offline install, restart, generation, removal and retention of history.')
 } finally {
   await browser.close()
+  if (scratch) rmSync(scratch, { recursive: true, force: true })
 }

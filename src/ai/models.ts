@@ -1,5 +1,5 @@
 import { Wllama } from '@wllama/wllama'
-import { fileHash } from '../fileHash'
+import { fileBlocks, fileHash } from '../fileHash'
 import { assetURL } from '../assets'
 
 import { models, modelIds, type ModelId } from './registry'
@@ -15,16 +15,33 @@ function openDb() {
     req.onsuccess = () => resolve(req.result)
   })
 }
-async function transaction<T>(mode: IDBTransactionMode, op: (store: IDBObjectStore) => IDBRequest<T>) {
+async function transaction<T>(
+  mode: IDBTransactionMode,
+  op: (store: IDBObjectStore) => IDBRequest<T>,
+  signal?: AbortSignal,
+) {
+  signal?.throwIfAborted()
   const db = await openDb()
+  let tx: IDBTransaction
+  const cancel = () => {
+    try {
+      tx.abort()
+    } catch {
+      /* The browser already committed the transaction. */
+    }
+  }
   try {
+    signal?.throwIfAborted()
+    tx = db.transaction('files', mode)
+    signal?.addEventListener('abort', cancel, { once: true })
     return await new Promise<T>((resolve, reject) => {
-      const tx = db.transaction('files', mode)
       const request = op(tx.objectStore('files'))
       tx.oncomplete = () => resolve(request.result)
-      tx.onabort = () => reject(new Error('Model storage failed. Check available disk space.'))
+      tx.onabort = () =>
+        reject(signal?.reason ?? new Error('Model storage failed. Check available disk space.'))
     })
   } finally {
+    signal?.removeEventListener('abort', cancel)
     db.close()
   }
 }
@@ -58,15 +75,19 @@ async function openWriter(id: ModelId) {
   }
 }
 export async function installed() {
-  const keys = await transaction('readonly', (s) => s.getAllKeys())
   const files = await Promise.all(modelIds.map(privateFile))
+  const keys = await transaction('readonly', (s) => s.getAllKeys()).catch((error) => {
+    // Blocking the legacy database shouldn't hide usable private files.
+    if (!files.some(Boolean)) throw error
+    return [] as IDBValidKey[]
+  })
   return modelIds.filter((id, i) => files[i] || keys.includes(models[id].sha))
 }
 export async function readModel(id: ModelId, signal?: AbortSignal): Promise<Blob | undefined> {
   signal?.throwIfAborted()
   const file = await privateFile(id)
   if (file) return file
-  const legacy: Blob | undefined = await transaction('readonly', (s) => s.get(models[id].sha))
+  const legacy: Blob | undefined = await transaction('readonly', (s) => s.get(models[id].sha), signal)
   if (!legacy) return
   signal?.throwIfAborted()
   const writer = await openWriter(id)
@@ -85,6 +106,22 @@ export async function readModel(id: ModelId, signal?: AbortSignal): Promise<Blob
   }
   return legacy
 }
+async function download(id: ModelId, signal: AbortSignal) {
+  const m = models[id]
+  const url = 'https://huggingface.co/' + m.repo + '/resolve/' + m.revision + '/' + m.file
+  const response = await fetch(url, {
+    signal,
+    credentials: 'omit',
+    referrerPolicy: 'no-referrer',
+    cache: 'no-store',
+  })
+  if (!response.ok || !response.body) {
+    void response.body?.cancel().catch(() => {})
+    throw new Error('Download unavailable. Import the verified file from the model page.')
+  }
+  return response.body
+}
+
 export async function install(
   id: ModelId,
   file: File | undefined,
@@ -101,33 +138,10 @@ export async function install(
   // Release the previous model before allocating storage and hashing a new one.
   await enqueue(unload, signal)
   signal.throwIfAborted()
-  const url = 'https://huggingface.co/' + m.repo + '/resolve/' + m.revision + '/' + m.file
-  const stream =
-    file?.stream() ??
-    (await fetch(url, { signal, credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' }).then(
-      (r) => {
-        if (!r.ok || !r.body) {
-          void r.body?.cancel().catch(() => {})
-          throw new Error('Download unavailable. Import the verified file from the model page.')
-        }
-        return r.body
-      },
-    ))
-  if (!stream) throw new Error('No model data available.')
-  const reader = stream.getReader()
-  const cancel = () => {
-    void reader.cancel().catch(() => {})
-  }
-  signal.addEventListener('abort', cancel, { once: true })
-  const writer = await openWriter(id)
   const hash = await fileHash(m.size)
+  let writer: FileSystemWritableFileStream | undefined
   let received = 0
-  // Flush small batches to private storage so large model
-  // downloads never accumulate the whole model on the JavaScript heap.
-  const block = 1024 * 1024
-  const buffer = new Uint8Array(block)
   const parts: Blob[] = []
-  let batch = 0
   // A full write can take multiple frames to hash on a phone. Yield between
   // smaller slices without multiplying filesystem writes or copying the data.
   const scheduler = (globalThis as { scheduler?: { yield?: () => Promise<void> } }).scheduler
@@ -144,45 +158,31 @@ export async function install(
     }
   }
   try {
-    while (true) {
-      signal.throwIfAborted()
-      const { done, value } = await reader.read()
-      if (done) break
-      received += value.length
+    signal.throwIfAborted()
+    writer = await openWriter(id)
+    signal.throwIfAborted()
+    const stream = file?.stream() ?? (await download(id, signal))
+    for await (const block of fileBlocks(stream, 1024 * 1024, signal)) {
+      received += block.length
       if (received > m.size) throw new Error('Unexpected model size.')
-      for (let start = 0; start < value.length;) {
-        const count = Math.min(value.length - start, block - batch)
-        buffer.set(value.subarray(start, start + count), batch)
-        batch += count
-        start += count
-        if (batch === block) {
-          signal.throwIfAborted()
-          await verify(buffer)
-          if (writer) await writer.write(buffer)
-          else {
-            parts.push(new Blob([buffer]))
-            await new Promise<void>((r) => setTimeout(r, 0))
-          }
-          batch = 0
-        }
-      }
-      report(Math.floor((received / m.size) * 100))
+      await verify(block)
+      if (writer) await writer.write(block)
+      // A File or its slice can keep pointing at the selected path in a
+      // memory-backed database. Snapshot the bytes we actually verified.
+      else parts.push(new Blob([block]))
+      report(Math.min(99, Math.floor((received / m.size) * 100)))
     }
     signal.throwIfAborted()
-    if (batch) await verify(buffer.subarray(0, batch))
     if (received !== m.size || hash.digest() !== m.sha)
       throw new Error('File verification failed. No model was saved.')
-    signal.throwIfAborted()
     if (writer) {
-      if (batch) await writer.write(buffer.subarray(0, batch))
-      signal.throwIfAborted()
       // A writable commits atomically on close. A failed import never replaces
       // the last verified model, even on cancellation or storage exhaustion.
       await writer.close()
     } else {
-      if (batch) parts.push(new Blob([buffer.subarray(0, batch)]))
-      await transaction('readwrite', (s) => s.put(new Blob(parts), m.sha))
+      await transaction('readwrite', (s) => s.put(new Blob(parts), m.sha), signal)
     }
+    report(100)
   } catch (error) {
     await writer?.abort().catch(() => {})
     signal.throwIfAborted()
@@ -198,9 +198,6 @@ export async function install(
     throw error
   } finally {
     hash.destroy?.()
-    signal.removeEventListener('abort', cancel)
-    await reader.cancel().catch(() => {})
-    reader.releaseLock()
   }
 }
 let active: { id: ModelId; instance: Wllama } | undefined

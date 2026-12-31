@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { BookOpen, ChevronLeft, ChevronRight, ScanText } from 'lucide-react'
 import type { PDFDocumentProxy, PDFPageProxy, RenderTask } from 'pdfjs-dist'
-import { fileHash } from '../fileHash'
+import { fileBlocks, fileHash } from '../fileHash'
 import { Passage } from '../Passage'
 import { useScan } from '../Ocr'
 import { resolveLanguage } from '../language'
@@ -71,7 +71,8 @@ function LoadBook({ file, ...props }: { file: File } & ViewProps) {
   const [loaded, set] = useState<{ data: BookData; id: string; resume?: Position }>()
   const [error, fail] = useState('')
   useEffect(() => {
-    let closed = false
+    const loading = new AbortController()
+    const { signal } = loading
     let reader: ReturnType<typeof pdfLoader> | undefined
     async function load() {
       try {
@@ -84,12 +85,11 @@ function LoadBook({ file, ...props }: { file: File } & ViewProps) {
         const step = 256 * 1024
         let id: string
         try {
-          for (let pos = 0; pos < file.size; pos += step) {
-            const chunk = new Uint8Array(await file.slice(pos, pos + step).arrayBuffer())
-            if (closed) return
+          for await (const chunk of fileBlocks(file.stream(), step, signal)) {
             hash.update(chunk)
-            if (pdf && !pos) header = chunk
+            if (pdf && !header) header = chunk.slice()
           }
+          signal.throwIfAborted()
           id = 'yomu-book-' + hash.digest()
         } finally {
           hash.destroy?.()
@@ -97,17 +97,17 @@ function LoadBook({ file, ...props }: { file: File } & ViewProps) {
         let data: BookData
         if (pdf) {
           reader = pdfLoader((message) => {
-            closed = true
+            loading.abort()
             set(undefined)
             fail(message)
           })
           data = await reader.load(file, header ?? new Uint8Array())
-        } else data = await readEpub(file, () => closed)
-        if (!closed) set({ data, id, resume: saved(id, data.total) })
+        } else data = await readEpub(file, () => signal.aborted)
+        if (!signal.aborted) set({ data, id, resume: saved(id, data.total) })
       } catch (e) {
         reader?.close()
         reader = undefined
-        if (!closed)
+        if (!signal.aborted)
           fail(
             e instanceof Error && /^(Choose|This|Protected)/.test(e.message)
               ? e.message
@@ -117,7 +117,7 @@ function LoadBook({ file, ...props }: { file: File } & ViewProps) {
     }
     void load()
     return () => {
-      closed = true
+      loading.abort()
       reader?.close()
     }
   }, [file])

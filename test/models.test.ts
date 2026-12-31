@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 import { createHash } from 'node:crypto'
 import { Wllama } from '@wllama/wllama'
-import { infer, install, models, release, type Message } from '../src/ai/models'
+import { infer, install, installed, models, release, type Message } from '../src/ai/models'
 import { basic, selectEngine, translate, tutor } from '../src/ai/service'
 import { contextFor } from '../src/ai/context'
 import { candidates } from '../src/engine'
@@ -93,6 +93,56 @@ test('a damaged or cancelled model cannot overwrite the verified copy', async (t
   )
   assert.equal(aborted, 2)
   assert.equal(commits, 0)
+})
+
+test('an unavailable legacy database does not hide verified private model files', async (t) => {
+  storage(t)
+  replace(t, globalThis, 'indexedDB', undefined)
+  assert.deepEqual((await installed()).sort(), Object.keys(models).sort())
+})
+
+test('cancelling a pending database import rolls it back before reporting success', async (t) => {
+  const bytes = Buffer.from('short local test fixture')
+  const file = new File([bytes], 'example.gguf')
+  replace(t, models.qwen, 'size', file.size)
+  replace(t, models.qwen, 'sha', createHash('sha256').update(bytes).digest('hex'))
+  replace(t, navigator, 'storage', {})
+  const controller = new AbortController()
+  const progress: number[] = []
+  let closed = false
+  let aborted = false
+  const tx = {
+    objectStore: () => ({
+      put(data: Blob) {
+        assert.equal(data.size, file.size)
+        queueMicrotask(() => controller.abort())
+        return {}
+      },
+    }),
+    onabort: () => {},
+    abort() {
+      aborted = true
+      this.onabort()
+    },
+  }
+  const request = {
+    result: { transaction: () => tx, close: () => (closed = true) },
+    onsuccess: () => {},
+  }
+  replace(t, globalThis, 'indexedDB', {
+    open() {
+      queueMicrotask(() => request.onsuccess())
+      return request
+    },
+  })
+  await assert.rejects(
+    install('qwen', file, controller.signal, (n) => progress.push(n)),
+    {
+      name: 'AbortError',
+    },
+  )
+  assert.ok(aborted && closed)
+  assert.ok(!progress.includes(100))
 })
 
 test('one model slot drops cancelled queued work, streams both APIs and releases on switch and idle', async (t) => {
