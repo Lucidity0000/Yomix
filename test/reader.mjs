@@ -325,6 +325,20 @@ async function desktop() {
   await p.locator('.gloss-title').waitFor()
   await p.keyboard.press('Escape')
   assert.equal(await copyArticle(p, article), passage)
+  // The phone layout has fixed navigation. The list must be tall enough
+  // to restore the last visible word when returning from another page.
+  await p.setViewportSize({ width: 390, height: 800 })
+  await rows.last().scrollIntoViewIfNeeded()
+  const previous = await p.evaluate(() => scrollY)
+  assert.ok(previous > 3000)
+  await tab(p, 'Vocabulary')
+  await tab(p, 'Reader')
+  assert.equal(await rows.count(), total)
+  await p.waitForFunction((top) => Math.abs(scrollY - top) < 30, previous)
+  await btn(p, 'New text').click()
+  await p.locator('#article').fill(passage)
+  await btn(p, 'Start reading').click()
+  assert.equal(await rows.count(), 40)
   await ctx.close()
   console.log('✓ vocabulary panel keeps all highlights and keyboard focus while showing more words')
 }

@@ -383,7 +383,7 @@ export function Reader({
   useVisible(body, unit, available)
   const byId = new Map<string, Match>()
   if (!embedded) for (const m of available) if (!byId.has(m.entry.id)) byId.set(m.entry.id, m)
-  const { count, more } = useWordPage(byId.size)
+  const { count, more } = useWordPage(byId.size, doc)
   const list: Match[] = []
   for (const m of byId.values()) {
     list.push(m)

@@ -151,9 +151,13 @@ export function Info({ text }: { text: string }) {
 // controls up front. Move focus to the first new row, even on the last page
 // where the Show more button disappears.
 const pageSize = 40
-export function useWordPage(total: number, key = '') {
-  const [page, display] = useState({ key, count: pageSize })
-  const count = page.key === key ? page.count : pageSize
+// A document can outlive the Reader view while the user visits Vocabulary.
+// Remember its expanded height without keeping a discarded document alive.
+const expandedPages = new WeakMap<object, number>()
+export function useWordPage(total: number, key: string | object = '') {
+  const [page, display] = useState<{ key: string | object; count: number }>()
+  const saved = typeof key === 'object' ? expandedPages.get(key) : undefined
+  const count = page?.key === key ? page.count : (saved ?? pageSize)
   const last = useRef<Element | null>(null)
   useLayoutEffect(() => {
     last.current?.nextElementSibling?.querySelector<HTMLElement>('input, button')?.focus()
@@ -164,6 +168,7 @@ export function useWordPage(total: number, key = '') {
       className="outline more-words"
       onClick={(event) => {
         last.current = event.currentTarget.previousElementSibling
+        if (typeof key === 'object') expandedPages.set(key, count + pageSize)
         display({ key, count: count + pageSize })
       }}
     >
