@@ -1,6 +1,12 @@
-# Yomu
+# Yomix
 
-Yomu teaches Japanese through English and Taiwanese Traditional Chinese reading. This 3.0 release candidate follows the [Language Overlay specification](SPEC.md) across a web reader, portable HTML file, browser extension, Windows desktop app and Android app. The dictionary, examples, study tools and OCR work offline.
+Learn Japanese while reading English and Taiwanese Traditional Chinese. Tap an underlined Japanese word to see the original, then choose **Explain** for its reading, meaning and an example.
+
+**[Download the 3.0 release candidate](https://github.com/Lucidity0000/Yomix/releases/tag/v3.0.0-rc.1)** · [Installation](#distribution) · [Build from source](#build-and-verify) · [Test results](VERIFICATION.md)
+
+The 3.0 packages and interface still use the name **Yomu**. The Android APKs are debug builds and the Windows desktop executable is unsigned. Use these builds for evaluation.
+
+This 3.0 release candidate follows the [Language Overlay specification](SPEC.md) across a web reader, portable HTML file, browser extension, Windows desktop app and Android app. The dictionary, examples, study tools and OCR work offline.
 
 ## Start reading
 
