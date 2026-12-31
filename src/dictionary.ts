@@ -4,7 +4,7 @@ import type { Entry, Kind, Level, Register } from './types'
 // Original bilingual glosses, examples and usage notes. JLPT bands are estimates.
 // Entries sharing a sense ID share learning history, even across inflections.
 export const topics = ['Travel', 'Daily life', 'Food', 'Nature', 'Work', 'Conversation', 'Culture']
-export const dictionary: Entry[] = []
+const curated: Entry[] = []
 
 function section(topic: string) {
   return (
@@ -12,7 +12,7 @@ function section(topic: string) {
     definition: string, translation: string, usage: string, note: string, example: string,
     priority = 1, kind: Kind = 'word', base = ja, reading = kana, register?: Register,
   ) => {
-    dictionary.push({
+    curated.push({
       id, level, ja, kana, base, reading, topic, kind, priority, register,
       source: { en: en.split('|'), zh: zh.split('|') },
       meaning: { en: definition, zh: translation },
@@ -416,9 +416,22 @@ const politeForms=[
  ['笑った','笑いました','わらいました','昨日はたくさん笑いました。'],
 ]
 for(const [plain,ja,kana,example] of politeForms){
- const word=dictionary.find(e=>e.ja===plain)!
- dictionary.push({...word,ja,kana,example,register:'polite',note:{en:'A polite form of '+plain+'. Use it with people you do not know well.',zh:plain+' 的禮貌說法，可用於和不熟的人說話。'}})
+ const word=curated.find(e=>e.ja===plain)!
+ curated.push({...word,ja,kana,example,register:'polite',note:{en:'A polite form of '+plain+'. Use it with people you do not know well.',zh:plain+' 的禮貌說法，可用於和不熟的人說話。'}})
 }
 
 // Keep hand-written entries first when looking up alternate senses.
-dictionary.push(...expandDictionary())
+let expanded: Entry[] | undefined
+export function getDictionary() {
+  return (expanded ??= curated.concat(expandDictionary()))
+}
+
+// A background content script can drop the long tail of unused words.
+// Existing highlights and open panels retain just their selected entries.
+export function releaseDictionary() {
+  expanded = undefined
+}
+
+// Preserve the array export for data tools. Bundled readers use getDictionary
+// so a tab without a reading grant need not inflate the entire lexicon.
+export const dictionary = /* @__PURE__ */ getDictionary()

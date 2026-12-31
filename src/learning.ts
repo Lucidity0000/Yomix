@@ -19,7 +19,7 @@ export function nextStep(id: string, s: Learning) {
   const prev = previous.get(id)
   return !!(prev && !s.history[id] && (s.easy[prev] || s.history[prev]))
 }
-function fingerprint(text: string) {
+export function fingerprint(text: string) {
   let a = 2166136261,
     b = 5381
   for (let i = 0; i < text.length; i++) {

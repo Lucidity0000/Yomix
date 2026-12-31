@@ -1,10 +1,23 @@
 import { Immersion } from './immersion'
 import { recallOpportunities, rememberRejection, wasRejected } from './learning'
 import type { Match, Lang, State } from './types'
-import { lookup, rejectionKey, sample } from './engine'
+import { lookup, rejectionKey, sample, wishlistKey } from './engine'
 import { change, notify } from './store'
 
 import { Sections } from './sections'
+
+// A media passage can leave the working set and return after history or
+// review dates change. Keep the exact selection without retaining its text,
+// progress controller, immersion plans or sets for untouched actions.
+export type UnitSnapshot = {
+  plan: string
+  selected: Match | Match[]
+  recall?: number[]
+  appeared?: number[]
+  revealed?: number[]
+  rejected?: Set<string>
+  hidden?: Set<string>
+}
 
 export class Unit {
   private plan = ''
@@ -29,6 +42,28 @@ export class Unit {
   get count() {
     return this.sections.count
   }
+  snapshot(): UnitSnapshot | undefined {
+    if (!this.appeared.size && !this.revealed.size && !this.rejected.size && !this.hidden.size) return
+    return {
+      plan: this.plan,
+      selected: this.matches.length === 1 ? this.matches[0] : this.matches.slice(),
+      recall: this.recall.size ? [...this.recall] : undefined,
+      appeared: this.appeared.size ? [...this.appeared] : undefined,
+      revealed: this.revealed.size ? [...this.revealed] : undefined,
+      rejected: this.rejected.size ? this.rejected : undefined,
+      // A pending Too easy undo can still remove the hidden mark.
+      hidden: this.hidden.size ? this.hidden : undefined,
+    }
+  }
+  restore(saved: UnitSnapshot) {
+    this.plan = saved.plan
+    this.matches = Array.isArray(saved.selected) ? saved.selected : [saved.selected]
+    if (saved.recall) this.recall = new Set(saved.recall)
+    if (saved.appeared) this.appeared = new Set(saved.appeared)
+    if (saved.revealed) this.revealed = new Set(saved.revealed)
+    if (saved.hidden) this.hidden = saved.hidden
+    if (saved.rejected) this.rejected = saved.rejected
+  }
   getMatches(state: State, contextual = false) {
     if (state.paused || state.sites.reader?.status !== 'enabled') return []
     const { min, max, kinds, topics, density, register } = state.prefs
@@ -39,7 +74,7 @@ export class Unit {
       topics,
       density,
       register,
-      state.wishlist,
+      wishlistKey(state.wishlist),
       state.reverse,
       contextual,
     ])
@@ -62,12 +97,19 @@ export class Unit {
   }
   resolve(m: Match, entry: Match['entry']) {
     if (m.entry === entry) return true
+    const alternatives = m.alternatives
+    if (!alternatives) return false
+    const at = alternatives.indexOf(entry)
+    if (at < 0) return false
     const replacement = { ...m, entry }
     const key = rejectionKey(replacement)
     if (this.rejected.has(key) || this.hidden.has(key) || wasRejected(this.text, replacement, this.lang))
       return false
     // Recall prompts are tied to the original sense.
     this.recall.delete(m.start)
+    // After switching models or clearing checks, the original sense must
+    // still be eligible for exact verification on the same passage.
+    alternatives[at] = m.entry
     m.entry = entry
     return true
   }

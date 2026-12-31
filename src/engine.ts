@@ -1,5 +1,5 @@
-import { nextStep, wasRejected } from './learning'
-import { dictionary } from './dictionary'
+import { fingerprint, nextStep, wasRejected } from './learning'
+import { getDictionary } from './dictionary'
 import { levels } from './types'
 import type { Entry, Lang, Learning, Match, Preferences, Register } from './types'
 
@@ -32,38 +32,62 @@ function fold(text: string): string {
   return text.replace(/[A-Z]/g, (c) => c.toLowerCase()).replace(/’/g, "'")
 }
 
-type Trie = { children: Map<string, Trie>; entries: Entry[] }
-const branch = (): Trie => ({ children: new Map(), entries: [] })
-const indexes: Partial<Record<Lang, Trie>> = {}
+// Most spellings have a single entry. Only allocate a list for actual
+// collisions (e.g. register variants), never for intermediate prefixes.
+type Forms = Entry | Entry[]
+type Index = { words: Map<string, Forms>; lengths: Map<string, number[]> }
+const indexes: Partial<Record<Lang, Index>> = {}
 let segmenter: Intl.Segmenter | undefined
+const wordChar = /[\p{Script=Latin}\p{Mark}\d_]/u
+
+// English can only end at a word boundary. In Chinese any character can
+// start the next word. Store lengths only for phrases beyond that prefix.
+function prefixEnd(text: string, start: number, lang: Lang) {
+  let end = start + 1
+  if (lang === 'en') while (end < text.length && wordChar.test(text[end])) end++
+  return end
+}
 
 /** Discard only reusable matching data. No source text or learning state is cached here. */
 export function clearCache(): void {
   delete indexes.en
   delete indexes.zh
+  alternateEntries.clear()
   segmenter = undefined
 }
 
-function index(lang: Lang): Trie {
+function index(lang: Lang): Index {
   const existing = indexes[lang]
   if (existing) return existing
-  const root = branch()
-  for (const entry of dictionary) {
+  const words = new Map<string, Forms>()
+  const lengths = new Map<string, number[]>()
+  for (const entry of getDictionary()) {
     for (const source of entry.source[lang]) {
-      let node = root
       const key = fold(source)
-      for (let i = 0; i < key.length; i++) {
-        if (!node.children.has(key[i])) node.children.set(key[i], branch())
-        node = node.children.get(key[i])!
-      }
-      node.entries.push(entry)
+      const forms = words.get(key)
+      if (Array.isArray(forms)) forms.push(entry)
+      else if (forms) words.set(key, [forms, entry])
+      else words.set(key, entry)
+      const end = prefixEnd(key, 0, lang)
+      if (key.length === end) continue
+      const prefix = key.slice(0, end)
+      const sizes = lengths.get(prefix)
+      if (!sizes) lengths.set(prefix, [key.length])
+      else if (!sizes.includes(key.length)) sizes.push(key.length)
     }
   }
-  indexes[lang] = root
-  return root
+  for (const sizes of lengths.values()) sizes.sort((a, b) => b - a)
+  return (indexes[lang] = { words, lengths })
 }
 
-function variant(entries: Entry[], register: Register): Entry | undefined {
+function variant(entries: Forms, register: Register): Entry | undefined {
+  if (!Array.isArray(entries))
+    return !entries.register ||
+      entries.register === 'neutral' ||
+      entries.register === register ||
+      (register === 'formal' && entries.register === 'polite')
+      ? entries
+      : undefined
   return (
     entries.find((e) => e.register === register) ??
     (register === 'formal' ? entries.find((e) => e.register === 'polite') : undefined) ??
@@ -71,7 +95,6 @@ function variant(entries: Entry[], register: Register): Entry | undefined {
   )
 }
 
-const wordChar = /[\p{Script=Latin}\p{Mark}\d_]/u
 const terminal = /[。！？!?….\r\n]/
 const abbreviation = /\b(?:mr|ms|mrs|dr|prof|st|e\.g|i\.e|[a-z])$/i
 const verbContext = /\b(?:to|i|you|we|they|he|she|can|will|must|should|would|could|please|'ll)\s+$/
@@ -336,7 +359,7 @@ function contextualEntry(text: string, lang: Lang, start: number, end: number) {
   )
     return
   if (!alternateEntries.has(source)) {
-    const entry = dictionary.find((e) => e.id === choice[0])
+    const entry = getDictionary().find((e) => e.id === choice[0])
     if (!entry) return
     alternateEntries.set(source, {
       ...entry,
@@ -386,17 +409,25 @@ export function candidates(
     }
     if (start < from || (lang === 'en' && wordChar.test(normalized[start - 1] ?? ''))) continue
 
-    let node = root.children.get(char)
-    let end = start
-    let entries: Entry[] = []
-    for (let i = start + 1; node && i <= to && i <= (skip?.index ?? text.length); i++) {
-      if (node.entries.length && (lang === 'zh' || !wordChar.test(normalized[i] ?? ''))) {
-        entries = node.entries
-        end = i
+    const limit = Math.min(to, skip?.index ?? text.length)
+    let end = prefixEnd(normalized, start, lang)
+    if (end > limit) continue
+    const prefix = normalized.slice(start, end)
+    const sizes = root.lengths.get(prefix)
+    let entries: Forms | undefined
+    if (sizes) {
+      for (const size of sizes) {
+        const i = start + size
+        if (i > limit || (lang === 'en' && wordChar.test(normalized[i] ?? ''))) continue
+        entries = root.words.get(normalized.slice(start, i))
+        if (entries) {
+          end = i
+          break
+        }
       }
-      node = node.children.get(normalized[i])
     }
-    if (!entries.length) continue
+    entries ??= root.words.get(prefix)
+    if (!entries) continue
     const primary = variant(entries, prefs.register)
     const extra = options.contextual ? contextualEntry(normalized, lang, start, end) : undefined
     let chosen: Match | undefined
@@ -446,6 +477,24 @@ function wanted(entry: Entry, wishlist: Set<string>): boolean {
   )
 }
 
+// The store replaces its arrays on edits. Reuse normalized terms within one
+// snapshot and keep a short revision in each paragraph instead of the lesson.
+const lessons = new WeakMap<string[], { key: string; source: string[]; terms?: Set<string> }>()
+function lesson(words: string[]) {
+  let value = lessons.get(words)
+  if (!value || value.source.length !== words.length || value.source.some((w, i) => w !== words[i])) {
+    value = {
+      key: fingerprint(JSON.stringify(words)),
+      source: words.slice(),
+    }
+    lessons.set(words, value)
+  }
+  return value
+}
+export function wishlistKey(words: string[]) {
+  return lesson(words).key
+}
+
 export function sample(
   text: string,
   lang: Lang,
@@ -453,7 +502,18 @@ export function sample(
   learning: Learning,
   options: SampleOptions = {},
 ): Match[] {
-  const eligible = candidates(text, lang, prefs, learning, options)
+  return sampleCandidates(candidates(text, lang, prefs, learning, options), text, prefs, learning, options)
+}
+
+// Visible-page overlays already need all matches to preserve per-node
+// decisions. Reuse that exact set instead of segmenting the paragraph twice.
+export function sampleCandidates(
+  eligible: Match[],
+  text: string,
+  prefs: Preferences,
+  learning: Learning,
+  options: Pick<SampleOptions, 'seed' | 'automatic' | 'battery' | 'now'> = {},
+): Match[] {
   if (!eligible.length) return []
   const seed = String(fraction((options.seed ?? '') + text))
   const density = Math.min(30, Math.max(5, prefs.density))
@@ -462,7 +522,10 @@ export function sample(
   // rounds stochastically across posts to maintain the session-wide target.
   const count = options.automatic ? Math.floor(target + fraction(seed)) : Math.max(1, Math.round(target))
   const now = options.now ?? Date.now()
-  const wishlist = new Set(learning.wishlist.map((s) => fold(s.trim().replace(/^[~〜～]\s*/, ''))))
+  const current = lesson(learning.wishlist)
+  const wishlist = (current.terms ??= new Set(
+    current.source.map((s) => fold(s.trim().replace(/^[~〜～]\s*/, ''))),
+  ))
   const selected: Match[] = []
   const seen = new Set<string>()
 

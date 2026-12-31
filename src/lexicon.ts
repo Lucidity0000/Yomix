@@ -1,4 +1,5 @@
 import { strFromU8, unzlibSync } from 'fflate'
+import { assetBytes } from './base64'
 import packed from '../lexicon/data'
 import type { Entry, Level } from './types'
 
@@ -64,6 +65,21 @@ function hint(group: Category, ja: string) {
   }
 }
 
+// Many search-only nouns and adjectives share the exact same note.
+// Keep the warning separate from the note on eligible entries.
+const warnings = new WeakMap<Entry['note'], Entry['note']>()
+function approximate(note: Entry['note']) {
+  let warning = warnings.get(note)
+  if (!warning) {
+    warning = {
+      en: note.en + ' The Chinese gloss is approximate and excluded from automatic matching.',
+      zh: note.zh + ' 中文釋義僅供參考，不用於自動配對。',
+    }
+    warnings.set(note, warning)
+  }
+  return warning
+}
+
 const topics: [string, RegExp][] = [
   [
     'Travel',
@@ -92,12 +108,7 @@ const topics: [string, RegExp][] = [
 ]
 
 export function expandDictionary(): Entry[] {
-  // Use an indexed loop so older WebViews need no Base64 API polyfill
-  // and avoid materializing a large temporary array of characters.
-  const binary = atob(packed)
-  const bytes = new Uint8Array(binary.length)
-  for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i)
-  const rows: Row[] = JSON.parse(strFromU8(unzlibSync(bytes)))
+  const rows: Row[] = JSON.parse(strFromU8(unzlibSync(assetBytes(packed))))
   return rows.map(
     ([sequence, sense, ja, reading, level, group, en, zh, sentence, example, author, confidence]) => {
       const kana = reading.replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 96))
@@ -168,11 +179,7 @@ export function expandDictionary(): Entry[] {
           entry.source.zh.push('改變')
           break
       }
-      if (entry.uncertainChinese)
-        entry.note = {
-          en: entry.note.en + ' The Chinese gloss is approximate and excluded from automatic matching.',
-          zh: entry.note.zh + ' 中文釋義僅供參考，不用於自動配對。',
-        }
+      if (entry.uncertainChinese) entry.note = approximate(entry.note)
       return entry
     },
   )

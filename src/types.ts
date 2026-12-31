@@ -147,6 +147,11 @@ function preferences(value: Partial<Preferences> | undefined, defaults: Preferen
 // inverted range left by an earlier adaptive suggestion.
 export function normalizeState(value?: Partial<State> | null, onRepair?: () => void): State {
   const s = { ...initialState, ...value }
+  // Native actions edit a freshly read record in place before saving.
+  // An empty installation must never write into the shared defaults.
+  if (s.history === initialState.history) s.history = {}
+  if (s.easy === initialState.easy) s.easy = {}
+  if (s.saved === initialState.saved) s.saved = {}
   if (s.overlayModel && !isModel(s.overlayModel)) s.overlayModel = null
   s.overlayCacheRevision = positive(s.overlayCacheRevision) ? s.overlayCacheRevision : 0
   s.eraseRevision = positive(s.eraseRevision) ? s.eraseRevision : 0

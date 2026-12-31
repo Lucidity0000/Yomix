@@ -1,4 +1,4 @@
-import { dictionary } from './dictionary'
+import { getDictionary } from './dictionary'
 import type { Entry, Lang } from './types'
 
 const normalize = (s: string) => s.trim().normalize('NFKC').toLowerCase().replaceAll('’', "'")
@@ -8,7 +8,7 @@ export function manualMatches(text: string, lang: Lang): Entry[] {
   const query = normalize(text)
   if (!query || query.length > 96) return []
   const found = new Map<string, Entry>()
-  for (const entry of dictionary) {
+  for (const entry of getDictionary()) {
     if (found.has(entry.id) || (lang === 'zh' && entry.uncertainChinese)) continue
     if (
       (lang === 'en' && query === 'bank' && entry.id === 'jm-1390060-1') ||

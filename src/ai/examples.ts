@@ -1,5 +1,5 @@
 import type { Entry } from '../types'
-import { dictionary } from '../dictionary'
+import { getDictionary } from '../dictionary'
 
 // Examples illustrate written forms and can use a different sense.
 // Keep their source credits with each sentence.
@@ -7,7 +7,7 @@ export function examples(e: Entry, skip: string[] = []) {
   if (e.ja.length < 2) return []
   const found: Entry[] = []
   const seen = new Set([e.example])
-  for (const item of dictionary) {
+  for (const item of getDictionary()) {
     const text = item.example
     if (seen.has(text) || !text.includes(e.ja) || skip.some((s) => s.includes(text))) continue
     seen.add(text)

@@ -3,9 +3,12 @@ import { useSyncExternalStore } from 'react'
 import { initialState, normalizeState } from './types'
 import type { State, Entry } from './types'
 
-export const android = location.hostname === 'appassets.androidplatform.net'
-export const extension = location.protocol === 'chrome-extension:'
+export const android = globalThis.location?.hostname === 'appassets.androidplatform.net'
+export const extension = globalThis.location?.protocol === 'chrome-extension:'
 const key = 'yomu-v1'
+function signalDesktop() {
+  if (globalThis.location?.hostname === 'yomu.local') window.dispatchEvent(new Event('yomu-settings-changed'))
+}
 const listeners = new Set<() => void>()
 function subscribe(callback: () => void) {
   listeners.add(callback)
@@ -62,6 +65,7 @@ function unavailable(error: unknown) {
             if (!(reason instanceof SyntaxError)) return unavailable(reason)
             try {
               localStorage.removeItem(key)
+              signalDesktop()
               location.reload()
             } catch {
               notify('Storage is unavailable. The local records could not be reset.')
@@ -107,6 +111,7 @@ export async function change(patch: Change, done?: () => void) {
     if (extension) await chrome.storage.local.set({ [key]: after })
     else localStorage.setItem(key, JSON.stringify(after))
     data = after
+    signalDesktop()
     return true
   }
   try {

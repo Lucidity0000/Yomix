@@ -1,15 +1,9 @@
 import { validName, collectionName } from './phrasebook'
-import { dictionary } from './dictionary'
+import { vocabulary } from './catalog'
 import type { Learning, HistoryItem, State } from './types'
 
 // The only portable information is normalized learning data. Device permissions,
 // source preferences, model choices and API details are intentionally omitted.
-const known = new Map<string, Set<string>>()
-for (const e of dictionary) {
-  const forms = known.get(e.id) ?? new Set<string>()
-  forms.add(e.ja)
-  known.set(e.id, forms)
-}
 export const transferLimit = 4 * 1024 * 1024
 const version = 'yomu-vocabulary-1'
 const invalid = () => {
@@ -29,7 +23,7 @@ function timestamp(value: unknown) {
 function records<T>(value: unknown, decode: (id: string, item: unknown) => T) {
   const result: Record<string, T> = {}
   for (const [id, item] of Object.entries(object(value))) {
-    if (!known.has(id))
+    if (!vocabulary().headwords.has(id))
       throw Error('This backup contains an unknown vocabulary item. Update Yomu before importing it.')
     result[id] = decode(id, item)
   }
@@ -52,7 +46,7 @@ function validated(data: Partial<Record<keyof Learning, unknown>>): Learning {
   const saved = records(data.saved, (_, v) => timestamp(v))
   const easy = records(data.easy, (id, value) => {
     const item = object(value)
-    if (typeof item.ja !== 'string' || !known.get(id)?.has(item.ja)) return invalid()
+    if (typeof item.ja !== 'string' || !vocabulary().hasForm(id, item.ja)) return invalid()
     return { date: timestamp(item.date), ja: item.ja }
   })
   if (!Array.isArray(data.wishlist)) return invalid()
@@ -72,7 +66,7 @@ function validated(data: Partial<Record<keyof Learning, unknown>>): Learning {
         !Object.hasOwn(saved, id) ||
         !Array.isArray(forms) ||
         !forms.length ||
-        forms.some((f) => typeof f !== 'string' || !known.get(id)?.has(f))
+        forms.some((f) => typeof f !== 'string' || !vocabulary().hasForm(id, f))
       )
         return invalid()
       return [...new Set(forms)]
@@ -123,7 +117,7 @@ export function totals(h?: HistoryItem): Totals {
 export function validImports(value: ImportedHistory) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   return Object.entries(value).every(([id, ranges]) => {
-    if (!known.has(id) || !Array.isArray(ranges)) return false
+    if (!vocabulary().headwords.has(id) || !Array.isArray(ranges)) return false
     let previous = totals()
     for (const range of ranges) {
       if (!Array.isArray(range) || range.length !== 2) return false
