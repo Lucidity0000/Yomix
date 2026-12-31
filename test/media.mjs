@@ -2,6 +2,7 @@
 import { chromium } from 'playwright'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { zipSync, strToU8 } from 'fflate'
 
 const browser = await chromium.launch({
@@ -214,14 +215,23 @@ try {
     return el.scrollTop / height
   })
   await p.locator('.book-page').waitFor({ state: 'detached' })
-  const savedRatio = await p.evaluate(() => {
-    const k = Object.keys(localStorage).find((k) => k.startsWith('yomu-book-'))
-    return JSON.parse(localStorage.getItem(k)).ratio
-  })
+  const savedRatio = await p.evaluate(
+    (key) => JSON.parse(localStorage.getItem(key)).ratio,
+    'yomu-book-' + createHash('sha256').update(epub).digest('hex'),
+  )
   assert.ok(lastRatio > 0.7 && Math.abs(savedRatio - lastRatio) < 0.01)
   await open('Book mode')
+  // Reopen with the fallback used by older Safari and Android WebViews.
+  await p.evaluate(() => {
+    window.nativeDecompression = window.DecompressionStream
+    window.DecompressionStream = undefined
+  })
   await load('Open book', 'test.epub', 'application/epub+zip', epub)
   await btn('Resume reading').click()
+  await p.evaluate(() => {
+    window.DecompressionStream = window.nativeDecompression
+    delete window.nativeDecompression
+  })
   await wait('0 sentences explained')
   assert.equal(await p.getByLabel('Page number').inputValue(), '2')
   assert.ok(await p.locator('.book-page').evaluate((el) => el.scrollTop > 100))

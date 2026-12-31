@@ -2,6 +2,7 @@ import { cp, rm, readFile, writeFile } from 'node:fs/promises'
 const libraries = [
   'pdfjs-dist',
   'fflate',
+  'unzipit',
   '@noble/hashes',
   'react',
   'react-dom',
@@ -21,7 +22,13 @@ Copyright (c) 2023-2026 The llama.cpp Authors
 for (const lib of libraries) {
   const root = 'node_modules/' + lib + '/'
   const version = JSON.parse(await readFile(root + 'package.json', 'utf8')).version
-  notices.push(lib + ' ' + version + '\n' + (await readFile(root + 'LICENSE', 'utf8')))
+  notices.push(
+    lib +
+      ' ' +
+      version +
+      '\n' +
+      (await readFile(root + (lib === 'unzipit' ? 'LICENSE.md' : 'LICENSE'), 'utf8')),
+  )
 }
 await writeFile('dist/NOTICES.txt', notices.join('\n\n'))
 await rm('dist-extension', { recursive: true, force: true })

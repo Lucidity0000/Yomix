@@ -77,23 +77,29 @@ function LoadBook({ file, ...props }: { file: File } & ViewProps) {
     async function load() {
       try {
         if (file.size > 128 * 1024 * 1024) throw new Error('Choose a book under 128 MB.')
-        // Both local parsers need a contiguous array. Hash while filling it
-        // so large books yield to rendering and cancellation between slices.
-        const bytes = new Uint8Array(file.size)
+        // Keep the exact fingerprint for old resume records. Only PDF.js
+        // takes ownership of a contiguous array. EPUB reads slices on demand.
+        const pdf = /\.pdf$/i.test(file.name) || file.type === 'application/pdf'
+        const bytes = pdf ? new Uint8Array(file.size) : undefined
         const hash = sha256.create()
         const step = 256 * 1024
-        for (let pos = 0; pos < file.size; pos += step) {
-          const chunk = new Uint8Array(await file.slice(pos, pos + step).arrayBuffer())
-          if (closed) return
-          hash.update(chunk)
-          bytes.set(chunk, pos)
+        let id: string
+        try {
+          for (let pos = 0; pos < file.size; pos += step) {
+            const chunk = new Uint8Array(await file.slice(pos, pos + step).arrayBuffer())
+            if (closed) return
+            hash.update(chunk)
+            bytes?.set(chunk, pos)
+          }
+          id = 'yomu-book-' + bytesToHex(hash.digest())
+        } finally {
+          hash.destroy()
         }
-        const id = 'yomu-book-' + bytesToHex(hash.digest())
         let data: BookData
-        if (/\.pdf$/i.test(file.name) || file.type === 'application/pdf') {
+        if (bytes) {
           reader = pdfLoader()
           data = await reader.load(bytes)
-        } else data = await readEpub(bytes, () => closed)
+        } else data = await readEpub(file, () => closed)
         if (!closed) set({ data, id, resume: saved(id, data.total) })
       } catch (e) {
         reader?.close()

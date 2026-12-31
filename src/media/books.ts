@@ -1,4 +1,4 @@
-import { unzipSync } from 'fflate'
+import { epubFiles } from './epub'
 import type { PDFDocumentProxy, PDFDocumentLoadingTask, PDFWorker } from 'pdfjs-dist'
 import { assetURL } from '../assets'
 
@@ -80,22 +80,13 @@ function* proseBlocks(body: Element) {
   if (block && text.trim()) yield { node: block, text: text.trim() }
 }
 
-export async function readEpub(bytes: Uint8Array, closed: () => boolean): Promise<BookData> {
-  let size = 0,
-    items = 0
-  const files = unzipSync(bytes, {
-    filter(file) {
-      if (!/\.(xml|opf|xhtml|html|htm)$/i.test(file.name)) return false
-      size += file.originalSize
-      if (file.originalSize > 8 * 1024 * 1024 || size > 32 * 1024 * 1024 || ++items > 4096)
-        throw new Error('This EPUB is too large for the reader.')
-      return true
-    },
-  })
-  if (files['META-INF/encryption.xml']) throw new Error('This EPUB is encrypted. Choose an unprotected book.')
-  const root = xml(files['META-INF/container.xml']).querySelector('rootfile')?.getAttribute('full-path')
+export async function readEpub(file: Blob, closed: () => boolean): Promise<BookData> {
+  const read = await epubFiles(file, closed)
+  const root = xml(await read('META-INF/container.xml'))
+    .querySelector('rootfile')
+    ?.getAttribute('full-path')
   if (!root) throw new Error(unsupported)
-  const opf = xml(files[root])
+  const opf = xml(await read(root))
   if (opf.querySelector('meta[property="rendition:layout"]')?.textContent?.trim() === 'pre-paginated')
     throw new Error(unsupported)
   const manifest = new Map(
@@ -118,7 +109,7 @@ export async function readEpub(bytes: Uint8Array, closed: () => boolean): Promis
       throw new Error(unsupported)
     const href = manifest.get(item.getAttribute('idref') ?? '')
     if (!href) throw new Error(unsupported)
-    const data = files[pathFor(root, href)]
+    const data = await read(pathFor(root, href))
     spineBytes += data?.length ?? 0
     if (spineBytes > 32 * 1024 * 1024) throw new Error(unsupported)
     const doc = xml(data)
