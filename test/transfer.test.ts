@@ -1,6 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { decodeBackup, encodeBackup, mergeBackup, transferLimit } from '../src/vocabularyTransfer'
+import {
+  decodeBackup,
+  encodeBackup,
+  importForDevice,
+  mergeBackup,
+  transferLimit,
+} from '../src/vocabularyTransfer'
 import { initialState, type Learning } from '../src/types'
 import { parseLesson, reviewLater } from '../src/learning'
 import { lookup } from '../src/lookup'
@@ -50,8 +56,12 @@ test('export and import project only the allowed learning fields', () => {
   assert.doesNotMatch(text, /private|Person|session-key|sites|paused|qwen|Revision/)
   assert.deepEqual(decodeBackup(text), payload)
   assert.deepEqual(decodeBackup(modified(extras)), payload)
-  const patch = mergeBackup(initialState, decodeBackup(modified(extras)))
+  const patch = importForDevice(initialState, decodeBackup(modified(extras)))
   assert.deepEqual(Object.keys(patch).sort(), ['easy', 'history', 'saved', 'wishlist'])
+  const merged = mergeBackup(initialState, payload)
+  assert.ok(merged.importedHistory)
+  assert.deepEqual(decodeBackup(encodeBackup(merged)), payload)
+  assert.deepEqual(decodeBackup(modified({ importedHistory: merged.importedHistory })), payload)
 })
 test('merging snapshots is repeatable, preserves every local term and never accumulates duplicate counts', () => {
   const local: Learning = {
@@ -87,7 +97,16 @@ test('schedule resolution uses lookup time, review count and then latest due tim
   const newest = make(3, 1, 20)
   assert.deepEqual(mergeBackup(first, next), next)
   assert.deepEqual(mergeBackup(next, first), next)
-  assert.deepEqual(mergeBackup(next, moreReviews), moreReviews)
+  const { importedHistory, ...updated } = mergeBackup(next, moreReviews)
+  assert.deepEqual(updated, moreReviews)
+  assert.deepEqual(importedHistory, {
+    train: [
+      [
+        [2, 1, 2],
+        [2, 1, 3],
+      ],
+    ],
+  })
   assert.deepEqual(mergeBackup(moreReviews, newest).history.train, { ...newest.history.train, reviews: 3 })
 })
 test('wishlist transfer trims and deduplicates terms, including multiple complete lessons', () => {

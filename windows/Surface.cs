@@ -79,8 +79,16 @@ internal static class Surface
     static readonly Regex PrivateTitle = new(
         @"(?:\b(?:private|incognito|inbox|messages?|e-?mail|chat|payment|checking|account|security|password|checkout|verification|bank\w*|card number|sign[ -]?in|log[ -]?in|authentication|credentials|wallet)\b|密碼|登入|付款|帳戶|銀行|信用卡|驗證碼|私訊|私人|聊天|口座|パスワード|ログイン)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-    static readonly Regex Secret = new(@"(?:\d[ -]?){4,}|\b(?:OTP|PIN|CVV|2FA|MFA|passcode|confidential|secret code)\b",
+    static readonly Regex Secret = new(@"\b(?:OTP|PIN|CVV|2FA|MFA|passcode|confidential|secret code)\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    // As in the extension, only an isolated year in prose can pass. Keep
+    // bare PINs, grouped numbers and anything with a code label private.
+    static readonly Regex Numbers = new(@"\d(?:[ -]?\d){3,}");
+    static readonly Regex Year = new(@"^(?:18|19|20)[0-9]{2}$");
+    static readonly Regex YearPrefix = new(
+        @"\b(?:in|during|since|until|before|after|from|through|by|year|January|February|March|April|May|June|July|August|September|October|November|December)[ \t]+$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    static readonly Regex CodeContext = new(@"\bcode\b|認證碼|安全碼", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     internal static Grant? Identify(nint hwnd)
     {
@@ -134,7 +142,22 @@ internal static class Surface
         return range.GetChildren().Length == 0;
     }
 
-    static bool Matches(string text) => !string.IsNullOrWhiteSpace(text) && !PrivateTitle.IsMatch(text) && !Secret.IsMatch(text);
+    static bool Matches(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text) || PrivateTitle.IsMatch(text) || Secret.IsMatch(text)) return false;
+        bool year = false;
+        foreach (Match match in Numbers.Matches(text))
+        {
+            if (!Year.IsMatch(match.Value)) return false;
+            string before = text[Math.Max(0, match.Index - 32)..match.Index];
+            string after = text[(match.Index + 4)..];
+            bool chineseYear = !Regex.IsMatch(before, @"[a-zA-Z0-9_]$") && Regex.IsMatch(after, @"^[ \t]*年");
+            bool englishYear = YearPrefix.IsMatch(before) && !Regex.IsMatch(after, @"^[a-zA-Z0-9_]");
+            if (!chineseYear && !englishYear) return false;
+            year = true;
+        }
+        return !year || !CodeContext.IsMatch(text);
+    }
 
     internal static string? Selection(Grant grant, nint hwnd, Func<bool> stale)
     {

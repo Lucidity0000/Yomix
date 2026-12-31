@@ -2,6 +2,7 @@
 import { chromium } from 'playwright'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { dictionary } from '../src/dictionary.ts'
 import { samples } from '../src/stories.ts'
 const url = process.env.TEST_URL ?? 'http://localhost:3000/'
 const browser = await chromium.launch({
@@ -16,6 +17,9 @@ function listen(p) {
     if (m.type() === 'error') errors.push(m.text())
   })
   p.setDefaultTimeout(3500)
+  // A cold production load and the 15 MB portable fixture can take longer
+  // on shared CI machines. Keep the tighter timeout for reader interactions.
+  p.setDefaultNavigationTimeout(20000)
 }
 const text = (p, txt) => p.getByText(txt, { exact: true })
 const btn = (p, name) => p.getByRole('button', { name, exact: true })
@@ -31,6 +35,58 @@ async function visit(p) {
 }
 async function tab(p, t) {
   await btn(p.locator('nav'), t).click()
+}
+async function vocabularyForms() {
+  // Seed every sense for which the dictionary has no standalone headword.
+  // A row must never attach its inflected gloss to a different base form.
+  const headwords = new Set(dictionary.filter((e) => e.ja === e.base).map((e) => e.id))
+  const entries = new Map()
+  for (const e of dictionary) if (!headwords.has(e.id) && !entries.has(e.id)) entries.set(e.id, e)
+  const forms = [...entries.values()]
+  assert.ok(forms.some((e) => e.ja === '悪くない'))
+  assert.ok(forms.some((e) => e.ja === '気にしないで'))
+  const history = Object.fromEntries(
+    forms.map(({ id }, i) => [id, { count: 1, posts: 1, last: i + 1, due: i + 2 }]),
+  )
+  const saved = Object.fromEntries(forms.map(({ id }, i) => [id, i + 1]))
+  const p = await browser.newPage()
+  listen(p)
+  await p.goto(url)
+  for (const explainLang of ['en', 'zh']) {
+    await p.evaluate((seed) => localStorage.setItem('yomu-v1', JSON.stringify(seed)), {
+      history,
+      saved,
+      explainLang,
+    })
+    await p.reload()
+    await tab(p, 'Vocabulary')
+    for (const view of ['Saved', 'History']) {
+      await btn(p.locator('.tabs'), view).click()
+      while (await p.locator('.more-words').count()) await p.locator('.more-words').click()
+      const rows = await p
+        .locator('.collection-row .item')
+        .evaluateAll((items) =>
+          items.map((item) => [
+            item.querySelector('.jp-row b').textContent,
+            item.querySelector('.jp-row span[lang="ja"]').textContent,
+            item.children[1].textContent,
+            item.querySelector('small span[lang="ja"]')?.textContent,
+          ]),
+        )
+      const expected = forms.map((e) => [
+        e.ja,
+        e.kana,
+        e.meaning[explainLang],
+        e.base + '（' + e.reading + '）',
+      ])
+      assert.deepEqual(rows, expected.reverse(), view + ' in ' + explainLang)
+    }
+  }
+  await p.close()
+  console.log(
+    '✓ Matched Japanese, kana, glosses and dictionary forms in Saved and History for both languages',
+    forms.length,
+  )
 }
 async function desktop() {
   const ctx = await browser.newContext({
@@ -377,6 +433,7 @@ try {
   await session()
   await desktop()
   await mobile()
+  await vocabularyForms()
   assert.deepEqual(errors, [])
 } finally {
   if (errors.length) console.error(errors)

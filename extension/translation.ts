@@ -19,10 +19,10 @@ function selection() {
     !bounds.height
   )
     return
-  const text = selectedText()
-  if (!text.trim() || text.length > 96) return
+  const result = selectedText()
+  if ('error' in result || result.text.length > 96) return
   return {
-    text,
+    text: result.text,
     bounds,
     start: range.startContainer,
     end: range.endContainer,

@@ -219,6 +219,27 @@ test('context guards preserve names, uncertain senses, age and explicit negation
   for (const id of ['ordered', 'hot', 'fish', 'clear', 'old', 'apple']) assert.ok(ids.includes(id), id)
 })
 
+test('ambiguous substitutions require the right sense, even for wishlisted words', () => {
+  for (const [lang, wrong, right, ja] of [
+    ['en', 'I sat in the front row.', 'They had a heated row over money.', '口論'],
+    ['en', 'They had a row of chairs.', 'A row broke out between them.', '口論'],
+    ['en', 'She took a bow.', 'We stood at the bow of the ship.', '船首'],
+    ['en', 'She tied a bow on the boat.', 'The boat’s bow was damaged.', '船首'],
+    ['en', 'Could you turn down the music a little?', 'We found a little café.', '小さい'],
+    ['en', 'Wait a little longer.', 'A little green train arrived.', '小さい'],
+    ['zh', '我想吃粉絲。', '我是她的忠實粉絲。', 'ファン'],
+    ['zh', '我想吃熱的粉絲湯。', '粉絲們在排隊。', 'ファン'],
+    ['zh', '這是我煮的粉絲。', '他是我的粉絲。', 'ファン'],
+    ['zh', '他好熱心！', '今天好熱！', '暑い'],
+    ['zh', '這裡很熱鬧。', '天氣很熱。', '暑い'],
+  ] as const) {
+    const contains = (text: string) =>
+      candidates(text, lang, prefs, { ...state, wishlist: [ja] }).some((m) => m.entry.ja === ja)
+    assert.equal(contains(wrong), false, wrong)
+    assert.equal(contains(right), true, right)
+  }
+})
+
 test('avoid Chinese compounds, proper nouns, Japanese text and false friends', () => {
   const text = '熊貓、熱狗、上海、北海道、蘋果公司、開門見山、點了頭、今日は電車です。'
   const blocked = ['cat', 'dog', 'sea', 'apple', 'open-door', 'ordered', 'train']

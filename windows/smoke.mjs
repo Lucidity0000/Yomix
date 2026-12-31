@@ -15,6 +15,8 @@ const errors = []
 try {
   const page = await browser.newPage({ offline: true, serviceWorkers: 'block' })
   page.setDefaultTimeout(5000)
+  // Route fulfillment transfers the entire embedded reader over the test pipe.
+  page.setDefaultNavigationTimeout(20000)
   page.on('pageerror', (e) => errors.push(e.message))
   page.on('console', (e) => {
     if (e.type() === 'error') errors.push(e.text())

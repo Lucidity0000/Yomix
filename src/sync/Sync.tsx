@@ -241,9 +241,11 @@ export function Sync() {
             ) : conflicts.length ? (
               <>
                 <p>
-                  {conflicts[0]?.overlap
-                    ? 'These records were already on both devices before pairing. Choose how to combine them. Later lookups and reviews always add together.'
-                    : 'Both devices edited the same item. Choose which change to keep.'}
+                  {conflicts[0]?.imported
+                    ? 'Did this backup come from your paired device? If so, sync that device first. Lookups and reviews made separately on this device still count.'
+                    : conflicts[0]?.overlap
+                      ? 'These records were already on both devices before pairing. Choose how to combine them. Later lookups and reviews always add together.'
+                      : 'Both devices edited the same item. Choose which change to keep.'}
                 </p>
                 {conflicts.map((c) => (
                   <div className="stack source-line" key={c.key}>
@@ -253,14 +255,14 @@ export function Sync() {
                         aria-pressed={choices[c.key] === 'local'}
                         onClick={() => choose({ ...choices, [c.key]: 'local' })}
                       >
-                        {!c.overlap && 'This device · '}
+                        {!c.overlap && !c.imported && 'This device · '}
                         {c.local}
                       </button>
                       <button
                         aria-pressed={choices[c.key] === 'remote'}
                         onClick={() => choose({ ...choices, [c.key]: 'remote' })}
                       >
-                        {!c.overlap && 'Other device · '}
+                        {!c.overlap && !c.imported && 'Other device · '}
                         {c.remote}
                       </button>
                     </div>

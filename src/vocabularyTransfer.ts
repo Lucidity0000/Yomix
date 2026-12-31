@@ -1,6 +1,6 @@
 import { validName, collectionName } from './phrasebook'
 import { dictionary } from './dictionary'
-import type { Learning, HistoryItem } from './types'
+import type { Learning, HistoryItem, State } from './types'
 
 // The only portable information is normalized learning data. Device permissions,
 // source preferences, model choices and API details are intentionally omitted.
@@ -112,7 +112,35 @@ export function decodeBackup(text: string) {
   if (data.format !== version) return invalid()
   return validated(data)
 }
-export function mergeBackup(existing: Learning, backup: Learning): Learning {
+// Only the part added by an import can overlap the other device's edits.
+// Ranges let a retry ignore increases already acknowledged by the relay.
+type Totals = [lookups: number, posts: number, reviews: number]
+export type ImportedHistory = Record<string, [from: Totals, to: Totals][]>
+export type LocalLearning = Learning & { importedHistory?: ImportedHistory }
+export function totals(h?: HistoryItem): Totals {
+  return [h?.count ?? 0, h?.posts ?? 0, h?.reviews ?? 0]
+}
+export function validImports(value: ImportedHistory) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  return Object.entries(value).every(([id, ranges]) => {
+    if (!known.has(id) || !Array.isArray(ranges)) return false
+    let previous = totals()
+    for (const range of ranges) {
+      if (!Array.isArray(range) || range.length !== 2) return false
+      for (const row of range) {
+        if (
+          !Array.isArray(row) ||
+          row.length !== 3 ||
+          row.some((n, i) => !Number.isSafeInteger(n) || n < previous[i])
+        )
+          return false
+        previous = row
+      }
+    }
+    return true
+  })
+}
+export function mergeBackup(existing: LocalLearning, backup: Learning): LocalLearning {
   const saved = { ...existing.saved }
   for (const [id, date] of Object.entries(backup.saved)) saved[id] = Math.max(date, saved[id] ?? 0)
   const easy = { ...existing.easy }
@@ -163,5 +191,20 @@ export function mergeBackup(existing: Learning, backup: Learning): Learning {
       }
     }
   }
-  return result
+  const importedHistory = { ...existing.importedHistory }
+  for (const id of Object.keys(backup.history)) {
+    const from = totals(existing.history[id])
+    const to = totals(history[id])
+    if (to.some((n, i) => n > from[i])) importedHistory[id] = [...(importedHistory[id] ?? []), [from, to]]
+  }
+  return Object.keys(importedHistory).length ? { ...result, importedHistory } : result
+}
+
+// Keep provenance local to this pairing. The backup codec never transfers it.
+export function importForDevice(state: State, backup: Learning): Partial<State> {
+  const { importedHistory, ...learning } = mergeBackup(
+    { ...state, importedHistory: state.sync?.importedHistory },
+    backup,
+  )
+  return state.sync && importedHistory ? { ...learning, sync: { ...state.sync, importedHistory } } : learning
 }

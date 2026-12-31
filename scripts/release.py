@@ -41,14 +41,14 @@ def verify(archive):
 
 
 def verify_web_build():
-    # The offline install must cover every asset. Recompute the same digest
-    # used by scripts/offline.mjs so a stale cache manifest fails packaging.
+    # Check all reader assets. The extension archive is an on-demand download.
+    # Match the scripts/offline.mjs digest to catch a stale cache manifest.
     service_worker = (dist / "sw.js").read_text()
     template = (root / "scripts/sw.template.js").read_text()
     encoded = service_worker.split("const assets = ", 1)[1].splitlines()[0]
     files = json.loads(encoded)
     expected = {"./" + p.relative_to(dist).as_posix() for p in dist.rglob("*") if p.is_file()}
-    check(len(files) == len(set(files)) and set(files) == expected - {"./sw.js"},
+    check(len(files) == len(set(files)) and set(files) == expected - {"./sw.js", "./yomu-extension.zip"},
           "Offline installation is incomplete")
     revision = sha256(template.encode())
     for name in files:

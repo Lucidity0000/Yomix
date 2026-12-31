@@ -99,16 +99,18 @@ try {
   const peer = await context.newPage()
   await peer.goto(p.url())
   const saveTrain = async (page) => btn(page, 'Save 電車').first().click()
-  await p.evaluate(() => {
-    const set = Storage.prototype.setItem
-    Storage.prototype.setItem = function (key, v) {
-      if (key === 'yomu-v1') {
-        Storage.prototype.setItem = set
-        throw new DOMException('Quota', 'QuotaExceededError')
+  const failNextWrite = () =>
+    p.evaluate(() => {
+      const set = Storage.prototype.setItem
+      Storage.prototype.setItem = function (key, v) {
+        if (key === 'yomu-v1') {
+          Storage.prototype.setItem = set
+          throw new DOMException('Quota', 'QuotaExceededError')
+        }
+        return set.call(this, key, v)
       }
-      return set.call(this, key, v)
-    }
-  })
+    })
+  await failNextWrite()
   await saveTrain(p)
   await btn(p, 'Retry').waitFor()
   await saveTrain(peer)
@@ -116,8 +118,26 @@ try {
   await btn(p, 'Retry').click()
   await p.getByText('Saved to vocabulary', { exact: true }).waitFor()
   assert.ok(JSON.parse(await raw(p)).saved.train)
-  assert.deepEqual(errors, [])
   console.log('PASS — saved form survives simultaneous changes from another profile tab and storage retry')
+
+  for (const tab of [p, peer]) {
+    await btn(tab, 'Vocabulary').click()
+    await btn(tab, 'Wishlist').click()
+  }
+  await p.getByLabel('Wishlist terms').fill('電車,駅')
+  await btn(p, 'Add to wishlist').click()
+  await btn(peer, 'Remove 駅').waitFor()
+  await failNextWrite()
+  await btn(p, 'Remove 電車').click()
+  await btn(p, 'Retry').waitFor()
+  await peer.getByLabel('Wishlist terms').fill('山')
+  await btn(peer, 'Add to wishlist').click()
+  await btn(p, 'Remove 山').waitFor()
+  await btn(p, 'Retry').click()
+  await btn(p, 'Remove 電車').waitFor({ state: 'hidden' })
+  assert.deepEqual(JSON.parse(await raw(p)).wishlist, ['駅', '山'])
+  assert.deepEqual(errors, [])
+  console.log('PASS — retrying a wishlist removal preserves a concurrent addition')
 } finally {
   await browser.close()
 }

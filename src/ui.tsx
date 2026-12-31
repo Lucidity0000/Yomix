@@ -150,7 +150,11 @@ export function Info({ text }: { text: string }) {
 export function BookmarkButton({ entry, wholeSense }: { entry: Entry; wholeSense?: boolean }) {
   const s = useData()
   const saved = hasBookmark(s, entry, wholeSense)
-  const name = (saved ? 'Unsave ' : 'Save ') + entry.ja
+  const forms = wholeSense && saved ? s.forms?.[entry.id] : undefined
+  const name =
+    forms && forms.length > 1
+      ? 'Unsave all forms of ' + entry.base
+      : (saved ? 'Unsave ' : 'Save ') + (forms?.[0] ?? entry.ja)
   return (
     <button
       className={'icon save ' + (saved ? 'blue' : '')}

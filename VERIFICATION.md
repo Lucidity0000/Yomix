@@ -6,6 +6,14 @@ This evaluation build combines the proposed 3.1, 3.2 and 4.0 milestones in [FEAT
 
 **Ready for controlled evaluation. Public distribution remains on hold.** No physical Windows or Android device was attached to the Linux build environment. The signed production builds, native interactions, fluent-language review and production sync deployment below still need verification. Automated tests cover specific scenarios and cannot guarantee the absence of defects.
 
+## Daily reading fixes since `5b61e8c`
+
+- **Language** — The dictionary distinguishes 悪くない from 悪い and 気にしないで from 気にする. Chromium checked the Japanese form, kana, meaning and separately labeled base for all 37 entries without a standalone headword in both Saved and History, with English and Traditional Chinese explanations. Context checks leave uncertain uses of “row”, “bow”, “a little”, 粉絲 and 好熱心 intact. These fixtures cover specific errors. They do not measure translation accuracy in general.
+- **Saved words** — The reader can remove one form, preserve the remaining forms and collections, and undo removal. The two-tab test retries a failed wishlist removal after the other tab saves a new term.
+- **Two devices** — The SQLite tests cover simultaneous bookmark removal and edits, backup imports in both sync orders, retries after a lost acknowledgement and independent lookups. See [Sync setup](SYNC.md) for the choice of backup source and the limits of matching earlier records.
+- **Overlays** — The Chromium fixture checks hidden clocks, unrelated visible counters, changes that move the source text, protected fields, years in prose and private codes. Browser policy disabled actual unpacked installation here. The Android engine caps recent rows, group counters and heading associations at 512 each. Revisiting older text can start a fresh counter.
+- **Browser timing** — The embedded reader is about 15 MB. Some first loads exceeded the original test timeouts on this shared Linux host. The reader, Windows and sync tests allow 20 seconds for navigation and retain the existing interaction timeouts. Portable tests transfer the HTML into isolated browser profiles. Opening the file directly on Windows remains unverified.
+
 ## Pronunciation and auto-detect in 4.0.2
 
 **Pronounce** plays a selected Japanese form or an immersion sentence. **Listen** above the article title plays the replacements in reading order. Unrevealed recall prompts stay silent. The existing glossary still controls playback speed. All pronunciation uses local Japanese voices and requires no microphone. It leaves the lookup history and sentence limit unchanged.
@@ -14,7 +22,7 @@ This evaluation build combines the proposed 3.1, 3.2 and 4.0 milestones in [FEAT
 
 | Check | Result |
 | --- | --- |
-| Production build and unit tests | TypeScript and Vite completed. All 124 individual tests passed, including language detection, migration, manual overrides, subtitle fallbacks and OCR language packs. |
+| Production build and unit tests | TypeScript and Vite completed. All 133 individual tests passed, including language detection, migration, manual overrides, subtitle fallbacks and OCR language packs. |
 | Phone controls | Offline Chromium with simulated voices verified pronunciation of 電車 and 間に合った, sentence playback, list and ordered playback, cancellation between words, missing voice feedback, no lookup writes and source detection from just the selected text. The action card fit at 320, 360, 390 and 430 CSS pixels. |
 | Accessibility | All 22 automated axe-core WCAG 2.0 and 2.1 A/AA scans passed on light desktop and dark phone layouts. These include the new language menu and pronunciation strip. |
 | Packages | The browser extension fixture exercised selection, caption and paragraph detection, cancellation, pronunciation, grant checks and language overrides. Both debug Android packages passed signature checks. Chromium fixtures exercised the packaged Android and Windows documents and simulated overlay events. |
@@ -24,7 +32,7 @@ This evaluation build combines the proposed 3.1, 3.2 and 4.0 milestones in [FEAT
 
 The main script no longer uses a regular expression that fails to parse on Safari through 16.3. The reader shows a startup message if the script cannot load. A failed optional download no longer prevents a fresh reader installation. Online navigation checks the host for current content and sign-in requirements. A network failure can fall back to the cached reader, including when the link has a query string.
 
-The mobile Chromium fixture in `test/availability.mjs` returned a 503 for the extension download and verified offline launch. The same fixture checked that an online 401 reached the browser, then verified recovery after the simulated session was restored. Actual older Safari devices and private account sign-in on the user's phone were not tested.
+The mobile Chromium fixture in `test/availability.mjs` returned a 503 for the Traditional Chinese OCR data and an HTML page for the PDF worker. Text reading survived an offline restart. Retry downloaded the missing files, left the cached English data intact and enabled a second offline launch with both files. No extension archive was requested. The fixture checked that an online 401 reached the browser and verified recovery after the simulated session resumed. Older Safari devices and private account sign-in on a phone remain untested.
 
 ## Archived 4.0.1 evaluation
 

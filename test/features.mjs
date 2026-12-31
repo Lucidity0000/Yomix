@@ -82,6 +82,19 @@ async function practice() {
   const train = await p.evaluate(() => JSON.parse(localStorage.getItem('yomu-v1')).history.train)
   assert.ok(train.due > Date.now() && train.count === 2)
   await btn(p, 'Dictionary').click()
+  for (const [query, ja, kana, meaning] of [
+    ['悪くない', '悪くない', 'わるくない', 'Not bad, pretty good'],
+    ['気にしないで', '気にしないで', 'きにしないで', 'Don’t worry about it'],
+    ['食べた', '食べた', 'たべた', 'Ate'],
+    ['まにあわなかった', '間に合わなかった', 'まにあわなかった', 'Didn’t make it in time'],
+    ['間に合う', '間に合う', 'まにあう', 'To make it in time'],
+  ]) {
+    await p.getByLabel('Search words and phrases').fill(query)
+    const item = p.locator('.collection-row .item').first()
+    assert.equal(await item.locator('.jp-row b').innerText(), ja)
+    assert.equal(await item.locator('.jp-row span[lang="ja"]').innerText(), kana)
+    assert.equal(await item.locator(':scope > span').nth(1).innerText(), meaning)
+  }
   await p.locator('[aria-label="Search words and phrases"]').fill('ビョウイン')
   assert.match(await p.locator('.collection-row').first().innerText(), /病院/)
   await p.locator('.item').first().click()

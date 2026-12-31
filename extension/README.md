@@ -11,6 +11,7 @@ This Manifest V3 extension uses the same offline dictionary and learner settings
 ## Read
 
 - **Selection** is the default. Select ordinary page text, click the toolbar icon and press **Read selection**. The panel uses the selected passage as one learning unit. For unavailable pages, paste a non-sensitive passage into the reader.
+- A privacy warning can mean a selection contains a possible code or private number. Select just the public passage. A year in context such as “in 2024” or “2024 年” is allowed unless the passage also looks sensitive. A bare four-digit number stays blocked.
 - **Read from → Auto-detect** identifies English and Traditional Chinese locally for each visible paragraph, selection or subtitle cue. Choose **English** or **繁體中文** to override detection. If you return to Auto-detect, the last manual language is the fallback for ambiguous input.
 - **Automatic reading** requires a separate grant for each site. Open the popup on a public reading page, choose **Enable automatic reading**, then approve browser access to that site. Automatic mode applies to the current page and later visits on approved sites. Refresh other already-open tabs to activate the overlay there. Use the popup to pause, exclude or turn off access.
 - Click an underlined item to toggle its original. Tab to a replacement and press Enter to toggle by keyboard. Press Tab again to reach **Explain**, then Tab to **Pronounce** or the other actions. Escape dismisses the card. Hold Alt or use **Hold for originals** to reveal everything temporarily.

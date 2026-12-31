@@ -136,6 +136,23 @@ function usableEnglish(
       )
     case 'record':
       return !/\b(?:vinyl|turntable|album|lp|player|song|music|label)\b/.test(inSentence(before, after))
+    case 'row':
+      // 口論 is limited to arguments.
+      if (/^\s+of\b/.test(after) || /\bin a\s+$/.test(before)) return false
+      return (
+        /\b(?:had|have|has|having|started|caused|sparked)\s+an?\s+(?:(?:big|huge|heated|angry|bitter|terrible)\s+)?$/.test(
+          before,
+        ) || /^\s+(?:broke out|erupted|escalated)\b/.test(after)
+      )
+    case 'bow':
+      // 船首 requires evidence that the source is part of a vessel.
+      return (
+        /\b(?:ship|boat|yacht|ferry|canoe|vessel|sailboat)(?:'s)?\s+$/.test(before) ||
+        /^\s+of\s+(?:the|a|our|my|their|this)\s+(?:ship|boat|yacht|ferry|canoe|vessel|sailboat)\b/.test(
+          after,
+        ) ||
+        /^\s+and stern\b/.test(after)
+      )
     case 'bat':
       return /\b(?:mammal|cave|flew|flying|wings|nocturnal|fruit|bats|upside down)\b/.test(
         inSentence(before, after),
@@ -168,8 +185,12 @@ function usableEnglish(
     case 'peaceful':
       return !/\b(?:is|was|be|were|are|feel|felt|seemed|keep)\s+(?:very\s+)?$/.test(before)
     case 'little':
-      return !/^\s+(?:bit|less|more|time|money|sand|salt|sugar|rice|water|food|rain|later|earlier)\b/.test(
-        after,
+      // 小さい describes size. A standalone "a little" usually describes degree.
+      return (
+        /^\s+[\p{L}]/u.test(after) &&
+        !/^\s+(?:bit|less|more|time|money|sand|salt|sugar|rice|water|food|rain|later|earlier|too|longer|further|better|worse|of)\b/.test(
+          after,
+        )
       )
     case 'wooden':
       return /^\s+(?:houses?|buildings?|cabins?|temples?|shrines?|bridges?|shops?|homes?)\b/.test(after)
@@ -215,19 +236,28 @@ function usableChinese(source: string, before: string, after: string): boolean {
     )
   )
     return false
+  if (/[ぁ-ヿ]$/.test(before) || /^[ぁ-ヿ]/.test(after)) return false
   if (source === '麻煩' && (!before || /^(?:你|您|幫|請|給|讓|一下|各位|大家|了)/.test(after))) return false
   if (
     /^(?:好熱|很熱)$/.test(source) &&
-    /(?:飯|湯|茶|水|麵|咖啡|食物|鍋|菜|牛奶)(?:還是|真的|還)?$/.test(before)
+    (/^[情鬧門心愛衷]/.test(after) ||
+      /(?:飯|湯|茶|水|麵|咖啡|食物|鍋|菜|牛奶)(?:還是|真的|還)?$/.test(before))
   )
     return false
-  if (source === '很熱' && /^(?:情|鬧|門|心|愛|衷)/.test(after)) return false
+  // 粉絲 can be glass noodles. Require a clue that it means an admirer.
+  if (source === '粉絲') {
+    if (/^(?:湯|煲|鍋|沙拉)/.test(after) || /(?:吃|煮|炒|燙|蒸|泡)[^。！？\n]{0,5}的$/.test(before))
+      return false
+    return (
+      /(?:偶像|明星|歌手|球隊|支持|忠實|超級|頭號|鐵桿|的|位|名)$/.test(before) ||
+      /^(?:們|團|專頁|見面會|俱樂部|數量|人數)/.test(after)
+    )
+  }
   if (source === '便宜' && /^(?:行事|之計)/.test(after)) return false
   if (source === '關門' && /^(?:大吉|時間|了)/.test(after)) return false
   if (source === '下雨' && (/^(?:了|過)/.test(after) || /(?:昨晚|昨天|前天|上週|那天)$/.test(before)))
     return false
   if ((source === '去上班' || source === '搭火車') && /^了/.test(after)) return false
-  if (/[ぁ-ヿ]$/.test(before) || /^[ぁ-ヿ]/.test(after)) return false
   if (
     /^(?:吃飯|吃過飯|吃了飯)/.test(source) &&
     (/(?:靠|指望|憑)[^。！？\n]{0,12}$/.test(before) || after.startsWith('的傢伙'))

@@ -1,4 +1,4 @@
-import { hasBookmark, saveForm, unsave } from './phrasebook'
+import { hasBookmark, removeBookmark, saveForm } from './phrasebook'
 import { useSyncExternalStore } from 'react'
 import { initialState, normalizeState } from './types'
 import type { State, Entry } from './types'
@@ -128,11 +128,34 @@ export async function change(patch: Change, done?: () => void) {
   return true
 }
 export function toggleSave(entry: Entry, wholeSense = false) {
-  const id = entry.id
-  const remove = hasBookmark(data, entry, wholeSense)
+  if (!hasBookmark(data, entry, wholeSense)) {
+    void change(
+      (s) => saveForm(s, entry),
+      () => notify('Saved to vocabulary'),
+    )
+    return
+  }
+  const { id } = entry
+  const date = data.saved[id]
+  const epoch = data.eraseRevision
+  const forms = data.forms?.[id]
+  let removal: ReturnType<typeof removeBookmark>
   void change(
-    (s) => (remove ? unsave(s, id) : saveForm(s, entry)),
-    () => notify(remove ? 'Removed from saved words' : 'Saved to vocabulary'),
+    (s) => {
+      // Retrying a whole-entry removal must not erase a form added in another tab.
+      removal = undefined
+      if (s.saved[id] !== date || (wholeSense && s.forms?.[id]?.some((form) => !forms?.includes(form))))
+        return {}
+      removal = removeBookmark(s, entry, wholeSense)
+      return removal?.patch ?? {}
+    },
+    () => {
+      if (!removal) return notify('Bookmark changed. Check your saved words.')
+      const { undo } = removal
+      notify('Removed from saved words', () => {
+        if (data.eraseRevision === epoch) void change(undo)
+      })
+    },
   )
 }
 export function restore(ids: string[]) {

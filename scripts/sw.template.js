@@ -4,6 +4,26 @@ const base = self.registration.scope
 const index = new URL('./index.html', base).href
 const files = new Set(assets.map((name) => new URL(name, base).href))
 const shell = assets.filter((name) => /^\.\/assets\/.*\.(js|css)$/.test(name))
+const optional = assets.filter((name) => name !== './index.html' && !shell.includes(name))
+
+// Limit a stalled optional request on the first visit. The installed reader
+// can retry just the missing assets without replacing a working shell.
+async function extras(cache, names, timeout) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeout)
+  try {
+    await Promise.allSettled(
+      names.map(async (name) => {
+        const response = await fetch(name, { signal: controller.signal, redirect: 'error' })
+        // A host can serve its sign-in page or SPA fallback with a 200 status.
+        if (response.ok && !/^text\/html\b/i.test(response.headers.get('content-type') ?? ''))
+          await cache.put(name, response)
+      }),
+    )
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 self.addEventListener('install', (event) =>
   event.waitUntil(
@@ -16,13 +36,7 @@ self.addEventListener('install', (event) =>
       if (!shell.every((name) => html.includes(name))) throw new Error('Reader version changed')
       await cache.addAll(shell)
       await cache.put(index, page)
-      // OCR, local models and the extension are independent downloads.
-      // Failure to store any of them should not strand the previous reader.
-      await Promise.allSettled(
-        assets
-          .filter((name) => name !== './index.html' && !shell.includes(name))
-          .map((name) => cache.add(name)),
-      )
+      await extras(cache, optional, 12000)
       await self.skipWaiting()
     })(),
   ),
@@ -36,6 +50,29 @@ self.addEventListener('activate', (event) =>
     })(),
   ),
 )
+
+self.addEventListener('message', (event) => {
+  if (event.data !== 'offline-status' && event.data !== 'offline-retry') return
+  event.waitUntil(
+    (async () => {
+      let status = 'unavailable'
+      try {
+        const cache = await caches.open(version)
+        const keys = new Set((await cache.keys()).map((request) => request.url))
+        const missing = optional.filter((name) => !keys.has(new URL(name, base).href))
+        if (keys.has(index) && shell.every((name) => keys.has(new URL(name, base).href))) {
+          if (event.data === 'offline-retry') {
+            await extras(cache, missing, 60000)
+            const updated = new Set((await cache.keys()).map((request) => request.url))
+            status = missing.every((name) => updated.has(new URL(name, base).href)) ? 'ready' : 'partial'
+          } else status = missing.length ? 'partial' : 'ready'
+        }
+      } finally {
+        event.source?.postMessage({ type: 'offline-status', status })
+      }
+    })(),
+  )
+})
 
 async function cached(url) {
   try {

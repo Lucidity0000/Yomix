@@ -11,6 +11,7 @@ import { Reader, makeDocument, type Document } from './Reader'
 import { LanguageMenu } from './ui'
 import { samples, type Story } from './stories'
 import { Library } from './Library'
+import { OfflineStatus } from './OfflineStatus'
 import { Settings, type Tab } from './Settings'
 import type { Lang } from './types'
 import { detectLanguage, resolveLanguage, type SourceChoice } from './language'
@@ -235,20 +236,10 @@ function App() {
           <Settings tab={tab} go={set} erase={erase} setLang={language} />
         )}
       </div>
+      {!extension && !android && import.meta.env.PROD && <OfflineStatus />}
       <Toast />
     </>
   )
 }
 
 void init().then(() => createRoot(document.getElementById('root')!).render(<App />))
-if (
-  document.querySelector('link[rel=manifest]') &&
-  location.protocol !== 'file:' &&
-  !extension &&
-  !android &&
-  import.meta.env.PROD &&
-  'serviceWorker' in navigator
-)
-  navigator.serviceWorker
-    .register('./sw.js')
-    .catch(() => notify('Offline installation unavailable in this browser.'))

@@ -230,6 +230,15 @@ a.outline:hover,
   width: min(calc(100% - 96px), 1168px);
   margin: auto;
 }
+.offline-status {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  text-align: center;
+  padding-bottom: 24px;
+}
 .header {
   background: var(--paper);
   border-bottom: 1px solid var(--border);
@@ -1579,6 +1588,9 @@ button.danger.primary {
   }
   .workspace {
     padding: 14px 0 94px;
+  }
+  .offline-status {
+    padding-bottom: calc(86px + env(safe-area-inset-bottom));
   }
   .frame {
     width: calc(100% - 24px);

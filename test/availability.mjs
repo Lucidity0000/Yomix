@@ -17,6 +17,9 @@ assert.doesNotMatch(
 )
 let signedIn = true
 let unavailable = 0
+let extensionRequests = 0
+let recovered = false
+let englishDownloads = 0
 const types = {
   '.html': 'text/html',
   '.js': 'text/javascript',
@@ -31,9 +34,16 @@ const server = createServer((req, res) => {
   const path = new URL(req.url, 'http://localhost').pathname
   if (!signedIn) return res.writeHead(401, { 'Content-Type': 'text/html' }).end('<h1>Sign in required</h1>')
   if (path === '/yomu-extension.zip') {
+    extensionRequests++
+    return res.writeHead(503).end()
+  }
+  if (path === '/ocr/eng.bin') englishDownloads++
+  if (path === '/ocr/chi_tra.bin' && !recovered) {
     unavailable++
     return res.writeHead(503).end()
   }
+  if (path === '/ocr/pdf.worker.js' && !recovered)
+    return res.writeHead(200, { 'Content-Type': 'text/html' }).end(html)
   const file = resolve(root, path === '/' ? 'index.html' : path.slice(1))
   if (!file.startsWith(root + sep) || !existsSync(file)) return res.writeHead(404).end()
   res
@@ -57,11 +67,29 @@ try {
   await page.goto(url)
   const word = page.locator('.word').first()
   await word.waitFor()
-  await page.waitForFunction(() => !!navigator.serviceWorker.controller)
+  await page.getByText(/Text reading is ready offline/).waitFor()
+  assert.equal(extensionRequests, 0)
   assert.ok(unavailable > 0)
+  assert.equal(englishDownloads, 1)
   await page.context().setOffline(true)
   await page.goto(url + '?refresh=1')
   await word.waitFor()
+  await page.getByText(/Text reading is ready offline/).waitFor()
+  assert.equal(await page.evaluate(async () => !!(await caches.match('./ocr/pdf.worker.js'))), false)
+  await page.context().setOffline(false)
+  recovered = true
+  await page.getByRole('button', { name: 'Retry download' }).click()
+  await page.getByText('Ready for offline reading', { exact: true }).waitFor()
+  assert.equal(englishDownloads, 1)
+  assert.equal(extensionRequests, 0)
+  await page.context().setOffline(true)
+  await page.reload()
+  await page.getByText('Ready for offline reading', { exact: true }).waitFor()
+  assert.ok(await page.evaluate(async () => (await fetch('./ocr/chi_tra.bin')).ok))
+  assert.equal(
+    await page.evaluate(async () => (await fetch('./ocr/pdf.worker.js')).headers.get('content-type')),
+    'text/javascript',
+  )
   await page.context().setOffline(false)
   signedIn = false
   assert.equal((await page.goto(url)).status(), 401)
@@ -69,7 +97,9 @@ try {
   signedIn = true
   await page.goto(url)
   await word.waitFor()
-  console.log('PASS — optional download failure, offline mobile link, expired session and recovery')
+  console.log(
+    'PASS — no extension precache, offline status, selective retry, mobile link and expired session recovery',
+  )
 } finally {
   await browser.close()
   server.close()

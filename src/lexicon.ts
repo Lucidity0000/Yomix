@@ -138,6 +138,15 @@ export function expandDictionary(): Entry[] {
         case 'jm-1283190-2':
           entry.source.zh.push('很貴')
           break
+        case 'jm-1277000-1':
+          entry.meaning = { en: 'A row, a heated argument', zh: '爭吵、口角' }
+          break
+        case 'jm-1392020-1':
+          entry.meaning.en = 'The bow of a ship'
+          break
+        case 'jm-1108540-1':
+          entry.meaning = { en: 'A fan, an admirer', zh: '粉絲、崇拜者' }
+          break
         case 'jm-1343460-1':
           entry.source.zh.push('很熱', '好熱')
           break

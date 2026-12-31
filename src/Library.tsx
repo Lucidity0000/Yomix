@@ -64,17 +64,22 @@ export function WordCollection({ view }: { view: View }) {
   const browse = view === 'Dictionary'
   const due = view === 'Review'
   const term = fold(query.trim())
-  const hits = new Map<string, number>()
+  const hits = new Set<string>()
+  const exact = new Map<string, Entry>()
   if (term)
     for (const { e, values } of aliases()) {
-      if (values.includes(term)) hits.set(e.id, 2)
-      else if (!hits.has(e.id) && values.some((v) => v.includes(term))) hits.set(e.id, 1)
+      if (values.includes(term)) {
+        hits.add(e.id)
+        // Exact inflection searches should open that form. A shared alias
+        // such as the dictionary reading still prefers the headword.
+        if (!exact.has(e.id) || e === forms.get(e.id)) exact.set(e.id, e)
+      } else if (!hits.has(e.id) && values.some((v) => v.includes(term))) hits.add(e.id)
     }
   const now = Date.now()
   const all = unique.filter(
     (e) => browse || (due ? !s.easy[e.id] && s.history[e.id]?.due <= now : when(e.id) !== undefined),
   )
-  const items = all
+  const items = (browse && term ? all.map((e) => exact.get(e.id) ?? e) : all)
     .filter(
       (e) =>
         (!filter || filter.ids.includes(e.id)) &&
@@ -84,7 +89,7 @@ export function WordCollection({ view }: { view: View }) {
     )
     .sort((a, b) =>
       browse
-        ? (hits.get(b.id) ?? 0) - (hits.get(a.id) ?? 0)
+        ? Number(exact.has(b.id)) - Number(exact.has(a.id))
         : due
           ? s.history[a.id].due - s.history[b.id].due
           : when(b.id) - when(a.id),
@@ -144,7 +149,7 @@ export function WordCollection({ view }: { view: View }) {
           {easy && (
             <input
               type="checkbox"
-              aria-label={'Select ' + e.base}
+              aria-label={'Select ' + e.ja}
               checked={active.includes(e.id)}
               onChange={() =>
                 check(active.includes(e.id) ? active.filter((id) => id !== e.id) : [...active, e.id])
@@ -157,15 +162,23 @@ export function WordCollection({ view }: { view: View }) {
                 <b>{e.meaning[lang]}</b>
               ) : (
                 <>
-                  <b lang="ja">{e.base}</b>
-                  <span lang="ja">{e.reading}</span>
+                  <b lang="ja">{e.ja}</b>
+                  <span lang="ja">{e.kana}</span>
                 </>
               )}
               <span className="level-tag">{e.level}</span>
             </span>
             <span>{due ? 'Reveal Japanese' : e.meaning[lang]}</span>
-            {view === 'Saved' && !!s.forms?.[e.id]?.some((f) => f !== e.base) && (
-              <small lang="ja">{s.forms[e.id].join(' · ')}</small>
+            {!due && e.ja !== e.base && (
+              <small>
+                {lang === 'en' ? 'Dictionary form' : '辭書形'} ·{' '}
+                <span lang="ja">
+                  {e.base}（{e.reading}）
+                </span>
+              </small>
+            )}
+            {view === 'Saved' && !!s.forms?.[e.id]?.some((f) => f !== e.ja) && (
+              <small lang="ja">{s.forms[e.id].filter((f) => f !== e.ja).join(' · ')}</small>
             )}
             {!browse && !due && (
               <small>
@@ -387,7 +400,7 @@ export function Library({ learning }: { learning: () => void }) {
                 <button
                   key={t}
                   aria-label={'Remove ' + t}
-                  onClick={() => change({ wishlist: s.wishlist.filter((w) => w !== t) })}
+                  onClick={() => change((state) => ({ wishlist: state.wishlist.filter((w) => w !== t) }))}
                 >
                   {t}
                   <X size={14} />

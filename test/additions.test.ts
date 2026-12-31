@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { initialState as s, type Learning } from '../src/types'
 import { manualMatches, contrast } from '../src/extras'
-import { saveForm, membership, unsave } from '../src/phrasebook'
+import { saveForm, membership, removeBookmark, unsave } from '../src/phrasebook'
 import { encodeBackup, decodeBackup, mergeBackup } from '../src/vocabularyTransfer'
 import { Immersion } from '../src/immersion'
 import { Sections } from '../src/sections'
@@ -60,6 +60,33 @@ test('phrasebook preserves distinct forms, validates memberships and merges old 
     { collections: { constructor: { name: 'bad', ids: [] } } },
   ])
     assert.throws(() => decodeBackup(JSON.stringify({ ...JSON.parse(encodeBackup(saved)), ...patch })))
+})
+
+test('removing one saved form preserves other forms, memberships and later edits on undo', () => {
+  const original = { ...s, collections: { a: { name: 'Travel', ids: [] as string[] } } }
+  const first = { ...original, ...saveForm(original, past, 'a') }
+  const both = { ...first, ...saveForm(first, base) }
+  const removal = removeBookmark(both, base)!
+  const remaining = { ...both, ...removal.patch }
+  assert.deepEqual(decodeBackup(encodeBackup(remaining)), decodeBackup(encodeBackup(first)))
+  assert.equal(removeBookmark(remaining, base), undefined)
+  const other = { ...remaining, ...saveForm(remaining, manualMatches('沒趕上', 'zh')[0]) }
+  const restored = { ...other, ...removal.undo(other) }
+  assert.deepEqual(restored.forms?.[past.id], [past.ja, base.ja, manualMatches('沒趕上', 'zh')[0].ja])
+  const last = removeBookmark(remaining, past)!
+  const cleared = { ...remaining, ...last.patch }
+  assert.deepEqual(cleared.saved, {})
+  assert.deepEqual(cleared.collections?.a.ids, [])
+  assert.deepEqual(removal.undo(cleared), {})
+  assert.deepEqual({ ...cleared, ...last.undo(cleared) }, remaining)
+  const whole = removeBookmark(both, past, true)!
+  const renamed = { ...both, ...whole.patch, collections: { a: { name: 'Trips', ids: ['train'] } } }
+  const undone = { ...renamed, ...whole.undo(renamed) }
+  assert.deepEqual(undone.forms, both.forms)
+  assert.deepEqual(undone.collections?.a, { name: 'Trips', ids: ['train', past.id] })
+  assert.deepEqual(whole.undo(both), {})
+  const legacy = { ...first, forms: undefined }
+  assert.deepEqual({ ...legacy, ...removeBookmark(legacy, base)?.patch }.saved, {})
 })
 
 test('immersion requires a complete verified sentence with a permitted target and exact polarity', () => {

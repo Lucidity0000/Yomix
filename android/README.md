@@ -45,7 +45,7 @@ The service subscribes only to approved package names. In manual mode it checks 
 
 The service checks a bounded tree, keeps visible text in memory while the view is active, and discards pending results on scroll, reflow and window changes. It shows up to eight labels over noninteractive single-line spans with measured character rectangles. A label that cannot fit legibly or be placed reliably leaves the original visible. **Open in Yomu** offers eligible paragraphs separately. Use Share for other layouts, including images and inaccessible articles.
 
-When available, accessibility collection items or section headings group related text. Separate paragraphs provide the fallback. A source identifier and content fingerprint distinguish each revision, including identical paragraphs in different rows. Session fingerprints, corrections and sentence counters remain in memory across rescans. A host that recreates or reuses identifiers without usable collection or section metadata can make a row ambiguous. The service cannot infer every article boundary from those views.
+When available, accessibility collection items or section headings group related text. Separate paragraphs provide the fallback. A source identifier and content fingerprint distinguish each revision, including identical paragraphs in different rows. The overlay remembers up to 512 recent rows, 512 groups and 512 heading associations across rescans. Returning to an older passage can start a fresh sentence counter. Saved words and lookup history remain intact. A host that recreates or reuses identifiers without usable collection or section metadata can make a row ambiguous. The service cannot infer every article boundary from those views.
 
 ## Build and test
 

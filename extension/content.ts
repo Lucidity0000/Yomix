@@ -71,6 +71,32 @@ function count(session: Unit) {
   return [...session.explained.values()].filter((set) => set.size).length
 }
 
+// A hidden timer can update more often than the scroll debounce. Do not
+// discard a pinned card on each tick. A display:contents wrapper has no
+// box but can still contain visible text, so check for actual display:none.
+function hiddenTree(element: Element) {
+  if (element.checkVisibility()) return false
+  for (let el: Element | null = element; el; el = el.parentElement)
+    if (getComputedStyle(el).display === 'none') return true
+  return false
+}
+function hiddenUpdate(record: MutationRecord, parent: Element) {
+  // Attribute changes can hide a previously visible anchor. Stylesheets
+  // also affect the rest of the document even when their own box is hidden.
+  if (record.type === 'attributes' || parent.closest('style,link')) return false
+  if (record.type === 'childList') {
+    const insertedHidden =
+      !record.removedNodes.length &&
+      [...record.addedNodes].every((n) => n instanceof Element && hiddenTree(n))
+    if (!insertedHidden && !hiddenTree(parent)) return false
+    for (const node of [...record.addedNodes, ...record.removedNodes])
+      if (node instanceof Element && (node.matches('style,link') || node.querySelector('style,link')))
+        return false
+    return true
+  }
+  return hiddenTree(parent)
+}
+
 function install() {
   let state: State
   let permission = false
@@ -380,22 +406,28 @@ function install() {
     if (!manual) return
     counter.textContent = count(manual.unit) + ' / ' + (prefs().limit ?? '∞') + ' unfamiliar sentences'
   }
+  function stillPlaced(token: Token) {
+    if (!token.anchor) return true
+    const { node, offset } = token.anchor
+    const pos = placement(node, offset, offset + token.source.length, token.match.entry.ja, host)
+    if (!pos || node.substringData(offset, token.source.length) !== token.source) return false
+    // Markers are fixed to viewport coordinates. A sibling's text can push
+    // the article down without changing a single node inside the article.
+    const box = token.button.getBoundingClientRect()
+    return (
+      Math.abs(pos.rect.left - box.left) < 0.5 &&
+      Math.abs(pos.rect.top - box.top) < 0.5 &&
+      Math.abs(pos.rect.width - box.width) < 0.5 &&
+      Math.abs(pos.rect.height - box.height) < 0.5
+    )
+  }
   function valid(token: Token) {
     return (
       eligible() &&
       (!captions || captions.valid()) &&
       token.button.isConnected &&
       !state.easy[token.match.entry.id] &&
-      (!token.anchor ||
-        (token.anchor.node.isConnected &&
-          !!placement(
-            token.anchor.node,
-            token.anchor.offset,
-            token.anchor.offset + token.source.length,
-            token.match.entry.ja,
-            host,
-          ) &&
-          token.anchor.node.substringData(token.anchor.offset, token.source.length) === token.source))
+      stillPlaced(token)
     )
   }
   async function explain(token: Token) {
@@ -1014,14 +1046,33 @@ function install() {
   })
   const observer = new MutationObserver((records) => {
     let changed = false
+    let hiddenOnly = true
+    let outsideTextOnly = !manual && tokens.length > 0 && !checks.pending && !translate.visible
     for (const record of records) {
       if (record.target === host || record.addedNodes[0] === host || record.removedNodes[0] === host) continue
       changed = true
       const parent = record.target instanceof Element ? record.target : record.target.parentElement
-      if (!parent) continue
+      if (!parent) {
+        hiddenOnly = outsideTextOnly = false
+        continue
+      }
+      // A hidden clock nested inside a paragraph must not reset its toggles
+      // or counters. Still retire a previously sampled text node if edited.
+      const sampled = (node: Node) => node instanceof Text && nodeIds.has(node)
+      if (hiddenUpdate(record, parent) && !sampled(record.target) && ![...record.removedNodes].some(sampled))
+        continue
+      hiddenOnly = false
+      const p = parent.closest('p, blockquote, li, dd, [role=listitem], article, [role=article]')
+      if (outsideTextOnly) {
+        const article = parent.closest('article,[role=article]') ?? p
+        outsideTextOnly =
+          record.type !== 'attributes' &&
+          !parent.closest('style,link') &&
+          [...record.removedNodes, ...record.addedNodes].every((node) => node instanceof Text) &&
+          !tokens.some((token) => token.anchor && article?.contains(token.anchor.node))
+      }
       if (record.type === 'characterData' && record.target instanceof Text) nodeIds.delete(record.target)
       if (record.type === 'characterData' || record.removedNodes.length) {
-        const p = parent.closest('p, blockquote, li, dd, [role=listitem], article, [role=article]')
         const journal = p && cache.get(p)
         if (p && journal) {
           // Recycled containers represent a new revision. Remove only the
@@ -1040,7 +1091,16 @@ function install() {
         }
       }
     }
-    if (changed) settle()
+    // Even a hidden subtree can introduce a protected field. Recheck access
+    // before taking the fast path, and scan again when protection is removed.
+    if (!changed) return
+    if (host.isConnected && currentUrl === location.href && eligible()) {
+      if (hiddenOnly) return
+      // Leave an open card alone on unrelated text ticks. Rescan once the
+      // page settles and the reader finishes the current interaction.
+      if (outsideTextOnly && tokens.every(stillPlaced)) return updateChecks()
+    }
+    settle()
   })
   const battery = (
     navigator as Navigator & {
@@ -1114,10 +1174,10 @@ function install() {
         return { error: 'The selection changed. Select the text again.' }
       }
       if (selection) {
-        const text = selectedText()
-        if (!text.trim()) return { error: 'Select ordinary page text outside forms and private areas first.' }
+        const result = selectedText()
+        if ('error' in result) return result
         closePanel()
-        manual = manualBlock(text)
+        manual = manualBlock(result.text)
       } else if (video && !startCaptions()) {
         render()
         return { error: 'Show captions on one visible, unprotected video first.' }
