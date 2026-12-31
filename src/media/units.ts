@@ -12,7 +12,7 @@ export class ReadingSession {
   private sections = new Map<string, Sections>()
   private sentences = new Map<string, number>()
   private runs = new Map<string, Variants<Unit>>()
-  private remembered = new Map<string, { revision: string; marks: Variants<UnitSnapshot> }>()
+  private remembered = new Map<string, { revision: string } & Variants<UnitSnapshot>>()
   private recentPlan = ''
   private save(unit: Unit) {
     const saved = unit.snapshot()
@@ -30,12 +30,13 @@ export class ReadingSession {
     const [id, variants] = this.runs.entries().next().value!
     this.runs.delete(id)
     const previous = this.remembered.get(id)
-    const en = variants.en ? this.save(variants.en) : previous?.marks.en
-    const zh = variants.zh ? this.save(variants.zh) : previous?.marks.zh
+    const en = variants.en ? this.save(variants.en) : previous?.en
+    const zh = variants.zh ? this.save(variants.zh) : previous?.zh
     if (en || zh)
       this.remembered.set(id, {
         revision: fingerprint((variants.en ?? variants.zh)!.text),
-        marks: { en, zh },
+        en,
+        zh,
       })
     else this.remembered.delete(id)
   }
@@ -81,10 +82,10 @@ export class ReadingSession {
     if (previous) {
       if (previous.revision !== fingerprint(text)) this.remembered.delete(id)
       else {
-        const saved = previous.marks[lang]
+        const saved = previous[lang]
         if (saved) unit.restore(saved)
-        delete previous.marks[lang]
-        if (!previous.marks.en && !previous.marks.zh) this.remembered.delete(id)
+        previous[lang] = undefined
+        if (!previous.en && !previous.zh) this.remembered.delete(id)
       }
     }
     this.runs.set(id, { ...variants, [lang]: unit })

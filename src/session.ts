@@ -6,15 +6,27 @@ import { change, notify } from './store'
 
 import { Sections } from './sections'
 
+// Most subtitle cues have just one highlighted span. Avoid retaining a
+// separate array for each one, including when the first word starts at 0.
+type Offsets = number | number[]
+function offsets(values: Set<number>): Offsets | undefined {
+  return values.size > 1 ? [...values] : values.values().next().value
+}
+function restoreOffsets(target: Set<number>, saved?: Offsets) {
+  target.clear()
+  if (typeof saved === 'number') target.add(saved)
+  else if (saved) for (const offset of saved) target.add(offset)
+}
+
 // A media passage can leave the working set and return after history or
 // review dates change. Keep the exact selection without retaining its text,
 // progress controller, immersion plans or sets for untouched actions.
 export type UnitSnapshot = {
   plan: string
   selected: Match | Match[]
-  recall?: number[]
-  appeared?: number[]
-  revealed?: number[]
+  recall?: Offsets
+  appeared?: Offsets
+  revealed?: Offsets
   rejected?: Set<string>
   hidden?: Set<string>
 }
@@ -49,9 +61,9 @@ export class Unit {
     return {
       plan: this.plan,
       selected: this.matches.length === 1 ? this.matches[0] : this.matches.slice(),
-      recall: this.recall.size ? [...this.recall] : undefined,
-      appeared: this.appeared.size ? [...this.appeared] : undefined,
-      revealed: this.revealed.size ? [...this.revealed] : undefined,
+      recall: offsets(this.recall),
+      appeared: offsets(this.appeared),
+      revealed: offsets(this.revealed),
       rejected: this.rejected.size ? this.rejected : undefined,
       // A pending Too easy undo can still remove the hidden mark.
       hidden: this.hidden.size ? this.hidden : undefined,
@@ -60,9 +72,9 @@ export class Unit {
   restore(saved: UnitSnapshot) {
     this.plan = saved.plan
     this.matches = Array.isArray(saved.selected) ? saved.selected : [saved.selected]
-    if (saved.recall) this.recall = new Set(saved.recall)
-    if (saved.appeared) this.appeared = new Set(saved.appeared)
-    if (saved.revealed) this.revealed = new Set(saved.revealed)
+    restoreOffsets(this.recall, saved.recall)
+    restoreOffsets(this.appeared, saved.appeared)
+    restoreOffsets(this.revealed, saved.revealed)
     if (saved.hidden) this.hidden = saved.hidden
     if (saved.rejected) this.rejected = saved.rejected
   }
