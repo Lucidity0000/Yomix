@@ -119,6 +119,22 @@ test('immersion requires a complete verified sentence with a permitted target an
   assert.equal(new Immersion('我趕上了電車。', 'zh').eligible(s, new Set())[0].full, eligible[0].full)
 })
 
+test('unpunctuated long lines stay separate from eligible sentences and preserve UTF-16 offsets', () => {
+  for (const [lang, sentence] of [
+    ['en', 'I made it in time for the train.'],
+    ['zh', '我趕上了電車。'],
+  ] as const) {
+    const notes = '🎫 abc 火車 '.repeat(4000)
+    const before = notes + '\r\n  ' + sentence + '?!\n  '
+    const text = before + sentence + '\r' + sentence.slice(0, -1) + '\n' + notes
+    const plans = new Immersion(text, lang).eligible(s, new Set())
+    assert.equal(plans.length, 1)
+    assert.equal(plans[0].start, before.length)
+    assert.equal(plans[0].end, before.length + sentence.length)
+    assert.equal(plans[0].full, '電車に間に合った。')
+  }
+})
+
 test('sharing a passage scan preserves sentence targets, language and undo', () => {
   for (const [language, text] of [
     ['en', 'I made it in time for the train. I woke up early.'],

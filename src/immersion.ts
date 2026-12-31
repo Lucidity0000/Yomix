@@ -88,9 +88,15 @@ export class Immersion {
       const plans: FullSentence[] = []
       let all = scanned
       let first = 0
-      for (const part of this.text.matchAll(/[^。！？.!?\r\n]+[。！？.!?]+/gu)) {
-        const source = part[0].trimStart()
-        const end = part.index + part[0].length
+      let from = 0
+      // Scan delimiters once. Searching for a nonempty run followed by
+      // punctuation retries every suffix of a long, unterminated line.
+      for (const boundary of this.text.matchAll(/[。！？.!?]+|[\r\n]+/gu)) {
+        const end = boundary.index + boundary[0].length
+        const previous = from
+        from = end
+        if (/^[\r\n]/.test(boundary[0])) continue
+        const source = this.text.slice(previous, end).trimStart()
         const start = end - source.length
         const pair = pairs[this.lang].find((p) => p[0] === source)
         if (!pair || !pair[1].includes(pair[2])) continue
