@@ -51,7 +51,7 @@ export function protectedPage() {
   return document.designMode === 'on' || document.hidden || !!document.querySelector(protectedField)
 }
 
-function restricted(text: string) {
+export function restricted(text: string) {
   return /(?:\d[ -]?){4,}|(?:one.time|verification|authentication|security|login) code|驗證碼|信用卡|網路銀行/i.test(
     text,
   )
@@ -276,4 +276,28 @@ export function placement(node: Text, start: number, end: number, japanese: stri
     rect.width / Array.from(japanese).length,
   )
   return font < 11 ? null : { rect, font }
+}
+
+export function permittedVideo(video: HTMLVideoElement) {
+  if (
+    !video.isConnected ||
+    video.closest(skip) ||
+    video.mediaKeys ||
+    video.srcObject ||
+    video.error ||
+    !video.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+  )
+    return false
+  const rect = video.getBoundingClientRect()
+  const x = rect.left + rect.width / 2
+  const y = rect.top + rect.height / 2
+  return (
+    rect.width > 0 &&
+    rect.height > 0 &&
+    x > 0 &&
+    y > 0 &&
+    x < innerWidth &&
+    y < innerHeight &&
+    document.elementsFromPoint(x, y).includes(video)
+  )
 }

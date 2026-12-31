@@ -11,6 +11,10 @@ import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
+import android.webkit.WebMessage;
+import android.webkit.WebMessagePort;
+import org.json.JSONObject;
+import org.json.JSONException;
 import android.widget.Toast;
 import java.io.IOException;
 
@@ -20,7 +24,9 @@ public final class ReaderActivity extends Activity {
     private ValueCallback<Uri[]> selectedFile;
     private boolean imageOnly;
     private WebView reader;
-    private boolean clearPrevious;
+    private boolean clearPrevious, resumed;
+    private WebMessagePort speech;
+    private LocalVoice voice;
 
     private void deviceTheme(Configuration config) {
         // WebView derives prefers-color-scheme from the Activity theme on newer Android.
@@ -36,6 +42,7 @@ public final class ReaderActivity extends Activity {
     @Override protected void onCreate(Bundle bundle) {
         deviceTheme(getResources().getConfiguration());
         super.onCreate(bundle);
+        voice = new LocalVoice(this);
         reader = LocalPage.make(this, new LocalClient());
         reader.setWebChromeClient(new FilePicker());
         setContentView(reader);
@@ -65,6 +72,7 @@ public final class ReaderActivity extends Activity {
     }
 
     private void display(Intent intent) {
+        closeSpeech();
         String text = selection(intent);
         setIntent(new Intent(Intent.ACTION_MAIN));
         finishFile(null);
@@ -82,6 +90,36 @@ public final class ReaderActivity extends Activity {
         }
     }
 
+    private void closeSpeech() {
+        voice.stop();
+        if (speech != null) speech.close();
+        speech = null;
+    }
+
+    // The reader is a single bundled document. No general JavaScript interface
+    // is installed. This port accepts only play/stop requests at its exact origin.
+    private void enableSpeech(WebView view) {
+        closeSpeech();
+        WebMessagePort[] channel = view.createWebMessageChannel();
+        speech = channel[0];
+        speech.setWebMessageCallback(new WebMessagePort.WebMessageCallback() {
+            @Override public void onMessage(WebMessagePort port, WebMessage message) {
+                if (speech != port || !resumed) return;
+                if ("stop".equals(message.getData())) { voice.stop(); return; }
+                try {
+                    JSONObject request = new JSONObject(message.getData());
+                    int token = request.getInt("token");
+                    voice.play(request.getString("text"), (float)request.getDouble("rate"), ok -> {
+                        if (port == speech && resumed)
+                            port.postMessage(new WebMessage((ok ? "done:" : "error:") + token));
+                    });
+                } catch (JSONException | RuntimeException ignored) { voice.stop(); }
+            }
+        });
+        view.postWebMessage(new WebMessage("yomix-local-voice", new WebMessagePort[]{channel[1]}),
+            Uri.parse(LocalPage.BASE));
+    }
+
     private final class LocalClient extends LocalPage {
         @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
             if (request.isForMainFrame() && request.hasGesture() && (BASE + "overlays").equals(request.getUrl().toString())) {
@@ -94,6 +132,7 @@ public final class ReaderActivity extends Activity {
             if (clearPrevious) {
                 view.clearHistory();
                 clearPrevious = false;
+                enableSpeech(view);
             }
         }
     }
@@ -104,7 +143,10 @@ public final class ReaderActivity extends Activity {
             if (selectedFile != null || params.getMode() != FileChooserParams.MODE_OPEN) return false;
             String accept = TextUtils.join(",", params.getAcceptTypes()).toLowerCase(java.util.Locale.ROOT);
             imageOnly = accept.contains("image/") || accept.contains(".png") || accept.contains(".jpg");
-            if (!imageOnly && !accept.contains("text/plain") && !accept.contains("text/csv") && !accept.contains(".txt") && !accept.contains(".gguf") && !accept.contains("octet-stream")) return false;
+            boolean media = accept.contains("video/") || accept.contains(".pdf") || accept.contains(".epub")
+                || accept.contains(".srt") || accept.contains(".vtt") || accept.contains("application/pdf")
+                || accept.contains("application/epub+zip") || accept.contains("text/vtt");
+            if (!imageOnly && !media && !accept.contains("text/plain") && !accept.contains("text/csv") && !accept.contains(".txt") && !accept.contains(".gguf") && !accept.contains("octet-stream")) return false;
             selectedFile = callback;
             Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType(imageOnly ? "image/*" : "*/*")
                 .addCategory(Intent.CATEGORY_OPENABLE)
@@ -151,18 +193,23 @@ public final class ReaderActivity extends Activity {
     }
 
     @Override protected void onPause() {
+        resumed = false;
+        voice.stop();
         reader.onPause();
         super.onPause();
     }
 
     @Override protected void onResume() {
         super.onResume();
+        resumed = true;
         reader.onResume();
     }
 
     @Override protected void onDestroy() {
         finishFile(null);
         setContentView(new android.view.View(this));
+        closeSpeech();
+        voice.release();
         reader.destroy();
         super.onDestroy();
     }

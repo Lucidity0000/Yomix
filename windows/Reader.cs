@@ -76,7 +76,8 @@ internal sealed class Reader : Window
         dock.Children.Add(bar);
         dock.Children.Add(browser);
         setup.IsEnabled = pause.IsEnabled = false;
-        layer = new Layer(Act, () => { if (allowed.TryGetValue(Native.ProcessId(tracked), out var grant)) grant.Paused = true; Reset(); Summary(); });
+        layer = new Layer(Act, () => { if (allowed.TryGetValue(Native.ProcessId(tracked), out var grant)) grant.Paused = true; Reset(); Summary(); },
+            () => Post(new { type = "silence" }));
         pause.Click += (_, _) => Pause();
         setup.Click += (_, _) => Configure();
         SourceInitialized += (_, _) =>
@@ -223,6 +224,10 @@ internal sealed class Reader : Window
                     ready = true; setup.IsEnabled = pause.IsEnabled = true;
                     if (pausedGlobally) Reset(); else if (!layer.KeyboardOpen) Refresh();
                     Summary(); break;
+                case "voice-error":
+                    if (e.GetProperty("page").GetInt32() == viewport)
+                        layer.VoiceError(e.GetProperty("unit").GetString(), e.GetProperty("key").GetString());
+                    break;
                 case "checks":
                     // A worker result can only request a fresh foreground UIA
                     // scan of the same viewport. It cannot create a marker.
@@ -269,7 +274,7 @@ internal sealed class Reader : Window
                 return new Response(0, Error: "Passage no longer active.");
             var reply = await Ask("action", item.Unit, text: action == "reject" ? item.Paragraph : "", key: item.Word.Key, command: action);
             if (!keyboard && tracked != 0 && action == "explain") Progress(reply.Pending);
-            if (!keyboard && reply.Error == null && action != "explain") Refresh();
+            if (!keyboard && reply.Error == null && action is "master" or "reject" or "undo") Refresh();
             return reply;
         }
         catch { return new Response(0, Error: "Could not update this item. Try again."); }

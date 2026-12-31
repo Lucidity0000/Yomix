@@ -1,3 +1,4 @@
+import { AddToCollection, CollectionFilter } from './Collections'
 import { useState } from 'react'
 import {
   BookOpen,
@@ -19,7 +20,7 @@ import { BookmarkButton, Dialog } from './ui'
 import { useData, change, notify, restore } from './store'
 import { StudyPath } from './StudyPath'
 import { parseLesson, reviewLater } from './learning'
-import { Gloss } from './Reader'
+import { Gloss } from './Gloss'
 
 const forms = new Map<string, Entry>()
 for (const e of dictionary) {
@@ -46,6 +47,8 @@ function date(ts: number) {
 export function WordCollection({ view }: { view: View }) {
   const s = useData()
   const [selected, select] = useState<Entry>()
+  const [group, setGroup] = useState('')
+  const filter = view === 'Saved' && s.collections?.[group]
   const [query, search] = useState('')
   const [level, setLevel] = useState('')
   const [kind, setKind] = useState('')
@@ -56,7 +59,7 @@ export function WordCollection({ view }: { view: View }) {
     easy ? s.easy[id]?.date : view === 'Saved' ? s.saved[id] : s.history[id]?.last
   const lang = s.explainLang === 'source' ? s.language : s.explainLang
   const [page, display] = useState({ key: '', n: 40 })
-  const pageKey = JSON.stringify([query, level, kind])
+  const pageKey = JSON.stringify([query, level, kind, group])
   const n = page.key === pageKey ? page.n : 40
   const browse = view === 'Dictionary'
   const due = view === 'Review'
@@ -74,6 +77,7 @@ export function WordCollection({ view }: { view: View }) {
   const items = all
     .filter(
       (e) =>
+        (!filter || filter.ids.includes(e.id)) &&
         (!term || hits.has(e.id)) &&
         (!level || e.level === level) &&
         (!kind || (kind === 'word' ? e.kind === 'word' : e.kind !== 'word')),
@@ -89,6 +93,7 @@ export function WordCollection({ view }: { view: View }) {
   const active = ids.filter((id) => checked.includes(id))
   return (
     <div className="collection">
+      {view === 'Saved' && <CollectionFilter group={group} set={setGroup} />}
       <div className="filters">
         <label className="search">
           <Search size={18} />
@@ -159,6 +164,9 @@ export function WordCollection({ view }: { view: View }) {
               <span className="level-tag">{e.level}</span>
             </span>
             <span>{due ? 'Reveal Japanese' : e.meaning[lang]}</span>
+            {view === 'Saved' && !!s.forms?.[e.id]?.some((f) => f !== e.base) && (
+              <small lang="ja">{s.forms[e.id].join(' · ')}</small>
+            )}
             {!browse && !due && (
               <small>
                 {easy ? 'Marked ' : view === 'Saved' ? 'Saved ' : 'Last explained '}
@@ -177,7 +185,7 @@ export function WordCollection({ view }: { view: View }) {
               Restore
             </button>
           ) : (
-            !due && <BookmarkButton entry={e} />
+            !due && <BookmarkButton wholeSense entry={e} />
           )}
         </div>
       ))}
@@ -189,20 +197,23 @@ export function WordCollection({ view }: { view: View }) {
       {items.length === 0 && (
         <div className="empty">
           {easy ? <Check size={32} /> : view === 'Saved' ? <Bookmark size={32} /> : <History size={32} />}
-          {all.length
-            ? 'No words match these filters.'
-            : easy
-              ? 'Words and phrases you mark Too easy will appear here.'
-              : view === 'Saved'
-                ? 'Use the bookmark next to a word to save it here.'
-                : due
-                  ? 'No reviews due. Your next words will appear as you read.'
-                  : 'Words you explain in the reader will appear here.'}
+          {filter && !filter.ids.length
+            ? 'Open an entry in All saved and choose Collections to add it here.'
+            : all.length
+              ? 'No words match these filters.'
+              : easy
+                ? 'Words and phrases you mark Too easy will appear here.'
+                : view === 'Saved'
+                  ? 'Use the bookmark next to a word to save it here.'
+                  : due
+                    ? 'No reviews due. Your next words will appear as you read.'
+                    : 'Words you explain in the reader will appear here.'}
         </div>
       )}
       {selected && (
         <Dialog title="Word details" close={() => select(undefined)} small>
           <Gloss entry={selected} lang={lang} />
+          <AddToCollection entry={selected} />
           <StudyPath entry={selected} lang={lang} />
           {browse && (
             <button
@@ -216,7 +227,7 @@ export function WordCollection({ view }: { view: View }) {
             </button>
           )}
           <div className="actions">
-            <BookmarkButton entry={selected} />
+            <BookmarkButton wholeSense entry={selected} />
             {due && (
               <button
                 className="primary"

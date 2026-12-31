@@ -1,3 +1,8 @@
+import { SelectionImmersion } from './immersion'
+import { control, el, explanation, position, saveButton, silence } from './cards'
+import { translator } from './translation'
+import { watchCaptions, type Frame } from './captions'
+import { partAt, type Caption } from '../src/media/captions'
 import { OverlayChecks, overlayModel } from '../src/ai/overlay'
 import type { CheckRequest } from './relay'
 import { recallOpportunities, rememberRejection, wasRejected, resetCorrections } from '../src/learning'
@@ -25,7 +30,14 @@ type Progress = {
   displayed: Set<string>
   hidden: Set<string>
 }
-type Block = Progress & { text: string; matches: Match[]; keys?: Map<Match, string> }
+type Block = Progress & {
+  text: string
+  matches: Match[]
+  keys?: Map<Match, string>
+  immersion?: SelectionImmersion
+  caption?: Caption
+  sessions?: Map<string, Unit>
+}
 type Journal = Progress & { chosen: Map<string, boolean>; sentences: Map<string, number> }
 type Token = {
   block: Block
@@ -35,22 +47,19 @@ type Token = {
   anchor?: { node: Text; offset: number }
 }
 
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', label = '') {
-  const element = document.createElement(tag)
-  element.className = cls
-  if (label) element.textContent = label
-  return element
-}
-function control(label: string, activity: () => void, cls = 'control') {
-  const button = el('button', cls, label)
-  button.type = 'button'
-  button.onclick = activity
-  return button
-}
 function unit(): Unit {
   return { explained: new Map(), seen: new Set() }
 }
+function session(block: Block, match: Match) {
+  if (block.caption && block.sessions) {
+    const key = partAt(block.caption, match.start).unit
+    if (!block.sessions.has(key)) block.sessions.set(key, unit())
+    return block.sessions.get(key)!
+  }
+  return block.unit
+}
 function sentence(token: Token) {
+  if (token.block.caption) return partAt(token.block.caption, token.match.start).sentence
   return token.block.id + '/' + token.match.sentence
 }
 function occurrence(block: Block, m: Match) {
@@ -65,6 +74,8 @@ function install() {
   let permission = false
   let ready = false
   let manual: Block | null = null
+  let captions: ReturnType<typeof watchCaptions>
+  let deferred: Block | undefined
   let panelTop = 0
   let cache = new WeakMap<Element, Journal>()
   let nodeIds = new WeakMap<Text, number>()
@@ -108,13 +119,14 @@ function install() {
     return (
       state &&
       ready &&
-      chrome.runtime?.id &&
+      !!chrome.runtime?.id &&
       (permission || isSelection) &&
       allowed(state, new URL(location.href), isSelection) &&
       !chrome.extension.inIncognitoContext &&
       !protectedPage()
     )
   }
+  const translate = translator(ui, () => state, prefs, eligible, message, dismiss)
   let requestId = 0
   let checkTimer: number
   let waitingToPaint = false
@@ -150,7 +162,7 @@ function install() {
     clearTimeout(checkTimer)
     checkTimer = window.setTimeout(() => {
       if (manual || !eligible(false)) return
-      if (active || pending || reveal || root.activeElement) {
+      if (active || pending || reveal || root.activeElement || translate.visible) {
         waitingToPaint = true
         return
       }
@@ -206,7 +218,13 @@ function install() {
     if (existing?.signature === signature()) return existing
     const b: Block = existing ?? { ...progress(unit()), text, matches: [] }
     b.signature = signature()
-    b.matches = sample(text, state.language, prefs(), state, { seed: String(b.id), rejected: b.rejected })
+    const prefix = b.caption ? (/^\s*(?:[-–—]\s*)?[^\n:：]{1,40}[:：]/.exec(text)?.[0].length ?? 0) : 0
+    b.matches = sample(text, state.language, prefs(), state, {
+      seed: String(b.id),
+      rejected: b.rejected,
+      range: [prefix, text.length],
+    })
+    if (b.caption && b.matches.length) b.unit = session(b, b.matches[0])
     b.originals.clear()
     b.recall.clear()
     const recall = recallOpportunities(b.matches, state, String(b.id))
@@ -318,6 +336,8 @@ function install() {
     toastTimer = window.setTimeout(() => toast.remove(), 6500)
   }
   function dismiss() {
+    translate.close()
+    silence()
     clearTimeout(previewTimer)
     clearTimeout(lookupTimer)
     lookupTimer = 0
@@ -325,6 +345,14 @@ function install() {
     pinned = previewLogged = false
     active = pending = undefined
     card.remove()
+    card.replaceChildren()
+    if (captions && deferred)
+      queueMicrotask(() => {
+        if (!captions || !deferred || pinned || !captions.valid()) return
+        manual = deferred
+        deferred = undefined
+        render()
+      })
     resumeChecks()
   }
   function updateCount() {
@@ -334,6 +362,7 @@ function install() {
   function valid(token: Token) {
     return (
       eligible() &&
+      (!captions || captions.valid()) &&
       token.button.isConnected &&
       !state.easy[token.match.entry.id] &&
       (!token.anchor ||
@@ -349,7 +378,7 @@ function install() {
   }
   async function explain(token: Token) {
     if (!valid(token)) return
-    const { unit } = token.block
+    const unit = session(token.block, token.match)
     const id = token.match.entry.id
     const key = sentence(token)
     const entries = unit.explained.get(key) || new Set<string>()
@@ -371,7 +400,7 @@ function install() {
   async function mark(token: Token) {
     if (!valid(token)) return
     const { id, ja, base } = token.match.entry
-    const { unit } = token.block
+    const unit = session(token.block, token.match)
     const sets = [...unit.explained.values()].filter((s) => s.has(id))
     const blocks = tokens.filter((t) => t.match.entry.id === id).map((t) => t.block)
     try {
@@ -385,7 +414,10 @@ function install() {
           const next = await change({ type: 'undo', id, date })
           if (!next.easy[id]) {
             sets.forEach((set) => set.add(id))
-            blocks.forEach((block) => block.hidden.delete(id))
+            blocks.forEach((block) => {
+              block.hidden.delete(id)
+              block.immersion?.mode.restore(rejectionKey(token.match.target ?? token.match))
+            })
             await load()
           }
           updateCount()
@@ -399,8 +431,9 @@ function install() {
     }
   }
   function reject(token: Token) {
-    token.block.rejected.add(occurrence(token.block, token.match))
-    rememberRejection(token.block.text, token.match, state.language)
+    const target = token.match.target ?? token.match
+    token.block.rejected.add(occurrence(token.block, target))
+    rememberRejection(token.block.text, target, state.language)
     render()
     message('Original restored for this passage.')
   }
@@ -408,6 +441,7 @@ function install() {
     if (!valid(token)) return
     const alreadyLogged = active === token && previewLogged
     dismiss()
+    previewLogged = alreadyLogged
     active = token
     pinned = mode !== 'preview'
     const entry = token.match.entry
@@ -425,18 +459,21 @@ function install() {
     card.replaceChildren()
     card.classList.toggle('strip', mode === 'actions')
     if (mode !== 'actions') {
-      const term = el('div', 'term')
-      term.lang = 'ja'
-      term.append(el('h2', '', entry.ja), el('span', '', entry.kana), el('span', 'level', entry.level))
-      card.append(
-        term,
-        el('p', 'meaning', entry.meaning[lang]),
-        el('p', '', entry.note[lang]),
-        el('p', '', entry.example),
-        ...(entry.exampleCredit ? [el('small', '', entry.exampleCredit)] : []),
-      )
+      if (token.match.full) {
+        const original = el('p', 'full-example', token.match.full)
+        original.lang = 'ja'
+        card.append(original)
+      }
+      explanation(card, entry, lang, () => active === token && valid(token), token.block.text)
     }
     if (mode !== 'explain') tools.append(control('Explain', () => show(token, 'explain', true)))
+    token.block.immersion?.action(
+      tools,
+      token.match,
+      (m) => valid(token) && available(token.block, m),
+      render,
+    )
+    tools.append(saveButton(entry, state, () => active === token && valid(token), message))
     tools.append(control('Doesn’t fit here', () => reject(token)))
     tools.append(
       control('Too easy', () => mark(token)),
@@ -444,11 +481,7 @@ function install() {
     )
     card.append(tools)
     ui.append(card)
-    const rect = token.button.getBoundingClientRect()
-    card.style.left = Math.max(8, Math.min(innerWidth - card.offsetWidth - 8, rect.left)) + 'px'
-    const under = rect.bottom + 6
-    const above = rect.top - card.offsetHeight - 6
-    card.style.top = Math.max(8, under + card.offsetHeight <= innerHeight - 8 ? under : above) + 'px'
+    position(card, token.button.getBoundingClientRect())
     if (mode === 'preview') {
       previewStart = performance.now()
       resumePreview()
@@ -498,18 +531,26 @@ function install() {
   card.onpointerleave = leave
   function paint(token: Token) {
     const { button, match, block, source } = token
-    const original = reveal || block.originals.has(occurrence(block, match))
+    const original =
+      reveal ||
+      (match.full
+        ? block.immersion?.mode.revealed.has(match.start)
+        : block.originals.has(occurrence(block, match)))
     button.classList.toggle('source', original)
-    button.textContent = original ? source : match.entry.ja
+    button.textContent = original ? source : (match.full ?? match.entry.ja)
     button.lang = original ? (state.language === 'en' ? 'en' : 'zh-Hant') : 'ja'
     button.setAttribute('aria-label', button.textContent + ' · Toggle and show actions')
   }
   function toggle(token: Token) {
     if (!valid(token) || reveal) return
-    const originals = token.block.originals
-    const key = occurrence(token.block, token.match)
-    if (originals.has(key)) originals.delete(key)
-    else originals.add(key)
+    if (token.match.full && token.block.immersion) {
+      const { revealed } = token.block.immersion.mode
+      if (!revealed.delete(token.match.start)) revealed.add(token.match.start)
+    } else {
+      const originals = token.block.originals
+      const key = occurrence(token.block, token.match)
+      if (!originals.delete(key)) originals.add(key)
+    }
     paint(token)
     show(token, 'actions')
   }
@@ -532,6 +573,10 @@ function install() {
     }
     button.onpointerleave = leave
     paint(token)
+    if (match.full && block.immersion) {
+      block.immersion.appeared.add(match.start)
+      block.immersion.mode.visit(match.start, true)
+    }
     block.displayed.add(occurrence(block, match))
     return button
   }
@@ -562,8 +607,60 @@ function install() {
       !block.hidden.has(match.entry.id) &&
       !block.rejected.has(occurrence(block, match)) &&
       !wasRejected(block.text, match, state.language) &&
-      (limit === null || count(block.unit) < limit || block.displayed.has(occurrence(block, match)))
+      (limit === null ||
+        count(session(block, match)) < limit ||
+        block.displayed.has(occurrence(block, match)))
     )
+  }
+  function closePanel() {
+    captions?.stop()
+    captions = deferred = undefined
+    manual = null
+    panelTop = 0
+  }
+  function startCaptions() {
+    closePanel()
+    const blocks = new WeakMap<Frame, Block>()
+    const sessions = new Map<string, Unit>()
+    const empty = manualBlock('')
+    manual = empty
+    function update(frame?: Frame, interrupt = false) {
+      let block = empty
+      if (frame) {
+        block = blocks.get(frame) ?? {
+          ...progress(unit()),
+          text: frame.text,
+          signature: '',
+          matches: [],
+          caption: frame.caption,
+          sessions,
+        }
+        blocks.set(frame, block)
+      }
+      // The host remains in control. While the reader examines a word, freeze
+      // the panel only. A seek or track change invalidates even a pinned cue.
+      if (pinned && !interrupt) deferred = block
+      else {
+        deferred = undefined
+        manual = block
+        panelTop = 0
+        render()
+      }
+    }
+    captions = watchCaptions(
+      () => eligible(true),
+      update,
+      () => {
+        closePanel()
+        render()
+      },
+    )
+    if (!captions) {
+      closePanel()
+      return false
+    }
+    captions.refresh()
+    return true
   }
   function panel(block: Block, top: number) {
     const wrap = el('section', 'reader box')
@@ -571,25 +668,44 @@ function install() {
     const close = control(
       '×',
       () => {
-        manual = null
+        closePanel()
         render()
       },
       'close',
     )
     close.setAttribute('aria-label', 'Close reader')
-    header.append(el('strong', '', 'Yomu'), revealControl(), close)
+    header.append(el('strong', '', captions ? 'Captions' : 'Yomu'), revealControl(), close)
+    wrap.append(header)
     const body = el('p')
+    if (!captions && block.immersion?.language !== state.language)
+      block.immersion = new SelectionImmersion(block.text, state.language)
+    const profile = prefs()
+    const matches =
+      block.immersion?.choose(
+        { ...state, prefs: profile },
+        block.matches,
+        block.rejected,
+        () => profile.limit !== null && count(block.unit) >= profile.limit,
+      ) ?? block.matches
+    const tracker = block.immersion?.track(body, block.text, matches)
+    const plain = tracker?.plain ?? ((from: number, to: number) => body.append(block.text.slice(from, to)))
+    block.immersion?.controls(wrap, () => {
+      render()
+      content.querySelector<HTMLSelectElement>('.immersion select')?.focus({ preventScroll: true })
+    })
     let offset = 0
     const upcoming = new Map<HTMLSpanElement, Match>()
-    for (const match of block.matches) {
+    for (const match of matches) {
       if (!available(block, match)) continue
       const source = el('span', '', block.text.slice(match.start, match.end))
-      body.append(block.text.slice(offset, match.start), source)
+      plain(offset, match.start)
+      body.append(source)
       upcoming.set(source, match)
       offset = match.end
     }
     function advance() {
       const view = body.getBoundingClientRect()
+      tracker?.advance(view)
       for (const [source, match] of upcoming) {
         const rect = source.getBoundingClientRect()
         if (rect.bottom < view.top || rect.top > view.bottom || !available(block, match)) continue
@@ -597,7 +713,7 @@ function install() {
         upcoming.delete(source)
       }
     }
-    body.append(block.text.slice(offset))
+    plain(offset, block.text.length)
     body.onscroll = () => {
       if (!body.isConnected) return
       panelTop = body.scrollTop
@@ -617,12 +733,16 @@ function install() {
       event.clipboardData.setData('text/plain', single?.dataset.source ?? fragment.textContent ?? '')
       event.preventDefault()
     }
-    wrap.append(header, body, counter)
+    wrap.append(body, counter)
     content.append(wrap)
     body.scrollTop = top
     updateCount()
     advance()
-    if (!tokens.length && !upcoming.size) counter.textContent = 'No eligible expressions for these settings.'
+    if (!tokens.length && !upcoming.size)
+      counter.textContent =
+        captions && !block.text
+          ? 'Waiting for the next caption…'
+          : 'No eligible expressions for these settings.'
   }
   function overlay() {
     const model = overlayModel(state, batteryLow)
@@ -679,8 +799,7 @@ function install() {
     clearTimeout(toastTimer)
     reset()
     reveal = false
-    manual = null
-    panelTop = 0
+    closePanel()
     toast.remove()
     toast.replaceChildren()
     cache = new WeakMap()
@@ -691,9 +810,10 @@ function install() {
   }
   function render() {
     reset()
+    if (captions && !captions.valid()) closePanel()
     if (!eligible()) {
       cancelChecks(true)
-      if (!document.hidden) manual = null
+      if (!document.hidden) closePanel()
       host.remove()
       return
     }
@@ -710,6 +830,7 @@ function install() {
       reload()
       return
     }
+    if (captions && !captions.valid()) closePanel()
     if (manual && eligible() && content.firstChild) return
     cancelChecks()
     if (document.hidden) {
@@ -737,10 +858,26 @@ function install() {
       )
     })
   }
+  document.addEventListener('selectionchange', () => {
+    if (translate.visible) {
+      if (translate.valid) return
+      translate.close()
+    }
+    const selection = document.getSelection()
+    if (!manual && eligible(false) && selection?.rangeCount && !selection.isCollapsed && host.isConnected)
+      translate.open(false)
+  })
   document.addEventListener(
     'pointermove',
     (event) => {
-      if (event.pointerType !== 'mouse' || manual || pinned || event.composedPath().includes(host)) return
+      if (
+        event.pointerType !== 'mouse' ||
+        manual ||
+        translate.visible ||
+        pinned ||
+        event.composedPath().includes(host)
+      )
+        return
       const token = !event.buttons && hit(event)
       if (token) enter(token)
       else if (active || pending) leave()
@@ -765,13 +902,14 @@ function install() {
   window.addEventListener(
     'keydown',
     (event) => {
-      if (!event.isTrusted || event.repeat || (!tokens.length && !manual)) return
+      if (!event.isTrusted || event.repeat || (!tokens.length && !manual && !translate.visible)) return
       if (event.key === 'Escape') {
+        if (translate.visible) return translate.back()
         const token = active
         dismiss()
         if (token) token.button.focus({ preventScroll: true })
         else if (manual) {
-          manual = null
+          closePanel()
           render()
         }
       } else if (
@@ -876,7 +1014,7 @@ function install() {
     })
     .catch(() => {})
   let generation = 0
-  async function load(selection = false) {
+  async function load(selection = false, direct = false, video = false) {
     const ticket = ++generation
     const origin = location.href
     ready = false
@@ -890,7 +1028,7 @@ function install() {
     )
       cancelChecks(true)
     const erased = state && state.eraseRevision !== next.eraseRevision
-    const selectionText = erased && currentUrl === origin ? manual?.text : undefined
+    const selectionText = !captions && erased && currentUrl === origin ? manual?.text : undefined
     if (
       erased ||
       currentUrl !== location.href ||
@@ -903,24 +1041,37 @@ function install() {
     state = next
     ready = true
     if (selectionText && origin === location.href && eligible(true)) manual = manualBlock(selectionText)
-    if (selection && origin !== location.href) {
+    if ((selection || direct || video) && origin !== location.href) {
       render()
       return { error: 'Page changed. Select the text again.' }
     }
-    if (selection) {
+    if (selection || direct || video) {
       if (!eligible(true)) {
         render()
         return { error: 'Reading is disabled on this page.' }
       }
-      const text = selectedText()
-      if (!text.trim()) return { error: 'Select ordinary page text outside forms and private areas first.' }
-      panelTop = 0
-      manual = manualBlock(text)
+      if (selection) {
+        const text = selectedText()
+        if (!text.trim()) return { error: 'Select ordinary page text outside forms and private areas first.' }
+        closePanel()
+        manual = manualBlock(text)
+      } else if (video && !startCaptions()) {
+        render()
+        return { error: 'Show captions on one visible, unprotected video first.' }
+      }
     }
     clearTimeout(debounce)
     observer.disconnect()
     render()
-    if (manual || (permission && allowed(state, new URL(location.href), false))) {
+    if (direct) {
+      theme()
+      if (!host.isConnected) document.documentElement.append(host)
+      if (!translate.open(true)) {
+        if (!eligible()) host.remove()
+        return { error: 'Select a visible word or short phrase outside forms and private areas first.' }
+      }
+    }
+    if (direct || manual || (permission && allowed(state, new URL(location.href), false))) {
       observer.observe(document.documentElement, {
         childList: true,
         characterData: true,
@@ -959,9 +1110,9 @@ function install() {
   function reload() {
     void load().catch(disconnected)
   }
-  chrome.runtime.onMessage.addListener(({ manual }, sender, reply) => {
+  chrome.runtime.onMessage.addListener(({ manual, translate, captions }, sender, reply) => {
     if (sender.id !== chrome.runtime.id) return false
-    load(manual).then(reply, () => {
+    load(manual, translate, captions).then(reply, () => {
       disconnected()
       reply({ error: 'Could not read this page.' })
     })
@@ -972,7 +1123,14 @@ function install() {
     const { oldValue: old, newValue: next } = (changes[key] ?? {}) as { oldValue?: State; newValue?: State }
     if (!changes.grantChanged && next && ready) {
       // History-only changes must not disturb the current explanation or preview.
-      const stable = (value: State) => JSON.stringify({ ...value, history: undefined, saved: undefined })
+      const stable = (value: State) =>
+        JSON.stringify({
+          ...value,
+          history: undefined,
+          saved: undefined,
+          forms: undefined,
+          collections: undefined,
+        })
       const normalized = normalizeState(next)
       if (stable(normalizeState(old)) === stable(normalized)) {
         state = normalized

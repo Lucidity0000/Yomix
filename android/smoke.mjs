@@ -185,6 +185,9 @@ async function fixture(network) {
     profile: { language: 'Traditional Chinese', register: 'Neutral', density: '30%', kinds: 'Expressions' },
   })
   assert.ok(localized.matches.some((m) => m.ja === '間に合った' && m.meaning.includes('趕上')))
+  const station = localized.matches.find((m) => m.ja === '間に合った')
+  assert.match(station.comparison.clue, /月台/)
+  assert.equal(station.comparison.forms[1].meaning, '追上了前面的人')
   const wordsOnly = await run('plan', { rows, profile: { kinds: 'Words' } })
   assert.ok(!wordsOnly.matches.some((m) => m.ja === '間に合った'))
   const first = await run('plan', { rows })
@@ -208,11 +211,20 @@ async function fixture(network) {
   assert.equal(failed.storageError, true)
   assert.equal((await run('toggle', { token })).original, true)
   assert.equal((await run('toggle', { token })).original, false)
+  assert.equal((await run('save', { token })).ok, true)
+  assert.deepEqual(
+    await engine.evaluate(() => JSON.parse(localStorage.getItem('yomu-v1')).forms['in-time']),
+    ['間に合った'],
+  )
+  assert.equal((await run('speed', { token, speed: 5 })).ok, false)
+  assert.equal((await run('speed', { token, speed: 0.75 })).ok, true)
   assert.equal(
     await engine.evaluate(() => JSON.parse(localStorage.getItem('yomu-v1') ?? '{}')?.history?.['in-time']),
     undefined,
   )
-  assert.equal((await run('explain', { token })).count, 1)
+  const explained = await run('explain', { token })
+  assert.equal(explained.count, 1)
+  assert.equal(explained.speed, 0.75)
   assert.equal((await run('explain', { token })).count, 1)
   assert.equal((await run('master', { token })).ok, true)
   const state = () => page.evaluate(() => JSON.parse(localStorage.getItem('yomu-v1')))

@@ -1,0 +1,113 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { initialState as s, type Learning } from '../src/types'
+import { manualMatches, contrast } from '../src/extras'
+import { saveForm, membership, unsave } from '../src/phrasebook'
+import { encodeBackup, decodeBackup, mergeBackup } from '../src/vocabularyTransfer'
+import { Immersion } from '../src/immersion'
+import { Sections } from '../src/sections'
+import { sample } from '../src/engine'
+const past = manualMatches('趕上了', 'zh')[0]
+const base = manualMatches('make it in time', 'en')[0]
+
+test('offline manual senses are exact, inflected and independent of automatic preferences', () => {
+  assert.deepEqual(
+    manualMatches('  BANK ', 'en')
+      .map((e) => e.ja)
+      .sort(),
+    ['川岸', '銀行'].sort(),
+  )
+  assert.equal(manualMatches('開冷氣', 'zh')[0].ja, 'エアコンをつける')
+  assert.deepEqual(manualMatches('nonsensicaltext', 'en'), [])
+  assert.equal(past.id, base.id)
+  const en = contrast(past, 'en', 'I ran all the way to the platform.')!
+  const zh = contrast(past, 'zh', '我一路跑到月台。')!
+  assert.match(en.clue, /before the train left/)
+  assert.match(zh.clue, /月台/)
+  assert.equal(zh.forms[1].meaning, '追上了前面的人')
+  assert.deepEqual(
+    en.forms.map((f) => f.example),
+    zh.forms.map((f) => f.example),
+  )
+  assert.equal(manualMatches('沒趕上', 'zh')[0].id, past.id)
+  assert.equal(contrast(base, 'en'), undefined)
+  assert.equal(contrast({ ...past, id: 'different' }, 'en'), undefined)
+})
+
+test('phrasebook preserves distinct forms, validates memberships and merges old backups idempotently', () => {
+  const original: Learning = {
+    ...s,
+    collections: { a: { name: 'Travel', ids: [] }, b: { name: 'Daily', ids: [] } },
+    easy: { [past.id]: { date: 20, ja: past.ja } },
+  }
+  const first = { ...original, ...saveForm(original, past, 'a') }
+  const second = { ...first, ...saveForm(first, base, 'b') }
+  const saved = decodeBackup(encodeBackup(second))
+  assert.deepEqual(saved.forms?.[past.id], ['間に合った', '間に合う'])
+  assert.deepEqual(Object.keys(saved.saved), [past.id])
+  assert.deepEqual(mergeBackup(saved, saved), saved)
+  assert.deepEqual(mergeBackup(saved, decodeBackup(encodeBackup(s))), saved)
+  const remove = membership(saved, past, 'a')
+  assert.deepEqual(remove.collections?.a.ids, [])
+  assert.deepEqual(remove.collections?.b.ids, [past.id])
+  const clear = unsave(saved, past.id)
+  assert.deepEqual(clear.forms, {})
+  assert.deepEqual(clear.collections.b.ids, [])
+  assert.deepEqual(saved.easy, original.easy)
+  for (const patch of [
+    { forms: { [past.id]: ['untrusted text'] } },
+    { collections: { a: { name: 'Travel', ids: ['unknown'] } } },
+    { collections: { constructor: { name: 'bad', ids: [] } } },
+  ])
+    assert.throws(() => decodeBackup(JSON.stringify({ ...JSON.parse(encodeBackup(saved)), ...patch })))
+})
+
+test('immersion requires a complete verified sentence with a permitted target and exact polarity', () => {
+  const text = 'I made it in time for the train.'
+  const plan = new Immersion(text, 'en')
+  const eligible = plan.eligible(s, new Set())
+  assert.equal(eligible.length, 1)
+  assert.equal(eligible[0].full, '電車に間に合った。')
+  const mixed = sample(text, 'en', s.prefs, s)
+  const progress = new Sections(text, false)
+  const show = () => plan.apply(mixed, eligible, progress, new Set(), 1)
+  assert.deepEqual(show(), mixed)
+  plan.trial = 0
+  assert.equal(show()[0].full, eligible[0].full)
+  progress.explain(show()[0])
+  progress.explain(mixed[0])
+  assert.equal(progress.count, 1)
+  assert.deepEqual(show(), mixed)
+  plan.setFrequency(0)
+  assert.deepEqual(show(), mixed)
+  assert.equal(
+    new Immersion('I did not make it in time for the train.', 'en').eligible(s, new Set()).length,
+    0,
+  )
+  assert.equal(plan.eligible({ ...s, prefs: { ...s.prefs, min: 'N5', max: 'N5' } }, new Set()).length, 0)
+  assert.equal(plan.eligible({ ...s, paused: true }, new Set()).length, 0)
+  assert.equal(plan.eligible({ ...s, easy: { [past.id]: { date: 1, ja: past.ja } } }, new Set()).length, 0)
+  assert.equal(plan.eligible(s, new Set()).length, 0)
+  assert.equal(new Immersion('我趕上了電車。', 'zh').eligible(s, new Set())[0].full, eligible[0].full)
+})
+
+test('sentence frequency is independent from density and only changes upcoming choices', () => {
+  const text = 'I made it in time for the train. '.repeat(20)
+  const plan = new Immersion(text, 'en')
+  const eligible = plan.eligible(s, new Set())
+  const progress = new Sections(text, false)
+  const show = () => plan.apply([], eligible, progress, new Set(), null)
+  for (const [rate, n] of [
+    [10, 2],
+    [25, 5],
+    [50, 10],
+  ] as const) {
+    plan.setFrequency(rate)
+    assert.equal(show().length, n)
+  }
+  plan.visit(eligible[2].start, true)
+  plan.visit(eligible[4].start, false)
+  plan.setFrequency(25)
+  assert.ok(show().includes(eligible[2]))
+  assert.ok(!show().includes(eligible[4]))
+})

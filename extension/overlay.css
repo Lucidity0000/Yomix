@@ -217,3 +217,121 @@ button:focus-visible {
   font-size: 14px;
   min-width: max-content;
 }
+.card {
+  width: min(390px, calc(100vw - 16px));
+  overflow-wrap: anywhere;
+  font-size: max(15px, calc(var(--size) * 0.8));
+}
+.card p {
+  font-size: inherit;
+}
+.card h2 {
+  font-size: max(21px, calc(var(--size) * 1.1));
+}
+.playback,
+.example,
+.selection-title,
+.save-control {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.example {
+  padding-block: 8px;
+  justify-content: space-between;
+}
+.example p {
+  flex: 1 0 60%;
+  margin: 0;
+}
+.playback,
+.contrast {
+  margin-top: 10px;
+}
+.contrast {
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+.contrast summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-weight: 600;
+}
+.contrast div {
+  border-left: 2px solid var(--border);
+  padding-left: 10px;
+  margin-top: 12px;
+}
+.contrast div:first-of-type {
+  border-color: var(--accent);
+}
+.contrast p {
+  margin: 2px 0;
+}
+.selection-title {
+  justify-content: space-between;
+  white-space: pre-wrap;
+}
+.sense {
+  padding-block: 12px 4px;
+}
+.sense + .sense {
+  border-top: 1px solid var(--border);
+  margin-top: 8px;
+}
+.voice-status {
+  display: block;
+  color: var(--sub);
+  margin-top: 6px;
+}
+.voice-status:empty {
+  display: none;
+}
+.card select {
+  border: 1px solid var(--border);
+  color: var(--ink);
+  background: var(--paper);
+  border-radius: 8px;
+  padding: 7px 6px;
+  max-width: min(13em, 55vw);
+}
+.card .control,
+.card select {
+  font-size: max(13px, calc(var(--size) * 0.68));
+  min-height: 36px;
+}
+.control:disabled {
+  cursor: default;
+  color: var(--sub);
+  opacity: 0.7;
+}
+.immersion {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  color: var(--sub);
+  font-size: max(13px, calc(var(--size) * 0.7));
+}
+.immersion select {
+  font: inherit;
+  color: var(--ink);
+  background: var(--paper);
+  padding: 6px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  max-width: 100%;
+}
+.boundary {
+  display: inline-block;
+  width: 0;
+  height: 1em;
+  pointer-events: none;
+}
+.card p.full-example {
+  margin: 0 0 12px;
+  font-size: var(--size);
+  color: var(--accent);
+}

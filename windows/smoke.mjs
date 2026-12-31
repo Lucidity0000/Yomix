@@ -164,7 +164,55 @@ try {
   })
   assert(zh.words.some((w) => w.ja === '間に合った'))
   assert.equal((await state()).language, 'en')
+  const timing = zh.words.find((w) => w.ja === '間に合った')
+  assert.equal(timing.contrast.forms.length, 3)
+  assert.equal(timing.contrast.forms[1].meaning, '追上了前面的人')
+  const tool = (command) =>
+    ask({ type: 'action', unit: 'profile-1', key: timing.key, command, text: 'Never speak this source.' })
+  assert.ok((await tool('save')).error)
   await acknowledge('profile-1', zh)
+  const originalCount = (await state()).history
+  await page.evaluate(() => {
+    const local = { lang: 'ja-JP', localService: true }
+    const cloud = { lang: 'ja-JP', localService: false }
+    const calls = (window.audio = [])
+    Object.defineProperty(window, 'speechSynthesis', {
+      value: {
+        getVoices: () => (window.offlineVoice ? [cloud, local] : [cloud]),
+        speak(item) {
+          calls.push([item.text, item.rate, item.voice === local])
+        },
+        cancel() {
+          calls.push('stop')
+        },
+      },
+    })
+    Object.defineProperty(window, 'SpeechSynthesisUtterance', {
+      value: class {
+        constructor(text) {
+          this.text = text
+        }
+      },
+    })
+  })
+  assert.match((await tool('listen')).error, /Japanese voice/)
+  await page.evaluate(() => {
+    window.offlineVoice = true
+  })
+  assert.equal((await tool('slow')).speed, 0.75)
+  await tool('listen')
+  await tool('example')
+  await page.evaluate(() => window.deliver({ type: 'silence' }))
+  assert.deepEqual(await page.evaluate(() => window.audio), [
+    ['まにあった', 0.75, true],
+    'stop',
+    [timing.example, 0.75, true],
+    'stop',
+  ])
+  await tool('save')
+  await tool('save')
+  assert.deepEqual((await state()).forms['in-time'], ['間に合った'])
+  assert.deepEqual((await state()).history, originalCount)
   const saved = await state()
   await page.evaluate(() => {
     Storage.prototype.setItem = () => {
@@ -185,7 +233,7 @@ try {
   await verifyJobs(page, ask, change, acknowledge)
   assert.deepEqual(errors, [])
   console.log(
-    'PASS — desktop bridge, app picker, Chinese selection, profiles, stale placements, per-paragraph caps, undo, correction, erasure, revocation, pause, resume and offline behavior',
+    'PASS — desktop bridge, app picker, Chinese selection, local speech, comparisons, saved forms, profiles, stale placements, per-paragraph caps, undo, correction, erasure, revocation, pause, resume and offline behavior',
   )
 } finally {
   await browser.close()

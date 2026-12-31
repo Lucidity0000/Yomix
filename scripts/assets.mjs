@@ -25,3 +25,6 @@ await writeFile(
   languageCodes + core + '\n;self.TesseractCore=TesseractCore;\n' + worker,
 )
 await copyFile(root + '@wllama/wllama/esm/wasm/wllama.wasm', 'public/wasm/wllama.wasm')
+// Keep PDF parsing out of the main bundle and use a local, version-matched worker.
+for (const name of ['pdf', 'pdf.worker'])
+  await copyFile(root + 'pdfjs-dist/legacy/build/' + name + '.min.mjs', 'public/ocr/' + name + '.js')

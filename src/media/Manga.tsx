@@ -1,0 +1,440 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { PointerEvent } from 'react'
+import { ArrowDown, ArrowUp, BoxSelect, RotateCw, ScanText, Trash2, ZoomIn, ZoomOut } from 'lucide-react'
+import { useScan } from '../Ocr'
+import { Passage } from '../Passage'
+import type { Unit } from '../session'
+import { useData } from '../store'
+import { ReadingSession } from './units'
+import { Count, PickFile, Start, type ViewProps } from './common'
+import { crop, detect, rotateBox, styleFor, type Box } from './bubbles'
+
+type Bubble = { id: number; box: Box; text: string }
+
+export function Manga(props: ViewProps) {
+  const [file, choose] = useState<File>()
+  const [image, set] = useState<{ file: File; bitmap: ImageBitmap; boxes: Box[] }>()
+  const [error, fail] = useState('')
+  useEffect(() => {
+    if (!file) return
+    let closed = false,
+      bitmap: ImageBitmap | undefined
+    async function load(file: File) {
+      try {
+        if (file.size > 24 * 1024 * 1024 || !/^(image\/(png|jpeg|bmp|webp))?$/.test(file.type))
+          throw new Error()
+        bitmap = await createImageBitmap(file)
+        if (closed || bitmap.width * bitmap.height > 32_000_000) {
+          bitmap.close()
+          throw new Error()
+        }
+        set({ file, bitmap, boxes: detect(bitmap) })
+      } catch {
+        if (!closed) fail('Choose a readable PNG, JPEG, WebP or BMP under 24 MB and 32 megapixels.')
+      }
+    }
+    void load(file)
+    return () => {
+      closed = true
+      bitmap?.close()
+    }
+  }, [file])
+  const open = (
+    <PickFile
+      label={file ? 'Change image' : 'Open image'}
+      accept="image/png,image/jpeg,image/webp,image/bmp"
+      secondary={!!file}
+      choose={(f) => {
+        set(undefined)
+        fail('')
+        choose(f)
+      }}
+    />
+  )
+  if (!file)
+    return (
+      <Start
+        title="Read a manga page"
+        description="Open an image and select a speech bubble. Review the recognized text before adding Japanese to the artwork."
+      >
+        {open}
+      </Start>
+    )
+  return (
+    <>
+      <div className="between wrap">
+        <b className="media-file">{file.name}</b>
+        {open}
+      </div>
+      {error ? (
+        <p role="alert">{error}</p>
+      ) : image?.file === file ? (
+        <Board {...props} bitmap={image.bitmap} boxes={image.boxes} />
+      ) : (
+        <p role="status">Finding speech bubbles…</p>
+      )}
+    </>
+  )
+}
+
+function Board({ bitmap, boxes, lang, reveal }: ViewProps & { bitmap: ImageBitmap; boxes: Box[] }) {
+  const [bubbles, set] = useState<Bubble[]>(() => boxes.map((box, i) => ({ id: i + 1, box, text: '' })))
+  const [selected, select] = useState<number | undefined>(bubbles[0]?.id)
+  const [zoom, scale] = useState(1)
+  const [rotation, rotate] = useState(0)
+  const [drawing, draw] = useState(!boxes.length)
+  const [draft, preview] = useState<Box>()
+  const [linked, link] = useState<Set<number>>(new Set())
+  const next = useRef(boxes.length + 1)
+  const start = useRef<{ x: number; y: number } | undefined>(undefined)
+  const stage = useRef<HTMLCanvasElement>(null)
+  const session = useMemo(() => new ReadingSession(), [lang])
+  const current = bubbles.find((b) => b.id === selected)
+  const index = bubbles.findIndex((b) => b.id === selected)
+  const unitFor = (b: Bubble) => session.run(b.text, lang, 'bubble-' + b.id, 'manga')
+  useLayoutEffect(() => {
+    const c = stage.current!
+    const { width, height } = bitmap
+    c.width = rotation % 2 ? height : width
+    c.height = rotation % 2 ? width : height
+    const ctx = c.getContext('2d')!
+    ctx.translate(c.width / 2, c.height / 2)
+    ctx.rotate((rotation * Math.PI) / 2)
+    ctx.drawImage(bitmap, -width / 2, -height / 2)
+  }, [rotation, bitmap])
+  function point(e: PointerEvent) {
+    const rect = e.currentTarget.getBoundingClientRect()
+    const clip = (n: number) => Math.min(1, Math.max(0, n))
+    return { x: clip((e.clientX - rect.left) / rect.width), y: clip((e.clientY - rect.top) / rect.height) }
+  }
+  function rectangle(e: PointerEvent) {
+    const { x, y } = point(e),
+      a = start.current!
+    return { x: Math.min(x, a.x), y: Math.min(y, a.y), w: Math.abs(x - a.x), h: Math.abs(y - a.y) }
+  }
+  function add(box: Box) {
+    const id = next.current++
+    set((prev) => [...prev, { box, id, text: '' }])
+    select(id)
+    draw(false)
+  }
+  function move(dir: number) {
+    const ordered = [...bubbles]
+    ordered.splice(index + dir, 0, ...ordered.splice(index, 1))
+    set(ordered)
+  }
+  return (
+    <>
+      <div className="between wrap">
+        <div className="inline wrap">
+          <button className="outline" aria-pressed={drawing} onClick={() => draw(!drawing)}>
+            <BoxSelect size={18} />
+            Select region
+          </button>
+          <button
+            className="icon"
+            aria-label="Zoom out"
+            disabled={zoom <= 0.5}
+            onClick={() => scale(zoom - 0.25)}
+          >
+            <ZoomOut size={19} />
+          </button>
+          <small>{zoom * 100}%</small>
+          <button
+            className="icon"
+            aria-label="Zoom in"
+            disabled={zoom >= 4}
+            onClick={() => scale(zoom + 0.25)}
+          >
+            <ZoomIn size={19} />
+          </button>
+          <button className="icon" aria-label="Rotate page" onClick={() => rotate((rotation + 1) % 4)}>
+            <RotateCw size={19} />
+          </button>
+        </div>
+        <Count count={session.getSection('manga').count} />
+      </div>
+      {drawing && (
+        <div className="between wrap">
+          <small>Drag over a bubble or start with the whole image and adjust its edges.</small>
+          <button className="link" onClick={() => add({ x: 0, y: 0, w: 1, h: 1 })}>
+            Select whole image
+          </button>
+        </div>
+      )}
+      <div className="manga-layout">
+        <div className="manga-scroll" tabIndex={0} aria-label="Manga artwork">
+          <div className="manga-image" style={{ width: zoom * 100 + '%' }}>
+            <canvas ref={stage} aria-label="Original manga page" />
+            {bubbles.map((b, i) => (
+              <Layer
+                key={b.id + '-' + lang}
+                bubble={b}
+                number={i + 1}
+                reveal={reveal}
+                selected={b.id === selected}
+                box={rotateBox(b.box, rotation)}
+                choose={() => select(b.id)}
+                unit={b.text ? unitFor(b) : undefined}
+                onLinked={(value) =>
+                  link((prev) => {
+                    if (prev.has(b.id) === value) return prev
+                    const copy = new Set(prev)
+                    if (value) copy.add(b.id)
+                    else copy.delete(b.id)
+                    return copy
+                  })
+                }
+              />
+            ))}
+            {drawing && (
+              <div
+                className="manga-draw"
+                onPointerDown={(e) => {
+                  if (!e.isPrimary) return
+                  e.currentTarget.setPointerCapture(e.pointerId)
+                  start.current = point(e)
+                }}
+                onPointerMove={(e) => {
+                  if (start.current && e.isPrimary) preview(rectangle(e))
+                }}
+                onPointerCancel={() => {
+                  start.current = undefined
+                  preview(undefined)
+                }}
+                onPointerUp={(e) => {
+                  if (!start.current || !e.isPrimary) return
+                  const rect = rectangle(e)
+                  if (rect.w > 0.008 && rect.h > 0.008) add(rotateBox(rect, -rotation))
+                  start.current = undefined
+                  preview(undefined)
+                }}
+              >
+                {draft && <span style={styleFor(draft)} />}
+              </div>
+            )}
+          </div>
+        </div>
+        <div className="stack manga-edit">
+          {current ? (
+            <>
+              <div className="between wrap">
+                <select
+                  aria-label="Selected bubble"
+                  value={current.id}
+                  onChange={(e) => select(Number(e.target.value))}
+                >
+                  {bubbles.map((b, i) => (
+                    <option value={b.id} key={b.id}>
+                      Bubble {i + 1}
+                    </option>
+                  ))}
+                </select>
+                <div className="inline">
+                  <button
+                    className="icon"
+                    aria-label="Move earlier"
+                    disabled={!index}
+                    onClick={() => move(-1)}
+                  >
+                    <ArrowUp size={17} />
+                  </button>
+                  <button
+                    className="icon"
+                    aria-label="Move later"
+                    disabled={index === bubbles.length - 1}
+                    onClick={() => move(1)}
+                  >
+                    <ArrowDown size={17} />
+                  </button>
+                  <button
+                    className="icon"
+                    aria-label="Remove bubble"
+                    onClick={() => {
+                      const rest = bubbles.filter((b) => b !== current)
+                      set(rest)
+                      select(rest[0]?.id)
+                    }}
+                  >
+                    <Trash2 size={17} />
+                  </button>
+                </div>
+              </div>
+              {linked.has(current.id) && current.text && (
+                <div className="media-linked">
+                  <small>This bubble fits better in the reading panel.</small>
+                  <Passage
+                    key={current.id + '-' + current.text + '-' + lang}
+                    unit={unitFor(current)}
+                    reveal={reveal}
+                  />
+                </div>
+              )}
+              <Editor
+                key={current.id + lang}
+                bitmap={bitmap}
+                bubble={current}
+                lang={lang}
+                save={(patch) => set(bubbles.map((b) => (b.id === selected ? { ...b, ...patch } : b)))}
+              />
+            </>
+          ) : (
+            <small>No bubble selected. Draw a region to scan or type its text.</small>
+          )}
+        </div>
+      </div>
+    </>
+  )
+}
+
+function Editor({
+  bitmap,
+  bubble,
+  lang,
+  save,
+}: {
+  bitmap: ImageBitmap
+  bubble: Bubble
+  lang: ViewProps['lang']
+  save: (patch: Partial<Bubble>) => void
+}) {
+  const { result, show, error, percent, scan, cancel } = useScan(lang)
+  const [vertical, orient] = useState(false)
+  useEffect(() => show(bubble.text), [bubble.text, show])
+  return (
+    <>
+      <details>
+        <summary>Adjust region</summary>
+        {(['x', 'y', 'w', 'h'] as const).map((axis, i) => (
+          <label className="between" key={axis}>
+            {['Left', 'Top', 'Width', 'Height'][i]}
+            <input
+              type="range"
+              min={i < 2 ? 0 : 1}
+              max={i < 2 ? 99 : 100}
+              value={Math.round(bubble.box[axis] * 100)}
+              onChange={(e) => {
+                cancel()
+                const box = { ...bubble.box, [axis]: e.target.valueAsNumber / 100 }
+                box.w = Math.min(1 - box.x, box.w)
+                box.h = Math.min(1 - box.y, box.h)
+                save({ box })
+              }}
+            />
+          </label>
+        ))}
+      </details>
+      {lang === 'zh' && (
+        <label className="inline">
+          <input
+            type="checkbox"
+            checked={vertical}
+            disabled={percent !== undefined}
+            onChange={(e) => orient(e.target.checked)}
+          />
+          Vertical text · right to left
+        </label>
+      )}
+      {percent !== undefined ? (
+        <button className="outline" onClick={cancel}>
+          Scanning {percent}% · Cancel
+        </button>
+      ) : (
+        <button className="outline" onClick={() => void scan(crop(bitmap, bubble.box, vertical))}>
+          <ScanText size={17} />
+          Scan bubble
+        </button>
+      )}
+      {error && <small role="alert">{error} You can enter the text below.</small>}
+      <label className="field">
+        Review bubble text
+        <textarea
+          rows={4}
+          disabled={percent !== undefined}
+          value={result}
+          placeholder="Scan or type the original text…"
+          onChange={(e) => show(e.target.value)}
+        />
+      </label>
+      <button
+        className="primary"
+        disabled={!result.trim() || percent !== undefined}
+        onClick={() => save({ text: result })}
+      >
+        {bubble.text ? 'Update bubble' : 'Read bubble'}
+      </button>
+      {bubble.text && (
+        <button className="link" onClick={() => save({ text: '' })}>
+          Clear overlay
+        </button>
+      )}
+    </>
+  )
+}
+
+function Layer({
+  bubble,
+  box,
+  number,
+  selected,
+  choose,
+  unit,
+  onLinked,
+  reveal,
+}: {
+  bubble: Bubble
+  box: Box
+  number: number
+  selected: boolean
+  choose: () => void
+  unit?: Unit
+  onLinked: (linked: boolean) => void
+  reveal: boolean
+}) {
+  const s = useData()
+  const ref = useRef<HTMLDivElement>(null)
+  const [linked, set] = useState(false)
+  const [original, show] = useState(false)
+  useLayoutEffect(() => show(false), [unit])
+  const fits = !!unit
+    ?.getMatches(s)
+    .some((m) => unit.appeared.has(m.start) || !unit.sections.atLimit(m, s.prefs.limit))
+  useLayoutEffect(() => {
+    const el = ref.current!
+    const measure = () => {
+      const inner = el.querySelector<HTMLElement>('.bubble-text')
+      const small =
+        !!unit &&
+        (!fits || !inner || inner.scrollHeight > el.clientHeight || inner.scrollWidth > el.clientWidth)
+      set(small)
+      onLinked(small)
+    }
+    measure()
+    const resize = new ResizeObserver(measure)
+    resize.observe(el)
+    if (el.lastElementChild) resize.observe(el.lastElementChild)
+    return () => resize.disconnect()
+  }, [unit, fits, s.size, onLinked])
+  return (
+    <div
+      className={'manga-box' + (selected ? ' chosen' : '')}
+      style={styleFor(box)}
+      ref={ref}
+      data-reveal={reveal}
+    >
+      <button className="bubble-number" aria-label={'Select bubble ' + number} onClick={choose}>
+        {number}
+      </button>
+      {unit && (
+        <div
+          className="bubble-text"
+          style={{ visibility: linked ? 'hidden' : 'visible' }}
+          data-original={original || reveal}
+          onClick={choose}
+        >
+          <Passage key={bubble.text} unit={unit} reveal={reveal} onReveal={show} />
+        </div>
+      )}
+    </div>
+  )
+}

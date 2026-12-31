@@ -1,6 +1,6 @@
 # Physical device verification
 
-Use this protocol alongside [SPEC.md](../SPEC.md#acceptance-checklist). [devices.csv](devices.csv) is an unfilled results template. A planned row carries no test result.
+Use this protocol alongside the [3.0 checklist](../SPEC.md#acceptance-checklist) and [new acceptance cases](../FEATURES.md). [devices.csv](devices.csv) is an unfilled results template. A planned row carries no test result.
 
 ## Setup
 
@@ -36,9 +36,27 @@ Repeat in both languages. Record failing check IDs and reproduction steps in the
 | F6  | Undo a restore and confirm filtered bulk restore leaves unrelated items alone. Inject a failed write in a disposable test profile and compare the restored list and matcher after restart. Clear translation cache and remove a model. Verify that learning history survives.                                    |
 | F7  | Verify capture stays off on excluded, paused, private, editable and protected test surfaces. Inspect network activity for offline requests and storage for retained source data. Change text or suppress a term during a pending result. Check that stale replacements disappear and late responses stay hidden. |
 
+## New device checks for 4.0
+
+Repeat these with touch, a keyboard, a screen reader, large text and dark mode. Close the active card with Escape or Back and check focus. Record unavailable inputs or features as untested.
+
+| ID | Check |
+| --- | --- |
+| F8 | In airplane mode use the station sample to play まにあった and the example at each speed. Interrupt playback by opening a different card, locking the device, or switching apps. Repeat without an installed Japanese voice. Confirm the comparison, save and replay actions leave the count unchanged. |
+| F9 | At the limit, translate 開冷氣, bank and an unknown expression. Change selection before opening the result. Save the train expression from both languages and check its inflections in several collections after restart, removal and import. |
+| F10 | Use a local video with a sentence across two cues and a five-minute boundary. Pin, resume, seek, change tracks and repeat while manually paused. In a permitted external player, check that pinning leaves playback alone. |
+| F11 | Check two speech bubbles, vertical print and a failed crop. Correct the preview and change bubble order. Rotate and zoom the page and reveal the original. Check the shared count and release of page content on close. |
+| F12 | Reflow an EPUB, reopen it and resume, then forget the location. Try a two-column PDF and a scanned page. Check source copy, explicit OCR, document protection and counters after reopening. |
+| F13 | Use independent profiles and a private test relay. Verify no pre-consent requests. Restore a mark and independently edit both devices offline. Retry after lost acknowledgement, resolve conflicting renames, revoke one device, then test shared erasure with an offline peer using a fresh pair. |
+| F14 | Try one exact sentence and each immersion rate. Revisit previous choices after a change. Test altered tense, polarity, names and numbers, an excluded target and a sentence at the limit. Check that leaving immersion restores the original mix. |
+
+Measure first and repeat latency, memory and battery use separately for speech, subtitles, OCR and a long book. Record document size, page count, device voice and codec. Repeat under power saving with the same inputs.
+
 ## Language review
 
 For practice, generate the offline review form with `npm run review`. Open `artifacts/Yomu-language-review.html` and choose the interface and source language. Rate each mixed passage, then export the anonymous JSON before closing the file. It contains 100 reference samples, 24 ambiguity checks and the specification example. The form does not save reviews between sessions.
+
+For the new material, review the forms, clues and examples in [extras.ts](../src/extras.ts) and both lists in [immersion.ts](../src/immersion.ts) against their sources. Play each kana reading and full example on the target platform. Record unacceptable pairs, suggested corrections and the reason for leaving any sentence unchanged separately from the 3.0 form.
 
 Ask fluent Japanese readers who understand each source language to review real, public or consented English and Taiwanese Traditional Chinese posts. Include slang, negation, names, mixed scripts, ambiguous words, inflections and examples where skipping is appropriate. Hide the engine name. Record whether each displayed replacement preserves meaning, polarity, numbers and names, has an accurate reading, and fits its context. Count a replacement as useful only if all pass. Separately count correct skips, missed opportunities and false insertions. Resolve disagreements with a second reader. Keep reviewer identities and raw passages out of results.
 

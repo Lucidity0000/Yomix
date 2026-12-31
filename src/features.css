@@ -1,0 +1,246 @@
+.file-menu .option svg {
+  margin: 0 3px 0 0;
+}
+.file-menu .option {
+  gap: 9px;
+}
+.file-menu .option:hover {
+  color: var(--accent);
+}
+.immersion select {
+  font-size: 14px;
+  max-width: 66%;
+  padding: 7px 8px;
+  background: var(--soft);
+  border-color: var(--rule);
+  color: var(--accent);
+  font-weight: 600;
+}
+.immersion small {
+  font-weight: 450;
+}
+.rates {
+  border-radius: 10px;
+  background: var(--soft);
+  padding: 4px;
+}
+.rates button {
+  flex: 1;
+  padding: 6px;
+  border-radius: 7px;
+  color: var(--sub);
+}
+.rates button[aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--paper);
+  box-shadow: var(--shadow);
+}
+.plan-marker {
+  display: inline-block;
+  height: 1em;
+  width: 0;
+  vertical-align: middle;
+}
+.sentence-word {
+  line-height: 1.8;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.sentence-context {
+  font-size: 16px;
+  color: var(--accent);
+  margin: 0 60px 15px 0;
+}
+.try-sentence {
+  font-size: 13px;
+  padding: 10px 8px;
+}
+.strip .try-sentence {
+  display: flex;
+  border-bottom: 1px solid var(--rule);
+  width: 100%;
+  justify-content: flex-start;
+}
+.popup:not(.strip) {
+  width: 388px;
+  overflow-wrap: anywhere;
+}
+.listen-tools {
+  gap: 7px;
+  margin: 12px 0 14px;
+  font-size: 13px;
+}
+.listen-tools select {
+  min-width: 0;
+  border: 0;
+  padding: 6px;
+  background: var(--soft);
+  color: var(--sub);
+  border-radius: 7px;
+  font-size: 13px;
+}
+.speak {
+  background: var(--tint);
+  color: var(--accent);
+  border-radius: 8px;
+  padding: 7px 11px;
+  gap: 6px;
+  font-weight: 650;
+}
+.speak:hover:not(:disabled) {
+  background: var(--outline);
+}
+.sample-audio {
+  justify-content: space-between;
+}
+.sample-audio .speak {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  flex: none;
+}
+p.voice-error {
+  border-left: 3px solid var(--mark);
+  padding-left: 10px;
+  margin: 12px 0;
+}
+.contrast,
+.group-picker {
+  margin-top: 10px;
+  font-size: 14px;
+}
+.contrast summary,
+.group-picker summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  list-style: none;
+  color: var(--accent);
+  font-weight: 600;
+  padding: 5px 0;
+}
+.contrast summary::-webkit-details-marker,
+.group-picker summary::-webkit-details-marker {
+  display: none;
+}
+.contrast[open] summary svg:last-child {
+  transform: rotate(180deg);
+}
+.contrast-line {
+  border-top: 1px solid var(--rule);
+  padding: 10px 0;
+}
+.contrast-line:first-of-type {
+  margin-top: 10px;
+  color: var(--accent);
+}
+.contrast-line b {
+  font-size: 16px;
+  margin-right: 3px;
+}
+.contrast-line p {
+  margin-top: 3px;
+}
+.group-picker label {
+  cursor: pointer;
+  min-height: 34px;
+  overflow-wrap: anywhere;
+}
+.group-picker .link {
+  margin: 7px 10px 7px 0;
+  font-size: 13px;
+}
+.group-name {
+  margin: 8px 0;
+  flex-wrap: wrap;
+}
+.group-name input {
+  min-width: 80px;
+  width: 120px;
+  flex: 1;
+  padding: 8px;
+}
+.group-name small {
+  flex-basis: 100%;
+}
+.group-bar {
+  margin-bottom: 20px;
+}
+.group-bar select {
+  max-width: min(100%, 320px);
+}
+.group-bar .link {
+  margin-left: auto;
+}
+.manual {
+  padding-bottom: 18px;
+}
+.manual .caption {
+  margin: 0;
+}
+.quoted {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 8px 0 12px;
+  font-family: var(--serif);
+  font-size: 19px;
+  max-height: 105px;
+  overflow: auto;
+}
+.sense {
+  border-top: 1px solid var(--rule);
+  padding: 14px 0 4px;
+}
+.sense .gloss-title {
+  margin: 0;
+}
+.sense .level-tag {
+  float: right;
+}
+.sense .meaning {
+  margin: 5px 0;
+}
+@media (max-width: 1120px) {
+  .file-menu > .plain span,
+  .file-menu > .plain svg:last-child {
+    display: none;
+  }
+  .file-menu > .plain {
+    min-width: 28px;
+  }
+  .file-menu .dropdown.left {
+    left: auto;
+    right: -35px;
+  }
+}
+@media (max-width: 420px) {
+  .tools > .file-menu.menu > .plain > svg:first-child {
+    display: block;
+  }
+  .file-menu .dropdown.left {
+    right: -24px;
+  }
+  .tools .divider {
+    display: none;
+  }
+  .toolbar .tools {
+    gap: 8px;
+  }
+  .toolbar .tools:first-child > .menu:first-child > .plain > svg:first-child {
+    display: none;
+  }
+  .group-bar .link {
+    margin-left: 0;
+  }
+}
+@media (max-width: 350px) {
+  .toolbar .new svg {
+    display: none;
+  }
+  .toolbar .tools {
+    gap: 6px;
+  }
+  .toolbar .right-tools {
+    gap: 1px;
+  }
+}

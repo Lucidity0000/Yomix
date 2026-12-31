@@ -15,6 +15,19 @@ This Manifest V3 extension uses the same offline dictionary and learner settings
 - Click an underlined item to toggle its original. Tab to a replacement and press Enter to toggle by keyboard. Press Tab again to choose **Explain** or **Too easy**. Escape dismisses the card. Hold Alt or use **Hold for originals** to reveal everything temporarily.
 - Leaving an explanation preview visible for a full second records a lookup. An explicit explanation records one immediately. The button for a poor contextual match restores that occurrence without adding a lookup.
 
+## Learn from a word or sentence
+
+- For a word or short expression, select up to 96 characters in a visible passage and choose **Translate** in the toolbar popup. Approved automatic sites also show **Translate** beside the selection. Pick the intended meaning when there are several. A manual result can include a mastered term or a term outside your level range. **Explain** counts in a separate unit for this selection. The original paragraph and reading profile stay intact.
+- In an explanation, **Listen** plays the dictionary reading and **Play example** plays the Japanese example. Use **Stop**, **Replay**, and the speed menu to practice. Only installed Japanese voices are eligible. If the browser has none, install a Japanese speech pack in your operating system and reopen the page. The kana and examples work without audio.
+- Open **Why this word?** where a reviewed comparison is available. **Save** bookmarks the displayed form. To organize it, pick an existing collection before saving. Manage collections in **Open reader → Vocabulary → Saved**.
+- The **Read selection** panel starts in **Mixed** mode. For a reviewed sentence, open a word's actions and choose **Try this sentence**. Tap the Japanese sentence to reveal the complete source. Use the panel's **Immersion** menu to try 10%, 25% or 50% of eligible sentences in this passage. Frequency changes affect upcoming choices. **Return to mixed** restores the previous word choices. The page itself keeps its original text.
+
+## Follow captions
+
+Enable one caption or subtitle track on a visible HTML video, then choose **Read enabled captions** in the popup. The extension reads the current WebVTT cue into a separate panel. Opening word actions or an explanation pins that cue while the host keeps control of playback. Dismiss the card to catch up, or close the panel to stop following. Seeking clears the pinned cue and changing tracks closes the panel. Select the new track in the player before restarting.
+
+The integration supports a single accessible video and showing track on the main page. Embedded frames, protected media, live camera streams, custom players without exposed text tracks and multiple active players are skipped. For a local file, use the bundled reader's video mode.
+
 ## Optional on-device checks
 
 The default overlay uses the offline dictionary. To check automatic replacements with a model, open the extension’s **Open reader → Settings → Translation & tutor**. Import the exact supported GGUF file, wait until installation finishes, then choose the model under **Automatic overlays**. Choose **Dictionary only** there to disable these checks. The setting is separate from the reader’s session engine and survives restarts. Site access still requires approval for each site.
@@ -29,7 +42,7 @@ Automatic replacements sit on a separate, non-editing layer. They leave the page
 
 ## Verify
 
-After building, run `node extension/smoke.mjs` from the project root with a local Chromium browser available to Playwright. Set `CHROMIUM_PATH` if needed. This test runs the generated popup, content and worker bundles against a local fixture with simulated browser messaging, permissions and storage. It checks reversible selection and in-place interactions, hover timing, keyboard controls, reveal, lookup counting, sentence limits, undo, stale text removal, exclusions and pause behavior. Run an additional manual check on your target browser for actual installation, site permission prompts, navigation and persistence after restart.
+After building, run `node extension/smoke.mjs` from the project root with a local Chromium browser available to Playwright. Set `CHROMIUM_PATH` if needed. This test runs the generated popup, content and worker bundles against a local fixture with simulated browser messaging, permissions and storage. It checks selection translation, comparisons, offline voice requests, collection saves, immersion, external caption pinning, reversible selection and in-place interactions, hover timing, keyboard controls, reveal, lookup counting, sentence limits, undo, stale text removal, exclusions and pause behavior. Run an additional manual check on your target browser for actual installation, site permission prompts, navigation and persistence after restart.
 
 For a separate installation test, run `node extension/installed.mjs` with recent Chromium and unpacked extensions permitted. The test asks Chromium to install the unmodified build into a disposable Playwright profile. It checks settings after a reload, requests a grant for a synthetic loopback page at `127.0.0.1`, checks automatic reading and correction, then revokes access. Other HTTP requests are blocked. If Chromium requires a visible permission dialog, set `HEADED=1` on a desktop and approve the temporary loopback grant. The test explicitly reports a skip when browser policy blocks unpacked extensions or a grant requires interaction in headless mode.
 

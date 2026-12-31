@@ -19,10 +19,10 @@ async function setup() {
   const host = url.hostname
   const origin = url.protocol + '//' + host + '/*'
   const id = tab.id!
-  async function inject(manual: boolean) {
+  async function inject(request: { manual?: boolean; translate?: boolean; captions?: boolean }) {
     try {
       await chrome.scripting.executeScript({ target: { tabId: id }, files: ['content.js'] })
-      const result = await chrome.tabs.sendMessage(id, { manual }, { frameId: 0 })
+      const result = await chrome.tabs.sendMessage(id, request, { frameId: 0 })
       if (result?.error) notice(result.error)
       else window.close()
     } catch {
@@ -48,7 +48,7 @@ async function setup() {
     const granted = (await chrome.permissions.getAll()).origins?.includes(origin)
     const automatic = !!granted && state.mode === 'automatic' && status === 'enabled'
     const disabled = state.paused || status === 'paused' || status === 'excluded'
-    button('read').disabled = button('auto').disabled = disabled
+    for (const id of ['read', 'translate', 'captions', 'auto']) button(id).disabled = disabled
     button('pause').disabled = status === 'excluded' || state.paused
     button('pause').innerText = status === 'paused' ? 'Resume here' : 'Pause here'
     button('exclude').innerText = status === 'excluded' ? 'Allow site' : 'Exclude site'
@@ -62,7 +62,9 @@ async function setup() {
           : automatic
             ? 'Automatic reading is on. Scroll to see more translations.'
             : 'Highlight a passage on this page first. Automatic mode samples visible text on sites you approve.'
-    button('read').onclick = () => inject(true)
+    button('read').onclick = () => inject({ manual: true })
+    button('translate').onclick = () => inject({ translate: true })
+    button('captions').onclick = () => inject({ captions: true })
     button('auto').onclick = async () => {
       if (automatic) {
         // Removing a site grant stops future sampling. Keep one-off selection available.
@@ -74,12 +76,12 @@ async function setup() {
       const confirmed = await chrome.permissions.request({ origins: [origin] })
       if (!confirmed) return notice('Permission declined. You can still read selected text.')
       await change({ type: 'site', host, status: 'enabled', auto: true })
-      await inject(false)
+      await inject({})
     }
     button('pause').onclick = async () => {
       await change({ type: 'site', host, status: status === 'paused' ? 'enabled' : 'paused' })
       await refresh()
-      if (status === 'paused' && granted && state.mode === 'automatic') await inject(false)
+      if (status === 'paused' && granted && state.mode === 'automatic') await inject({})
     }
     button('exclude').onclick = async () => {
       await change({ type: 'site', host, status: status === 'excluded' ? 'enabled' : 'excluded' })

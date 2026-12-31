@@ -34,6 +34,7 @@ final class FloatingControls {
     private final WindowManager wm;
     private final List<Marker> markers = new ArrayList<>();
     private View toolbar, card;
+    private LocalVoice voice;
     private boolean holding;
     private int checkpoint;
 
@@ -193,6 +194,8 @@ final class FloatingControls {
     }
 
     void close() {
+        if (voice != null) voice.release();
+        voice = null;
         remove(card);
         card = null;
     }
@@ -371,6 +374,7 @@ final class FloatingControls {
         panel.addView(line, -1, -2);
         if (explain) action(line, "Explain", () -> owner.action(m, "explain"));
         action(line, "Too easy", () -> owner.action(m, "master"));
+        if (explain) action(line, "Save", () -> owner.action(m, "save"));
         if (explain) {
             balance(line);
             line = row();
@@ -402,20 +406,73 @@ final class FloatingControls {
         show(actions(m, true), m.rect);
     }
 
+    private void listen(Marker marker, String text, float rate) {
+        if (!owner.foreground() || !marker.current()) { close(); return; }
+        if (voice == null) voice = new LocalVoice(owner);
+        voice.play(text, rate, ok -> {
+            if (!ok && card != null) android.widget.Toast.makeText(owner,
+                "Install an offline Japanese voice in Android text-to-speech settings.",
+                android.widget.Toast.LENGTH_LONG).show();
+        });
+    }
+
     void explain(Marker m, JSONObject result) {
         JSONObject entry = m.data;
         LinearLayout body = column();
         TextView term = text(entry.optString("ja") + "   " + entry.optString("kana"), 20, ink);
         term.setTypeface(Typeface.DEFAULT_BOLD);
         body.addView(term);
+        float[] speed = {(float)result.optDouble("speed", 1)};
+        String[] last = {entry.optString("kana")};
+        LinearLayout audio = row();
+        action(audio, "Listen", () -> listen(m, last[0] = entry.optString("kana"), speed[0]));
+        action(audio, "Replay", () -> listen(m, last[0], speed[0]));
+        action(audio, "Stop", () -> { if (voice != null) voice.stop(); });
+        balance(audio);
+        body.addView(audio, -1, -2);
+        LinearLayout rates = row();
+        for (float rate : new float[]{0.75f,1,1.25f}) {
+            TextView button = action(rates, rate == 1 ? "1×" : rate + "×", () -> {
+                speed[0] = rate;
+                owner.speed(m, rate);
+                for (int i=0; i<rates.getChildCount(); i++) {
+                    View option = rates.getChildAt(i);
+                    option.setSelected(Float.valueOf(rate).equals(option.getTag()));
+                    option.setBackgroundColor(option.isSelected() ? highlight : Color.TRANSPARENT);
+                }
+            });
+            button.setTag(rate);
+            button.setSelected(speed[0] == rate);
+            if (button.isSelected()) button.setBackgroundColor(highlight);
+        }
+        balance(rates);
+        body.addView(rates, -1, -2);
         body.addView(text(entry.optString("meaning") + "  ·  " + entry.optString("level"), 16, blue));
         body.addView(text(entry.optString("note"), 15, ink));
         String example = entry.optString("example");
         if (!example.isEmpty()) body.addView(text(example, 15, ink));
+        if (!example.isEmpty()) action(body, "Play example", () -> listen(m, last[0] = example, speed[0]));
         String credit = entry.optString("credit", "");
         if (!credit.isEmpty()) body.addView(text(credit, 11, muted));
         body.addView(text("Sentences explained  " + result.optInt("count") + " / "
             + (result.isNull("limit") ? "∞" : result.optLong("limit")), 12, muted));
+        JSONObject comparison = entry.optJSONObject("comparison");
+        if (comparison != null) {
+            LinearLayout details = column();
+            details.addView(text(comparison.optString("clue"), 15, ink));
+            org.json.JSONArray forms = comparison.optJSONArray("forms");
+            if (forms != null) for(int i=0; i<forms.length(); i++) {
+                JSONObject f = forms.optJSONObject(i);
+                if (f == null) continue;
+                details.addView(text(f.optString("ja") + "  " + f.optString("kana"), 16, blue));
+                details.addView(text(f.optString("meaning") + "\n" + f.optString("example"), 14, ink));
+            }
+            details.setVisibility(View.GONE);
+            action(body, "Why this word?", () -> details.setVisibility(
+                details.getVisibility() == View.GONE ? View.VISIBLE : View.GONE));
+            body.addView(details);
+        }
+        action(body, "Save", () -> owner.action(m, "save"));
         body.addView(actions(m, false), -1, -2);
         show(body, m.rect);
     }

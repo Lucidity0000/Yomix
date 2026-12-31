@@ -1,18 +1,20 @@
+import { voice } from './voice'
 import { release } from '../src/ai/models'
 import { runOverlay } from '../src/ai/local'
-import type { LocalRequest } from './relay'
+import type { LocalRequest, LocalVoiceRequest } from './relay'
 
 // Only the internal extension worker can request inference. No requests from
 // tabs, no downloaded code and no network fallback. Shared model storage lives
 // at the extension origin, never at an origin the user is reading.
 const work = new Map<string, AbortController>()
-chrome.runtime.onMessage.addListener((request: LocalRequest, sender, reply) => {
+chrome.runtime.onMessage.addListener((request: LocalRequest | LocalVoiceRequest, sender, reply) => {
   if (
     sender.id !== chrome.runtime.id ||
     sender.tab ||
     (sender.url && sender.url !== chrome.runtime.getURL('worker.js'))
   )
     return false
+  if (request.type === 'localVoice' || request.type === 'localQuiet') return voice(request, reply)
   if (request.type === 'release') {
     for (const controller of work.values()) controller.abort()
     void release()

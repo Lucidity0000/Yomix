@@ -1,0 +1,255 @@
+.media-reader {
+  padding: clamp(16px, 3vw, 32px);
+  margin: 32px auto 72px;
+  gap: 22px;
+}
+.media-reader:focus {
+  outline: none;
+}
+.media-heading {
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--rule);
+}
+.media-heading h2 svg {
+  color: var(--accent);
+}
+.media-heading .inline {
+  gap: 12px;
+}
+.media-reader .media-file {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.media-reader select {
+  max-width: min(100%, 420px, 72vw);
+}
+.media-reader input[type='number'] {
+  width: 74px;
+  padding: 6px;
+}
+.media-reader video {
+  display: block;
+  width: 100%;
+  max-height: 60vh;
+  min-height: 190px;
+  background: #0d1625;
+  border-radius: 12px;
+}
+.media-reader [role='alert'] {
+  color: var(--red);
+}
+.media-start {
+  margin: clamp(28px, 8vh, 100px) auto;
+  align-items: center;
+  text-align: center;
+  max-width: 480px;
+}
+.media-start .inline {
+  justify-content: center;
+  margin-top: 6px;
+}
+.media-start h1 {
+  font-family: var(--serif);
+  font-size: clamp(25px, 3vw, 35px);
+}
+.media-start p {
+  font-size: 16px;
+  color: var(--sub);
+}
+.media-cues,
+.media-resume,
+.media-linked {
+  background: var(--soft);
+  border-radius: 12px;
+  padding: 18px 22px;
+}
+.media-cues {
+  display: grid;
+  gap: 12px;
+  text-align: center;
+  min-height: 100px;
+  align-items: center;
+}
+.media-cues .prose {
+  font-family: inherit;
+  letter-spacing: 0.01em;
+}
+.media-cues .prose + small {
+  display: block;
+  margin-top: 8px;
+}
+.media-reader progress {
+  display: block;
+  height: 6px;
+  flex: 1;
+  min-width: 60px;
+  accent-color: var(--primary);
+}
+.media-reader progress::-webkit-progress-bar {
+  background: var(--soft);
+  border-radius: 8px;
+}
+.media-reader progress::-webkit-progress-value {
+  background: var(--primary);
+  border-radius: 8px;
+}
+.book-page {
+  overflow: auto;
+  max-height: 62vh;
+  overscroll-behavior: contain;
+  border-block: 1px solid var(--rule);
+  padding-block: 18px;
+}
+.book-page > .prose {
+  max-width: 42em;
+  margin: 0 auto;
+  padding-inline: 8px;
+}
+.media-columns,
+.manga-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 24px;
+}
+.media-columns canvas,
+.manga-image canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.media-columns canvas {
+  box-shadow: var(--shadow);
+  border: 1px solid var(--border);
+}
+.media-reader .outline[aria-pressed='true'] {
+  border-color: var(--outline);
+  background: var(--tint);
+  color: var(--accent);
+}
+.manga-layout {
+  grid-template-columns: minmax(0, 1fr) minmax(280px, 32%);
+}
+.manga-scroll {
+  background: var(--soft);
+  border-radius: 12px;
+  overflow: auto;
+  max-height: 68vh;
+  overscroll-behavior: contain;
+}
+.manga-image {
+  position: relative;
+  margin: auto;
+}
+.manga-box,
+.manga-draw,
+.manga-draw span {
+  position: absolute;
+}
+.manga-draw {
+  inset: 0;
+  cursor: crosshair;
+  z-index: 2;
+  touch-action: none;
+}
+.manga-box,
+.manga-draw span {
+  outline: 2px dashed var(--primary);
+  outline-offset: 1px;
+}
+.manga-box {
+  overflow: clip;
+}
+.manga-box.chosen,
+.manga-draw span {
+  outline-style: solid;
+}
+.manga-draw span {
+  background: #2c60dc26;
+}
+.manga-box[data-reveal='true'] {
+  outline: none;
+}
+.manga-box[data-reveal='true'] .bubble-number {
+  visibility: hidden;
+}
+.bubble-number {
+  position: absolute;
+  top: 0;
+  left: 0;
+  background: var(--primary);
+  color: #fff;
+  border: 2px solid #fff;
+  box-shadow: 0 2px 5px #0003;
+  width: 28px;
+  height: 28px;
+  z-index: 1;
+  border-radius: 50%;
+  font-size: 13px;
+}
+.bubble-number:hover:not(:disabled) {
+  background: #244fd0;
+  color: white;
+}
+.bubble-text {
+  text-align: center;
+  display: grid;
+  place-content: safe center;
+  background: var(--paper);
+  min-height: 100%;
+  padding: 6px 10px;
+  overflow-wrap: anywhere;
+}
+.bubble-text[data-original='true'] {
+  opacity: 0;
+}
+.bubble-text .prose {
+  font-family: inherit;
+  line-height: 1.45;
+}
+.manga-edit {
+  gap: 14px;
+}
+.manga-edit details {
+  color: var(--sub);
+}
+.manga-edit label {
+  font-size: 14px;
+}
+.manga-edit input[type='range'] {
+  width: 65%;
+}
+.manga-edit details label {
+  margin-top: 10px;
+}
+.manga-edit textarea {
+  resize: vertical;
+  min-width: 0;
+  width: 100%;
+}
+@media (max-width: 840px) {
+  .media-reader {
+    margin-top: 18px;
+    gap: 16px;
+  }
+  .media-columns,
+  .manga-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .manga-scroll {
+    max-height: 50vh;
+  }
+  .media-reader .inline {
+    max-width: 100%;
+  }
+  .media-reader select {
+    max-width: min(100%, 65vw);
+  }
+  .media-reader .media-heading {
+    gap: 10px;
+    padding-bottom: 14px;
+  }
+  .media-heading .inline {
+    gap: 5px;
+  }
+}

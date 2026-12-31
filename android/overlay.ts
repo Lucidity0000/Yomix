@@ -1,3 +1,6 @@
+import { contrast } from '../src/extras'
+import { saveForm } from '../src/phrasebook'
+import { readSpeed, setSpeed } from '../src/speech'
 // The service imports only the local runner. It has no remote provider, token,
 // automatic download or dependency on a cloud session in the reader.
 import { OverlayChecks, overlayModel } from '../src/ai/overlay'
@@ -45,6 +48,8 @@ type Request = {
     | 'toggle'
     | 'reject'
     | 'explain'
+    | 'save'
+    | 'speed'
     | 'master'
     | 'undo'
     | 'clear'
@@ -57,6 +62,7 @@ type Request = {
   hot?: boolean
   confirmed?: string[]
   purge?: boolean
+  speed?: number
   token?: number
   visible?: number[]
 }
@@ -324,6 +330,11 @@ function run(r: Request) {
             note: e.note[meaning],
             example: e.example,
             credit: e.exampleCredit,
+            comparison: contrast(
+              e,
+              meaning,
+              source.text.slice(Math.max(0, match.start - 70), match.end + 30),
+            ),
             original: row.flipped.has(k),
           })
         }
@@ -380,6 +391,14 @@ function run(r: Request) {
         rememberRejection(r.text, match, ref.lang)
         row.hidden.add(k)
         break
+      case 'speed':
+        if (!r.speed || ![0.75, 1, 1.25].includes(r.speed)) return { ok: false }
+        setSpeed(r.speed)
+        return { ok: true }
+      case 'save':
+        Object.assign(s, saveForm(s, match.entry))
+        write()
+        return { ok: true }
       case 'explain': {
         s.history[id] = lookup(s.history[id], !counter.seen.has(id))
         write()
@@ -387,7 +406,7 @@ function run(r: Request) {
         ids.add(id)
         counter.explained.set(sentence, ids)
         counter.seen.add(id)
-        return { ok: true, count: count(counter), limit: ref.limit }
+        return { ok: true, count: count(counter), limit: ref.limit, speed: readSpeed() }
       }
       case 'master': {
         const date = Date.now()

@@ -89,7 +89,9 @@ def main():
              out / "Yomu-language-review.html", out / "Yomu-test-articles.apk"]
     evidence = out / "Yomu-testing-kit.zip"
     with ZipFile(evidence, "w", ZIP_DEFLATED) as z:
-        for file in ["README.md", "MODELS.md", "VERIFICATION.md", "SPEC.md", "test/DEVICES.md",
+        for file in ["README.md", "MODELS.md", "VERIFICATION.md", "SPEC.md", "FEATURES.md",
+                     "MEDIA.md", "SYNC.md", "src/immersion.ts", "src/extras.ts", "scripts/sync-relay.mjs",
+                     "test/DEVICES.md",
                      "test/PROVIDERS.md", "test/TRANSLATORS.md", "test/devices.csv", "android/README.md",
                      "android/test/device_metrics.py", "windows/README.md", "extension/README.md",
                      "windows/test/measure.mjs", "windows/test/metrics.mjs"]:

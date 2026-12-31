@@ -4,6 +4,7 @@ import { Bookmark, Check, ChevronDown, CircleHelp, Minus, Plus, X } from 'lucide
 import { change, useData, toggleSave } from './store'
 import { levels } from './types'
 import type { Preferences, Lang, Entry, Level } from './types'
+import { hasBookmark } from './phrasebook'
 import { validLimit } from './engine'
 
 export function Switch({
@@ -135,8 +136,9 @@ export function Info({ text }: { text: string }) {
     </span>
   )
 }
-export function BookmarkButton({ entry }: { entry: Entry }) {
-  const saved = !!useData().saved[entry.id]
+export function BookmarkButton({ entry, wholeSense }: { entry: Entry; wholeSense?: boolean }) {
+  const s = useData()
+  const saved = hasBookmark(s, entry, wholeSense)
   const name = (saved ? 'Unsave ' : 'Save ') + entry.ja
   return (
     <button
@@ -144,7 +146,7 @@ export function BookmarkButton({ entry }: { entry: Entry }) {
       aria-pressed={saved}
       title={name}
       aria-label={name}
-      onClick={() => toggleSave(entry)}
+      onClick={() => toggleSave(entry, wholeSense)}
     >
       <Bookmark size={19} fill={saved ? 'currentColor' : 'none'} />
     </button>

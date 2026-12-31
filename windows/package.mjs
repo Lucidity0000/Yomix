@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
 
 const root = 'artifacts/windows'
-const version = '3.0.0'
+const version = '4.0.0'
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex')
 const dependencies = JSON.parse(await readFile(join(root, 'Yomu.deps.json'), 'utf8'))
 const targets = dependencies.targets[dependencies.runtimeTarget.name]
@@ -41,6 +41,9 @@ for (const [name, version, ...files] of licenses) {
 await cp('dist/NOTICES.txt', join(root, 'licenses', 'reader.txt'))
 await cp('windows/README.md', join(root, 'Read me.txt'))
 await cp('MODELS.md', join(root, 'Translation guide.md'))
+await cp('SYNC.md', join(root, 'SYNC.md'))
+await cp('MEDIA.md', join(root, 'MEDIA.md'))
+await cp('scripts/sync-relay.mjs', join(root, 'scripts/sync-relay.mjs'))
 await mkdir(join(root, 'tools'), { recursive: true })
 for (const file of ['voxnexus.py', 'VoxNexus.md']) await cp(join('tools', file), join(root, 'tools', file))
 const reader = join(root, 'reader')
@@ -86,6 +89,9 @@ const expected = new Set([
   'reader.sha256.json',
   'Read me.txt',
   'Translation guide.md',
+  'SYNC.md',
+  'MEDIA.md',
+  'scripts/sync-relay.mjs',
   'tools/voxnexus.py',
   'tools/VoxNexus.md',
   'licenses/reader.txt',

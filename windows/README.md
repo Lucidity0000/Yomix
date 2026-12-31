@@ -1,4 +1,4 @@
-# Yomu desktop 3.0.0 for Windows x64
+# Yomu desktop 4.0.0 for Windows x64
 
 Extract the entire archive to a folder you control. Run Yomu.exe as a standard user on a current Windows 10 or Windows 11 x64 system with Microsoft Edge WebView2 Runtime installed. This development build is unsigned. It includes the .NET desktop runtime. The standalone HTML reader and the Chrome or Edge extension are also available separately.
 
@@ -11,10 +11,13 @@ Close any previous instance before upgrading and extract the new version into a 
 3. For an automatic source, choose Profile to override source language, register, density, JLPT range, individual lengths, interests or sentence limit for that process. Choose No limit or enter a positive whole number. Each field can inherit reader preferences. Use reader settings resets the whole profile. Profiles share the desktop reader's learning history.
 4. For Selection only, highlight a passage in a focused, accessible, read-only document and press Ctrl+Shift+J. The selection opens in Yomu. For Automatic, focus a read-only document and stop scrolling. Only eligible visible paragraphs receive replacements.
 5. Click a replacement to see its exact original. Click again to switch back. Hover to preview, choose Explain to pin, or press Escape to dismiss. Choose Doesn’t fit here directly after a click to restore the original without logging a lookup. Only a one-second explanation preview or an explicit Explain counts toward the sentence limit. Hold Alt (or the configured reveal shortcut) for all originals. Too easy offers Undo for seven seconds. Settings → Learning → Too easy manages future eligibility.
+6. Choose **Save** on a highlight or its explanation to keep the Japanese form in **Vocabulary → Saved**. Assign it to collections in the reader. **Why this word?** expands the comparison when a reviewed contrast exists.
+7. In an explanation, choose **Listen** for the inflected reading or **Play example** for the complete Japanese example. Replay uses the last item on the card. The speed setting applies to subsequent plays and is shared with the desktop reader. If no local Japanese voice is available, install one in Windows Settings → Time & language → Speech. Closing the card or leaving its source cancels playback.
+8. **Settings → Data & privacy → Sync** offers manual two-device sync. See [SYNC.md](../SYNC.md) for the HTTPS relay setup, pairing and erasure controls.
 
 ## Keyboard and screen readers
 
-Press Ctrl+Shift+K while an approved automatic app has focus and highlights are visible. Yomu opens a floating panel for those highlights. It temporarily hides the individual markers and stops inspecting the document. Press Enter on the focused expression to toggle the original and Japanese. Left and Right move through highlights. Tab and Shift+Tab reach Explain, Too easy, Doesn’t fit here, navigation, Pause app and Close. The panel announces explanations through Windows UI Automation. Escape or switching away closes it. The markers return after the original document regains focus and passes the visibility checks.
+Press Ctrl+Shift+K while an approved automatic app has focus and highlights are visible. Yomu opens a floating panel for those highlights. It temporarily hides the individual markers and stops inspecting the document. Press Enter on the focused expression to toggle the original and Japanese. Left and Right move through highlights. Tab and Shift+Tab reach Explain, playback controls, Save, Too easy, Doesn’t fit here, navigation, Pause app and Close. The panel announces explanations through Windows UI Automation. Escape or switching away closes it. The markers return after the original document regains focus and passes the visibility checks.
 
 Ctrl+Shift+P pauses or resumes desktop access while an approved app has focus. Desktop access also lets you pause, resume or remove one process. The toolbar reports hotkey conflicts. Leave Yomu running for the overlays to work. All grants start disabled each launch. On unsupported surfaces use New text or the web extension instead.
 
@@ -47,7 +50,7 @@ Use Node 24 and a .NET 10 SDK with NuGet access for the first restore. From the 
     node windows/package.mjs
     node windows/smoke.mjs
 
-The last command uses Playwright Chromium. Set CHROMIUM_PATH if needed. The offline browser fixture simulates the WebView2 channel to test selection, the app picker signal, preferences, stale or missing placement acknowledgements, separate paragraph limits, correction, undo, grant removal, erasure, pause and storage failures. A controlled model fixture exercises aligned and rejected results, shared work and cancellation. To also test real inference, set YOMU_QWEN_FILE to the path of an authorized local Qwen 2.5 0.5B Instruct Q4_0 GGUF and rerun node windows/smoke.mjs. The optional test uses a temporary browser profile and leaves the original file untouched.
+The last command uses Playwright Chromium. Set CHROMIUM_PATH if needed. The offline browser fixture simulates the WebView2 channel to test selection, the app picker signal, preferences, stale or missing placement acknowledgements, separate paragraph limits, offline voice selection, comparisons, saved inflections, correction, undo, grant removal, erasure, pause and storage failures. A controlled model fixture exercises aligned and rejected results, shared work and cancellation. To also test real inference, set YOMU_QWEN_FILE to the path of an authorized local Qwen 2.5 0.5B Instruct Q4_0 GGUF and rerun node windows/smoke.mjs. The optional test uses a temporary browser profile and leaves the original file untouched.
 
 The packager creates artifacts/Yomu-Desktop-x64.zip and a companion .sha256 file. It accepts only the expected runtime files, guides, tools and reader assets. Use node windows/package.mjs --verify to refresh and check the package contents without writing a ZIP. After changing only web assets, repeat npm run build and node windows/package.mjs.
 
@@ -56,6 +59,7 @@ The packager creates artifacts/Yomu-Desktop-x64.zip and a companion .sha256 file
 The app was cross-compiled on Linux. The browser fixture cannot run the WPF shell or real UI Automation providers. Before deployment, check the following on Windows hardware.
 
 - Run Narrator and check Ctrl+Shift+K, Enter twice, navigation, Explain, Undo and Escape on a read-only document. Switch apps with the panel open and confirm it closes.
+- With an installed offline Japanese voice, play a term and its example at each speed. Check cancellation, keyboard access, high text scaling and missing-voice guidance after temporarily removing the voice.
 - Test identical adjacent paragraphs and a limit of one. Scroll away, return, resize and change display scaling across monitors. Confirm existing highlights remain available, while clipped and ambiguous spans stay untouched.
 - Test selection, original copying, pausing and resuming with Ctrl+Shift+P, per-app revocation and process restarts. Verify that shortcuts are released outside approved apps.
 - Import a supported local model, enable Automatic overlays and disconnect from the network. While a check is pending, scroll or switch apps. Verify no stale marker appears. Enable battery saver and confirm dictionary-only behavior.

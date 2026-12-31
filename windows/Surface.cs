@@ -62,10 +62,12 @@ internal sealed record Grant(int Pid, long Started, string Path)
 internal sealed record Slice(TextPatternRange Range, string Unit, string Text, Rect[] Lines);
 internal sealed record Page(nint Window, Grant App, string Tag, List<Slice> Slices, Rect Visible);
 internal sealed record Anchor(string Unit, Word Word, Rect Bounds, string Original, string Paragraph);
-internal sealed record Word(string Key, int Start, int End, string Ja, string Kana, string Level, string Meaning, string Note, string Example, bool Original, string? Credit);
+internal sealed record Alternative(string Ja, string Kana, string Meaning, string Example);
+internal sealed record Comparison(string Clue, Alternative[] Forms);
+internal sealed record Word(string Key, int Start, int End, string Ja, string Kana, string Level, string Meaning, string Note, string Example, bool Original, string? Credit, Comparison? Contrast, double Speed, bool Saved);
 internal sealed record Placement(string Unit, int Analysis, string[] Keys);
 internal sealed record Approval(string Unit, string Key);
-internal sealed record Response(int Request, Word[]? Words = null, string? Notice = null, bool Undo = false, string? Error = null, int Pending = 0, Word[]? Candidates = null, Approval[]? Approved = null);
+internal sealed record Response(int Request, Word[]? Words = null, string? Notice = null, bool Undo = false, string? Error = null, int Pending = 0, Word[]? Candidates = null, Approval[]? Approved = null, double? Speed = null);
 
 // Only a user-confirmed process instance is ever inspected. There is no
 // clipboard access, keyboard injection, OCR, focus change or app text mutation.

@@ -1,4 +1,5 @@
-import { check, cancelChecks, type CheckRequest } from './relay'
+import { saveForm } from '../src/phrasebook'
+import { check, cancelChecks, relayVoice, type CheckRequest, type VoiceRequest } from './relay'
 import type { State } from '../src/types'
 import { key, read, allowed, type Action } from './shared'
 import { lookup } from '../src/lookup'
@@ -29,7 +30,8 @@ async function save(action: Action, sender: chrome.runtime.MessageSender) {
     if (sender.id !== chrome.runtime.id || !sender.url) throw new Error()
     const url = new URL(sender.url)
     if (url.protocol !== 'chrome-extension:') {
-      if (!['lookup', 'easy', 'undo'].includes(action.type) || !allowed(state, url, true)) throw new Error()
+      if (!['lookup', 'easy', 'undo', 'save'].includes(action.type) || !allowed(state, url, true))
+        throw new Error()
     }
     switch (action.type) {
       case 'easy':
@@ -38,8 +40,16 @@ async function save(action: Action, sender: chrome.runtime.MessageSender) {
       case 'undo':
         if (state.easy[action.id]?.date === action.date) delete state.easy[action.id]
         break
+      case 'save': {
+        const { id, ja } = action
+        if (!id || Object.hasOwn(Object.prototype, id) || !ja || typeof ja !== 'string' || ja.length > 256)
+          throw new Error()
+        if (action.collection && !Object.hasOwn(state.collections ?? {}, action.collection)) throw new Error()
+        Object.assign(state, saveForm(state, { id, ja }, action.collection))
+        break
+      }
       case 'lookup':
-        if (!state.easy[action.id])
+        if (action.manual || !state.easy[action.id])
           state.history[action.id] = lookup(state.history[action.id], action.newPost)
         break
       case 'site':
@@ -58,25 +68,31 @@ async function save(action: Action, sender: chrome.runtime.MessageSender) {
   })
 }
 
-chrome.runtime.onMessage.addListener((action: Action | CheckRequest | { type: 'grant' }, sender, reply) => {
-  if (sender.id !== chrome.runtime.id) return false
-  if (action.type === 'check' || action.type === 'cancel') {
-    check(action, sender).then(reply, () => reply(null))
+chrome.runtime.onMessage.addListener(
+  (action: Action | CheckRequest | VoiceRequest | { type: 'grant' }, sender, reply) => {
+    if (sender.id !== chrome.runtime.id) return false
+    if (action.type === 'voice' || action.type === 'quiet') {
+      relayVoice(action, sender).then(reply, () => reply(false))
+      return true
+    }
+    if (action.type === 'check' || action.type === 'cancel') {
+      check(action, sender).then(reply, () => reply(null))
+      return true
+    }
+    if (action.type === 'grant') {
+      if (!sender.url) return false
+      const url = new URL(sender.url)
+      const pattern = url.protocol + '//' + url.hostname + '/*'
+      chrome.permissions.getAll().then(
+        (p) => reply(p.origins?.includes(pattern) ?? false),
+        () => reply(false),
+      )
+      return true
+    }
+    save(action, sender).then(reply, () => reply({ error: true }))
     return true
-  }
-  if (action.type === 'grant') {
-    if (!sender.url) return false
-    const url = new URL(sender.url)
-    const pattern = url.protocol + '//' + url.hostname + '/*'
-    chrome.permissions.getAll().then(
-      (p) => reply(p.origins?.includes(pattern) ?? false),
-      () => reply(false),
-    )
-    return true
-  }
-  save(action, sender).then(reply, () => reply({ error: true }))
-  return true
-})
+  },
+)
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local' || !changes[key]) return
   const { oldValue: before, newValue: after } = changes[key] as { oldValue?: State; newValue?: State }

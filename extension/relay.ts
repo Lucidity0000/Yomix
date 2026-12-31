@@ -94,14 +94,7 @@ export async function check(request: CheckRequest, sender: chrome.runtime.Messag
   jobs.add(id)
   try {
     if (!(await permitted(sender, request))) return null
-    await navigator.locks.request('yomu:offscreen', async () => {
-      if (!jobs.has(id) || (await hasDocument())) return
-      await chrome.offscreen.createDocument({
-        url: documentPath,
-        reasons: Object.hasOwn(chrome.offscreen.Reason ?? {}, 'WORKERS') ? ['WORKERS', 'BLOBS'] : ['BLOBS'],
-        justification: 'Check selected expressions with an installed local model in a WebAssembly worker.',
-      })
-    })
+    await ensureDocument(() => jobs.has(id))
     if (!(await permitted(sender, request))) return null
     const answer = await chrome.runtime.sendMessage({
       type: 'local',
@@ -112,5 +105,67 @@ export async function check(request: CheckRequest, sender: chrome.runtime.Messag
     return jobs.has(id) && typeof answer === 'string' ? answer : null
   } finally {
     jobs.delete(id)
+  }
+}
+
+async function ensureDocument(needed: () => boolean) {
+  await navigator.locks.request('yomu:offscreen', async () => {
+    if (!needed() || (await hasDocument())) return
+    const reasons: chrome.offscreen.CreateParameters['reasons'] = ['BLOBS', 'AUDIO_PLAYBACK']
+    if (Object.hasOwn(chrome.offscreen.Reason ?? {}, 'WORKERS')) reasons.push('WORKERS')
+    await chrome.offscreen.createDocument({
+      url: documentPath,
+      reasons,
+      justification: 'Play installed Japanese voices and check phrases with the local WebAssembly model.',
+    })
+  })
+}
+
+export type VoiceRequest =
+  { type: 'voice'; id: number; text: string; speed: number } | { type: 'quiet'; id: number }
+export type LocalVoiceRequest =
+  { type: 'localVoice'; id: string; text: string; speed: number } | { type: 'localQuiet'; id: string }
+
+let currentVoice: string | undefined
+export async function relayVoice(request: VoiceRequest, sender: chrome.runtime.MessageSender) {
+  if (
+    !chrome.offscreen ||
+    !sender.documentId ||
+    !sender.url ||
+    !sender.tab ||
+    sender.tab.incognito ||
+    sender.frameId !== 0 ||
+    !Number.isSafeInteger(request.id)
+  )
+    return false
+  const id = sender.documentId + '/' + request.id
+  if (request.type === 'quiet') {
+    if (currentVoice === id) currentVoice = undefined
+    await chrome.runtime.sendMessage({ type: 'localQuiet', id } satisfies LocalVoiceRequest)
+    return false
+  }
+  const { text, speed } = request
+  if (
+    sender.tab.active === false ||
+    typeof text !== 'string' ||
+    !text.length ||
+    text.length > 512 ||
+    ![0.75, 1, 1.25].includes(speed)
+  )
+    return false
+  const url = new URL(sender.url)
+  currentVoice = id
+  try {
+    if (!allowed(await read(), url, true) || currentVoice !== id) return false
+    await ensureDocument(() => currentVoice === id)
+    if (!allowed(await read(), url, true) || currentVoice !== id) return false
+    return await chrome.runtime.sendMessage({
+      type: 'localVoice',
+      id,
+      text,
+      speed,
+    } satisfies LocalVoiceRequest)
+  } finally {
+    if (currentVoice === id) currentVoice = undefined
   }
 }

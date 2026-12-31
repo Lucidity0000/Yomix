@@ -50,7 +50,8 @@ final class OverlayPolicy {
                 || host.endsWith(".hf.co") || host.endsWith(".huggingface.co");
         }
         return ("POST".equals(method) || "OPTIONS".equals(method))
-            && path.endsWith("/chat/completions") && host.matches("(?:[a-z0-9-]+[.])+[a-z][a-z0-9-]*")
+            && (path.endsWith("/chat/completions") || path.equals("/yomix/sync"))
+            && host.matches("(?:[a-z0-9-]+[.])+[a-z][a-z0-9-]*")
             && !host.endsWith(".localhost") && !host.endsWith(".local") && !host.equals("appassets.androidplatform.net");
     }
 

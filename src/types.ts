@@ -41,13 +41,18 @@ export interface HistoryItem {
   last: number // unix ms
   due: number // unix ms
 }
+export type Collections = Record<string, { name: string; ids: string[] }>
 export interface Learning {
+  collections?: Collections
+  forms?: Record<string, string[]>
   history: Record<string, HistoryItem>
   easy: Record<string, { date: number; ja: string }>
   saved: Record<string, number> // bookmarks
   wishlist: string[]
 }
 export type Match = {
+  full?: string
+  target?: Match
   start: number
   end: number
   sentence: number
@@ -59,6 +64,7 @@ export interface Site {
   profile?: Partial<Preferences>
 }
 export interface State extends Learning {
+  sync?: import('./sync/model').Pair
   overlayModel?: ModelId | null
   overlayCacheRevision?: number
   eraseRevision?: number

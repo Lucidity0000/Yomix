@@ -67,11 +67,13 @@ internal sealed class Float : Window
     }
 }
 
-internal sealed partial class Layer(Func<Anchor, string, Task<Response>> act, Action pause)
+internal sealed partial class Layer(Func<Anchor, string, Task<Response>> act, Action pause, Action silence)
 {
     sealed class Marker(Anchor data, Float window, Border panel)
     {
         internal readonly Anchor Data = data;
+        internal bool Saved = data.Word.Saved;
+        internal double Speed = data.Word.Speed;
         internal readonly Float Window = window;
         internal readonly Border Panel = panel;
     }
@@ -129,6 +131,7 @@ internal sealed partial class Layer(Func<Anchor, string, Task<Response>> act, Ac
     internal void CloseCard()
     {
         preview.Stop(); dwell.Stop(); leaving.Stop();
+        EndTools();
         active = null; pinned = counted = false;
         var old = card; card = null; old?.Close();
     }
@@ -191,7 +194,8 @@ internal sealed partial class Layer(Func<Anchor, string, Task<Response>> act, Ac
             {
                 e.Handled = true;
                 if (held) return;
-                CloseCard(); active = m; pinned = true;
+                bool previewCounted = active == m && counted;
+                CloseCard(); active = m; pinned = true; counted = previewCounted;
                 if (!flipped.Add(Key(m))) flipped.Remove(Key(m));
                 Paint(m); ShowCard(m, false);
             };
@@ -219,11 +223,11 @@ internal sealed partial class Layer(Func<Anchor, string, Task<Response>> act, Ac
         if (result.Error != null && active == m) { counted = false; Notice(result.Error, m.Data); }
     }
 
-    Button Command(string label, Action action, bool primary = false)
+    Button Command(string label, Action? action = null, bool primary = false)
     {
         var button = Ui.Button(label, primary);
         button.Padding = new Thickness(9, 5, 9, 5); button.Margin = new Thickness(2, 3, 4, 3); button.Focusable = false;
-        button.Click += (_, _) => action();
+        if (action != null) button.Click += (_, _) => action();
         return button;
     }
     Float Panel(UIElement body)
@@ -242,29 +246,29 @@ internal sealed partial class Layer(Func<Anchor, string, Task<Response>> act, Ac
     void ShowCard(Marker m, bool full)
     {
         preview.Stop(); dwell.Stop(); leaving.Stop();
+        EndTools();
         card?.Close();
-        var word = m.Data.Word;
         var body = new StackPanel();
         if (full)
         {
-            body.Width = 350;
-            body.Children.Add(Ui.Text(word.Ja + "  " + word.Kana, Size, true, Ink));
-            body.Children.Add(Ui.Text(word.Level + "   ·   " + word.Meaning, 14, true, Accent));
-            body.Children.Add(Ui.Text(word.Note, 14, false, Ink));
-            body.Children.Add(Ui.Text(word.Example, 15, false, Ink));
-            if (!string.IsNullOrEmpty(word.Credit)) body.Children.Add(Ui.Text(word.Credit, 11, false, Ink));
+            body.Width = Math.Clamp(SystemParameters.WorkArea.Width - 70, 240, 350);
+            Explanation(body, m);
         }
-        var buttons = new WrapPanel { Width = full ? 350 : 310 };
+        var buttons = new WrapPanel { Width = full ? body.Width : Math.Clamp(SystemParameters.WorkArea.Width - 70, 240, 310) };
         if (!full || !pinned) buttons.Children.Add(Command("Explain", async () =>
         {
             pinned = true; ShowCard(m, true); await Count(m);
         }, true));
+        buttons.Children.Add(SaveButton(m));
         buttons.Children.Add(Command("Too easy", () => _ = Modify(m, "master")));
         buttons.Children.Add(Command("Doesn’t fit here", () => _ = Modify(m, "reject")));
         buttons.Children.Add(Command("Pause app", pause));
         buttons.Children.Add(Command("Close", CloseCard));
         body.Children.Add(buttons);
-        card = Panel(body);
+        card = Panel(new ScrollViewer {
+            Content = body, MaxHeight = Math.Max(180, SystemParameters.WorkArea.Height - 85),
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+        });
         card.MouseEnter += (_, _) => leaving.Stop();
         card.MouseLeave += (_, _) => { if (!pinned) leaving.Start(); };
         card.Place(m.Data.Bounds);

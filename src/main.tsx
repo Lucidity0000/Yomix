@@ -1,3 +1,4 @@
+import { Media, type MediaMode } from './media/Media'
 import { resetCorrections } from './learning'
 import { markReady } from './bench'
 import { runOverlay } from './ai/local'
@@ -16,6 +17,7 @@ import '@fontsource-variable/dm-sans'
 import '@fontsource/lora/latin-600.css'
 import '@fontsource/lora/latin-400.css'
 import './style.css'
+import './features.css'
 
 if (location.hostname === 'yomu.local') Object.defineProperty(window, 'yomuLocalCheck', { value: runOverlay })
 const share = document.querySelector<HTMLTemplateElement>('#shared')
@@ -60,6 +62,8 @@ function App() {
   }, [])
   const [system, setSystem] = useState(prefersDark.matches)
   const [page, show] = useState<Page>('Reader')
+  const [media, setMedia] = useState<MediaMode>()
+  const articlePosition = useRef(0)
   const [tab, set] = useState<Tab>('Reading')
   const [doc, open] = useState<Document>(() =>
     makeDocument(
@@ -93,6 +97,7 @@ function App() {
     if (samples[doc.story.lang].includes(doc.story)) units.current.set(doc.story.lang + doc.story.id, doc)
     const key = story.lang + story.id
     const next = units.current.get(key) ?? makeDocument(story)
+    setMedia(undefined)
     open(next)
     if (story.lang !== s.language) change({ language: story.lang })
     window.scrollTo(0, 0)
@@ -117,6 +122,10 @@ function App() {
   }, [doc, s.language])
   function language(lang: Lang) {
     const story = doc.story
+    if (media) {
+      void change({ language: lang })
+      return
+    }
     if (lang !== story.lang) load(samples[lang].find((it) => it.id === story.id) ?? { ...story, lang })
     else if (lang !== s.language) change({ language: lang })
   }
@@ -138,6 +147,9 @@ function App() {
       history: {},
       easy: {},
       saved: {},
+      collections: undefined,
+      forms: undefined,
+      sync: undefined,
       wishlist: [],
       eraseRevision: (old.eraseRevision ?? 0) + 1,
     }))
@@ -148,7 +160,7 @@ function App() {
         <div className="frame header-inner">
           <button className="brand" onClick={() => go('Reader')}>
             <img src="./icon.svg" alt="" />
-            Yomu
+            Yomix
           </button>
           <nav>
             {nav.map(([name, Icon]) => (
@@ -159,7 +171,7 @@ function App() {
             ))}
           </nav>
           <div className="inline utilities">
-            <LanguageMenu lang={doc.story.lang} setLang={language} />
+            <LanguageMenu lang={media ? s.language : doc.story.lang} setLang={language} />
             <span className="divider" />
             <button
               className="icon theme"
@@ -172,11 +184,29 @@ function App() {
         </div>
       </header>
       <div className="frame">
-        {page === 'Reader' ? (
+        {page === 'Reader' && media ? (
+          <Media
+            mode={media}
+            onClose={() => {
+              setMedia(undefined)
+              requestAnimationFrame(() => {
+                window.scrollTo(0, articlePosition.current)
+                document
+                  .querySelector<HTMLButtonElement>('.file-menu > button')
+                  ?.focus({ preventScroll: true })
+              })
+            }}
+          />
+        ) : page === 'Reader' ? (
           <Reader
             key={doc.story.id + doc.story.lang + s.eraseRevision}
             doc={doc}
             load={load}
+            openMedia={(mode) => {
+              articlePosition.current = window.scrollY
+              setMedia(mode)
+              window.scrollTo(0, 0)
+            }}
             settings={(t) => go('Settings', t ?? 'Reading')}
           />
         ) : page === 'Vocabulary' ? (

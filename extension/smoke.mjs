@@ -1,6 +1,7 @@
 // Exercise both generated bundles with an in-memory Chrome messaging/storage
 // fixture. No extensions are installed and no network traffic is required.
 import { chromium } from 'playwright'
+import { checkCards } from './cards-smoke.mjs'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { existsSync } from 'node:fs'
@@ -33,8 +34,7 @@ try {
         '<p id="zh">趕上了</p>',
     }),
   )
-  await page.goto('http://localhost/reading')
-  await page.evaluate(() => {
+  await page.addInitScript(() => {
     // Expose the fixture shadow root for assertions in this document only.
     const attach = Element.prototype.attachShadow
     Element.prototype.attachShadow = function () {
@@ -46,6 +46,7 @@ try {
     const noop = { addListener() {} }
     window.granted = true
     window.modelRequests = []
+    window.voiceRequests = []
     window.stopped = []
     window.modelHost = null
     window.supply = Object.assign(new EventTarget(), { charging: true, level: 0.1 })
@@ -62,6 +63,10 @@ try {
         onInstalled: noop,
         onStartup: noop,
         sendMessage: async (data) => {
+          if (data.type === 'localVoice' || data.type === 'localQuiet') {
+            voiceRequests.push(data)
+            return false
+          }
           if (data.type === 'local') return new Promise((resolve) => modelRequests.push({ data, resolve }))
           if (data.type === 'stop') {
             stopped.push(data.id)
@@ -131,6 +136,8 @@ try {
       new Promise((resolve) =>
         messages[0](data, { id: 'test', url: 'chrome-extension://test/popup.html' }, resolve),
       )
+    window.requestOverlay = (request) =>
+      new Promise((resolve) => messages[1](request, { id: 'test' }, resolve))
     window.readSelection = (selector) => {
       const selection = getSelection()
       selection.selectAllChildren(document.querySelector(selector))
@@ -138,10 +145,16 @@ try {
     }
     window.state = () => structuredClone(local['yomu-v1'])
   })
-  await page.addScriptTag({ path: join(dir, 'worker.js') })
-  await page.addScriptTag({ path: join(dir, 'content.js') })
-  assert.ok((await page.evaluate(() => readSelection('[contenteditable]'))).error)
-  await page.evaluate(() => settings({ type: 'language', lang: 'zh' }))
+  async function freshDocument() {
+    await page.goto('http://localhost/reading')
+    await page.addScriptTag({ path: join(dir, 'worker.js') })
+    await page.addScriptTag({ path: join(dir, 'content.js') })
+    assert.ok((await page.evaluate(() => readSelection('[contenteditable]'))).error)
+    await page.evaluate(() => settings({ type: 'language', lang: 'zh' }))
+  }
+  await freshDocument()
+  await checkCards(page)
+  await freshDocument()
   assert.deepEqual(await page.evaluate(() => readSelection('#zh')), {})
   const term = page.locator('.token').first()
   await term.waitFor()

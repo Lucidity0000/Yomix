@@ -2,11 +2,18 @@
 
 Learn Japanese while reading English and Taiwanese Traditional Chinese. Tap an underlined Japanese word to see the original, then choose **Explain** for its reading, meaning and an example.
 
-**[Download the 3.0 release candidate](https://github.com/Lucidity0000/Yomix/releases/tag/v3.0.0-rc.1)** · [Installation](#distribution) · [Build from source](#build-and-verify) · [Test results](VERIFICATION.md)
+**4.0.0 development build** · [Installation](#distribution) · [Build from source](#build-and-verify) · [Verification](VERIFICATION.md) · [Previous 3.0 release candidate](https://github.com/Lucidity0000/Yomix/releases/tag/v3.0.0-rc.1)
 
-The 3.0 packages and interface still use the name **Yomu**. The Android APKs are debug builds and the Windows desktop executable is unsigned. Use these builds for evaluation.
+This build combines the three proposed milestones in the [feature specification](FEATURES.md) on top of the [3.0 reader](SPEC.md). Existing app IDs, package filenames and storage keys retain the **Yomu** name. The Android APKs are debug builds and the Windows desktop executable is unsigned. Back up study records before changing installations.
 
-This 3.0 release candidate follows the [Language Overlay specification](SPEC.md) across a web reader, portable HTML file, browser extension, Windows desktop app and Android app. The dictionary, examples, study tools and OCR work offline.
+## Try the new features
+
+1. Set the source to **Traditional Chinese**, open **Sample texts → 搭錯車了** and tap **間に合った**. Tap **Explain** to see **まにあった**. Choose **Listen**, change speed and use **Play example** or **Replay**. Install an offline Japanese voice in your OS if prompted. Expand **Why this word?** to compare making it in time with catching up to someone.
+2. Inside the explanation choose **Collections → New collection** and create **Travel**. In **Vocabulary → Saved**, type **まにあった** or **趕上** to find **間に合う**. Saving a second form adds it to the same entry. Deleting a collection keeps the saved words.
+3. Select a short expression and choose **Translate**. Try **bank** in English for multiple senses or **開冷氣** in Traditional Chinese. Only an explicit **Explain** on the selection records a lookup in its own reading unit.
+4. Paste **I made it in time for the train.** in English with the default profile. Tap the highlight and choose **Try this sentence**. Tap the Japanese sentence for the source. **Overlay settings → Immersion → Occasional sentences** lets you choose 10%, 25% or 50% for this passage. Choose **Mixed** to switch back. Only exact matches from the small bilingual set qualify.
+5. Choose **Open file** for a local video with SRT or WebVTT captions, a manga image or an EPUB or PDF. See [Reading local files](MEDIA.md) for navigation, OCR, supported formats and local resume positions.
+6. For optional two-device sync, see [Sync setup](SYNC.md). You need a private HTTPS relay. Both devices confirm pairing and the reader presses **Sync now** to exchange encrypted study records. Copies of the same backup on both devices can cause duplicate counts on first sync.
 
 ## Start reading
 
@@ -37,7 +44,7 @@ Automatic access is off by default. Windows uses UI Automation, Android uses a u
 
 ## What the app saves
 
-- Settings, site rules, bookmarks, wishlist terms, normalized sense IDs, lookup counts, review dates and mastery overrides are local to the installation. The web origin, the portable file, each browser profile’s extension, Windows desktop and Android each have their own storage. No account or cloud sync is involved.
+- Settings, site rules, bookmarks, wishlist terms, normalized sense IDs, lookup counts, review dates and mastery overrides are local to the installation. The web origin, the portable file, each browser profile’s extension, Windows desktop and Android each have their own storage. No account is required. Sync stays off until you opt in. Vocabulary backups include collections and saved forms and still accept the 3.0 format. Book positions and voice speed stay on the device.
 - Raw passages, offsets, occurrence toggles, corrections and sentence counters stay in memory. Learning records contain no post text or URLs. The browser decides how long site data and offline caches are retained.
 - Each posted passage or selection tracks explained items by sentence. A deliberate explanation counts immediately. A hover begins after 220 ms and must remain open for another second to count. A reveal alone never counts. After the limit, previously displayed highlights stay usable.
 - New contexts can prioritize eligible items after 1, 3 and 7 days. A **Too easy** override preserves history and excludes matching senses across both source languages within the installation. The undo action also restores the current sentence contribution. Clearing the translation cache leaves learning data intact. Erasing learning records requires confirmation.
@@ -63,7 +70,7 @@ For a local release candidate, build the Android fixture with `python3 android/b
 ### Tests
 
 - `npm test` covers all 15 ranges, sentence counters, inflection and sense scope, preferences, grammar, recall, scheduling, the lexicon, corrections, model prompts, request cancellation, alignment, backups and Windows measurement aggregation.
-- `npm run test:ui` covers keyboard, mouse and touch interactions, counting, offline restart and recovery, sharing, lessons, tutor consent and follow-ups, OCR, responsive layout and the extension. Chat API replies and Chrome extension APIs are fixtures. The portable file is served as a single offline document. The suite includes backup and import, the benchmark dialog and the offline review kit.
+- `npm run test:ui` covers keyboard, mouse and touch interactions, counting, offline restart and recovery, sharing, lessons, tutor consent and follow-ups, OCR, responsive layout and the extension. Chat API replies and Chrome extension APIs are fixtures. The portable file is served as a single offline document. The suite includes backup and import, listening with simulated voices, phrasebook search, sentence trials, local media, two-profile sync, the benchmark dialog and the offline review kit. Run `node test/media.mjs --portable` separately to check media in the standalone file.
 - `npm run test:model` runs a real Qwen install, offline reload, generation, automatic checking, pause, deletion and history test. Provide the exact Qwen release in `artifacts/models/qwen.gguf` or set `MODEL_FILE`. See [model instructions](MODELS.md).
 - `node extension/installed.mjs` runs an isolated installation test if the browser allows unpacked extensions. A skip leaves installation unverified.
 - `node test/local-model.mjs --portable` tests offline model use in the portable reader. For Hy-MT3 or authorized PLaMo weights see [offline translator tests](test/TRANSLATORS.md).

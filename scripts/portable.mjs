@@ -3,7 +3,14 @@
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { strToU8, zipSync } from 'fflate'
 import { gzipSync } from 'node:zlib'
-const packed = ['ocr/read.js', 'ocr/eng.bin', 'ocr/chi_tra.bin', 'wasm/wllama.wasm']
+const packed = [
+  'ocr/pdf.js',
+  'ocr/pdf.worker.js',
+  'ocr/read.js',
+  'ocr/eng.bin',
+  'ocr/chi_tra.bin',
+  'wasm/wllama.wasm',
+]
   .map(
     (path) =>
       '<script type="application/octet-stream" id="pack-' +
@@ -48,7 +55,10 @@ const guide = `Yomu for Windows
 5. Open Settings → Learning → Too easy to restore items.
 6. Use New text → Scan image for offline recognition. Review the result before inserting it.
 7. In Vocabulary, try the searchable dictionary and import UTF-8 lesson lists under Wishlist.
-8. See Translation guide.md for optional on-device models and opt-in tutoring.
+8. Use Open file for books, manga and subtitles. See MEDIA.md for file support.
+9. Use Collections in an explanation to organize your phrasebook. Select any expression for Translate.
+10. Under Overlay settings, choose Occasional sentences to try full Japanese for this passage.
+11. See Translation guide.md for optional on-device models and opt-in tutoring.
 
 Optional browser extension
 
@@ -66,6 +76,9 @@ writeFileSync(
     'tools/voxnexus.py': readFileSync('tools/voxnexus.py'),
     'tools/VoxNexus.md': readFileSync('tools/VoxNexus.md'),
     'Read me.txt': strToU8(guide),
+    'MEDIA.md': readFileSync('MEDIA.md'),
+    'SYNC.md': readFileSync('SYNC.md'),
+    'scripts/sync-relay.mjs': readFileSync('scripts/sync-relay.mjs'),
     'Translation guide.md': readFileSync('MODELS.md'),
     'Extension guide.md': readFileSync('extension/README.md'),
     'NOTICES.txt': readFileSync('dist/NOTICES.txt'),

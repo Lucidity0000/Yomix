@@ -24,6 +24,7 @@ internal sealed partial class Layer
     void StopKeyboard()
     {
         undoTimeout.Stop();
+        EndTools();
         var old = keyboard;
         keyboardTarget = null;
         keyboard = null;
@@ -39,7 +40,7 @@ internal sealed partial class Layer
         foreach (var marker in markers) marker.Window.Hide();
         int position = 0;
         bool operation = false, awaitingUndo = false, expanded = false;
-        var body = new StackPanel { Width = 330 };
+        var body = new StackPanel { Width = Math.Clamp(SystemParameters.WorkArea.Width - 70, 240, 330) };
         var scroll = new ScrollViewer { Content = body, MaxHeight = Math.Max(140, SystemParameters.WorkArea.Height - 110),
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         var panel = new Border { Background = Paper, BorderBrush = Accent, BorderThickness = new Thickness(2),
@@ -93,6 +94,7 @@ internal sealed partial class Layer
         void DrawFocus(string? message = null)
         {
             if (keyboard != window) return;
+            EndTools();
             var m = keyboardTarget = markers[position];
             var word = m.Data.Word;
             var original = word.Original != flipped.Contains(Key(m));
@@ -121,15 +123,11 @@ internal sealed partial class Layer
                 body.Children.Add(Ui.Text("Enter toggles · ← / → change highlight · Tab for actions", 12, false, Ink));
                 if (expanded)
                 {
-                    var explanation = Ui.Text($"{word.Ja}  {word.Kana}\n{word.Meaning}  ·  {word.Level}\n{word.Note}\n{word.Example}", Math.Max(14,Size-3), false, Ink);
-                    AutomationProperties.SetName(explanation,explanation.Text);
-                    AutomationProperties.SetLiveSetting(explanation,AutomationLiveSetting.Polite);
-                    announcement = explanation;
-                    body.Children.Add(explanation);
-                    if (!string.IsNullOrEmpty(word.Credit)) body.Children.Add(Ui.Text(word.Credit, 12, false, Ink));
+                    announcement = Explanation(body, m, true);
                 }
                 var actions = new WrapPanel();
                 if (!expanded) actions.Children.Add(Control("Explain", () => _ = Run("explain")));
+                actions.Children.Add(SaveButton(m, true));
                 actions.Children.Add(Control("Too easy", () => _ = Run("master")));
                 actions.Children.Add(Control("Doesn’t fit here", () => _ = Run("reject")));
                 actions.Children.Add(Control("Previous", () => Move(-1)));

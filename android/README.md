@@ -1,6 +1,6 @@
 # Yomu for Android
 
-These development builds use version 3.0.0 (code 4), require Android 8.0 or later with an up-to-date Android System WebView, and target API 34.
+These development builds use version 4.0.0 (code 5), require Android 8.0 or later with an up-to-date Android System WebView, and target API 34.
 
 | Build                              | Android package                 | Network access                                                                                                          |
 | ---------------------------------- | ------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
@@ -13,9 +13,11 @@ Each installation keeps its own settings, consent, models and learning history. 
 
 Open Yomu directly or select English or Traditional Chinese in a supported app and choose **Share → Yomu**. Apps with Android's text-processing menu may also show **Yomu** directly. Shared input is limited to 60,000 plain-text characters. If the sender shares only a URL, select a passage before sharing.
 
-The system file picker grants access to a single local image for text recognition, a TXT or CSV lesson list, or a GGUF file for the reader's optional local model. In **Settings → Translation & tutor**, review the model terms before importing a compatible file. Both builds check the expected model size and hash. Model support depends on device memory, model format and WebView features.
+Choose **Open file** for a local manga page, video, subtitles, EPUB or PDF. Each picker grants access to one chosen file. [Reading local files](../MEDIA.md) covers the available actions. The reader also accepts an image for text recognition, a TXT or CSV lesson list, or a GGUF file for the reader's optional local model. In **Settings → Translation & tutor**, review the model terms before importing a compatible file. Both builds check the expected model size and hash. Model support depends on device memory, model format and WebView features.
 
-**Yomu online** also offers model downloads after confirmation and a separate cloud connection for explicit reader requests. Copy the displayed model URL into a browser to read the terms. The cloud endpoint must use HTTPS and allow CORS for `https://appassets.androidplatform.net`. Its address, key and consent last for the session. Access can incur charges. The reader blocks external navigation, cleartext traffic and remote scripts. Its request filter permits HTTPS model downloads from Hugging Face and requests to the configured provider's Chat Completions API. The offline build blocks network loads. Both builds block network loads in the accessibility service. Its optional model checks use installed files only. Neither WebView exposes a native JavaScript bridge.
+**Yomu online** also offers model downloads after confirmation and a separate cloud connection for explicit reader requests. Copy the displayed model URL into a browser to read the terms. The cloud endpoint must use HTTPS and allow CORS for `https://appassets.androidplatform.net`. Its address, key and consent last for the session. Access can incur charges. The reader blocks external navigation, cleartext traffic and remote scripts. Its request filter permits HTTPS model downloads from Hugging Face and requests to the configured provider's Chat Completions API. It also allows opt-in [sync](../SYNC.md) at the selected HTTPS relay's `/yomix/sync` endpoint. The offline build blocks network loads. Both builds block network loads in the accessibility service. Its optional model checks use installed files only. The bundled reader has a dedicated message channel for local speech requests and cancellation. Neither WebView exposes arbitrary Java methods.
+
+In **Explain**, use **Listen** for the displayed reading or **Play example** for the Japanese example. Playback requires an installed Japanese text-to-speech voice with offline support. Use **Why this word?** when available, or **Save** to keep the form in your vocabulary. In the reader you can also add the word to several collections. Select an unhighlighted phrase and choose **Translate** for a manual dictionary lookup.
 
 ## Try the optional overlay
 

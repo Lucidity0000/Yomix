@@ -1,3 +1,4 @@
+import { validName, collectionName } from './phrasebook'
 import { dictionary } from './dictionary'
 import type { Learning, HistoryItem } from './types'
 
@@ -34,7 +35,7 @@ function records<T>(value: unknown, decode: (id: string, item: unknown) => T) {
   }
   return result
 }
-function validated(data: Pick<Record<string, unknown>, keyof Learning>): Learning {
+function validated(data: Partial<Record<keyof Learning, unknown>>): Learning {
   const history = records<HistoryItem>(data.history, (_, value) => {
     const h = object(value)
     const posts = integer(h.posts)
@@ -64,7 +65,34 @@ function validated(data: Pick<Record<string, unknown>, keyof Learning>): Learnin
     if (!term || term.length > 96 || /[\ud800-\udfff]/u.test(term)) return invalid()
     wishlist.add(term)
   }
-  return { history, easy, saved, wishlist: [...wishlist] }
+  const out: Learning = { history, easy, saved, wishlist: [...wishlist] }
+  if (data.forms !== undefined)
+    out.forms = records<string[]>(data.forms, (id, forms) => {
+      if (
+        !Object.hasOwn(saved, id) ||
+        !Array.isArray(forms) ||
+        !forms.length ||
+        forms.some((f) => typeof f !== 'string' || !known.get(id)?.has(f))
+      )
+        return invalid()
+      return [...new Set(forms)]
+    })
+  if (data.collections !== undefined) {
+    out.collections = {}
+    for (const [key, value] of Object.entries(object(data.collections))) {
+      if (!/^[a-z0-9_-]{1,80}$/i.test(key) || key in Object.prototype) return invalid()
+      const { name, ids } = object(value)
+      if (
+        typeof name !== 'string' ||
+        !validName(collectionName(name)) ||
+        !Array.isArray(ids) ||
+        ids.some((id) => typeof id !== 'string' || !Object.hasOwn(saved, id))
+      )
+        return invalid()
+      out.collections[key] = { name: collectionName(name), ids: [...new Set(ids)] }
+    }
+  }
+  return out
 }
 export function encodeBackup(data: Learning) {
   const text = JSON.stringify({ format: version, ...validated(data) })
@@ -82,8 +110,7 @@ export function decodeBackup(text: string) {
   }
   const data = object(parsed)
   if (data.format !== version) return invalid()
-  const { history, easy, saved, wishlist } = data
-  return validated({ history, easy, saved, wishlist })
+  return validated(data)
 }
 export function mergeBackup(existing: Learning, backup: Learning): Learning {
   const saved = { ...existing.saved }
@@ -115,5 +142,26 @@ export function mergeBackup(existing: Learning, backup: Learning): Learning {
       ...(reviews ? { reviews } : {}),
     }
   }
-  return { history, saved, easy, wishlist: [...new Set([...existing.wishlist, ...backup.wishlist])] }
+  const result: Learning = {
+    history,
+    saved,
+    easy,
+    wishlist: [...new Set([...existing.wishlist, ...backup.wishlist])],
+  }
+  if (existing.forms || backup.forms) {
+    result.forms = { ...existing.forms }
+    for (const [id, forms] of Object.entries(backup.forms ?? {}))
+      result.forms[id] = [...new Set([...(existing.forms?.[id] ?? []), ...forms])]
+  }
+  if (existing.collections || backup.collections) {
+    result.collections = { ...existing.collections }
+    for (const [key, group] of Object.entries(backup.collections ?? {})) {
+      const prev = result.collections[key]
+      result.collections[key] = {
+        name: prev?.name ?? group.name,
+        ids: [...new Set([...(prev?.ids ?? []), ...group.ids])],
+      }
+    }
+  }
+  return result
 }

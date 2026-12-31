@@ -21,6 +21,11 @@ public final class PolicyTest {
         assert OverlayPolicy.readerRequest("https", "cdn.hf.co", "/blob", "GET", false);
         for (String method : new String[]{"POST", "OPTIONS"}) {
             String path = "/v1/chat/completions";
+            assert OverlayPolicy.readerRequest("https", "sync.example.net", "/yomix/sync", method, false);
+            assert !OverlayPolicy.readerRequest("http", "sync.example.net", "/yomix/sync", method, false);
+            assert !OverlayPolicy.readerRequest("https", "sync.example.net", "/yomix/sync", method, true);
+            assert !OverlayPolicy.readerRequest("https", "sync.example.net", "/yomix/sync", "GET", false);
+            assert !OverlayPolicy.readerRequest("https", "sync.example.net", "/yomix/sync/extra", method, false);
             assert OverlayPolicy.readerRequest("https", "api.example.net", path, method, false);
             assert !OverlayPolicy.readerRequest("http", "api.example.net", path, method, false);
             assert !OverlayPolicy.readerRequest("https", "api.example.net", path, method, true);

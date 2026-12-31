@@ -9,7 +9,8 @@ export function read(): Promise<State> {
     )
 }
 export type Action =
-  | { type: 'lookup'; id: string; newPost: boolean }
+  | { type: 'lookup'; id: string; newPost: boolean; manual?: boolean }
+  | { type: 'save'; id: string; ja: string; collection?: string }
   | { type: 'easy'; id: string; ja: string }
   | { type: 'undo'; id: string; date: number }
   | { type: 'site'; host: string; status: Site['status']; auto?: boolean }

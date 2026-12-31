@@ -1,3 +1,4 @@
+import { hasBookmark, saveForm, unsave } from './phrasebook'
 import { useSyncExternalStore } from 'react'
 import { initialState, normalizeState } from './types'
 import type { State, Entry } from './types'
@@ -90,15 +91,10 @@ export async function change(patch: Change, done?: () => void) {
   refresh()
   return true
 }
-export function toggleSave(entry: Entry) {
+export function toggleSave(entry: Entry, wholeSense = false) {
   const id = entry.id
   void change(
-    (s) => {
-      const saved = { ...s.saved }
-      if (saved[id]) delete saved[id]
-      else saved[id] = Date.now()
-      return { saved }
-    },
+    (s) => (hasBookmark(s, entry, wholeSense) ? unsave(s, id) : saveForm(s, entry)),
     () => notify(data.saved[id] ? 'Saved to vocabulary' : 'Removed from saved words'),
   )
 }

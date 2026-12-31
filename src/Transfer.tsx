@@ -100,8 +100,9 @@ export function Transfer() {
     <div className="row vertical">
       <b>Vocabulary backup</b>
       <small>
-        Move your learning progress between devices. Backups include history, review dates, bookmarks, Too
-        easy marks and your wishlist. Texts, account details and permissions stay on this device.
+        Move your learning progress between devices. Backups include history, review dates, bookmarks, saved
+        forms, collections, Too easy marks and your wishlist. Texts, account details and permissions stay on
+        this device.
       </small>
       <div className="inline wrap">
         <button className="outline" onClick={save}>
@@ -169,7 +170,8 @@ export function Transfer() {
                 <div className="source-line">
                   {Object.keys(preview.saved).length} bookmarks · {Object.keys(preview.history).length}{' '}
                   studied items · {Object.keys(preview.easy).length} Too easy marks ·{' '}
-                  {preview.wishlist.length} wishlist entries
+                  {preview.wishlist.length} wishlist entries · {Object.keys(preview.collections ?? {}).length}{' '}
+                  collections
                 </div>
                 <small>
                   Existing items stay. Duplicate counts use the larger value. Imported Too easy marks can hide

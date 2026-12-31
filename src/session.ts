@@ -1,3 +1,4 @@
+import { Immersion } from './immersion'
 import { recallOpportunities, rememberRejection, wasRejected } from './learning'
 import type { Match, Lang, State } from './types'
 import { lookup, rejectionKey, sample } from './engine'
@@ -14,13 +15,16 @@ export class Unit {
   hidden = new Set<string>()
   rejected = new Set<string>()
   readonly sections: Sections
+  readonly immersion: Immersion
   constructor(
     readonly text: string,
     readonly lang: Lang,
     readonly id: string,
     article = false,
+    sections?: Sections,
   ) {
-    this.sections = new Sections(text, article)
+    this.immersion = new Immersion(text, lang)
+    this.sections = sections ?? new Sections(text, article)
   }
   get count() {
     return this.sections.count
@@ -96,6 +100,7 @@ export class Unit {
             },
             () => {
               recover()
+              this.immersion.restore(rejectionKey(m))
               suppressed.forEach((x) => this.hidden.delete(rejectionKey(x)))
             },
           )

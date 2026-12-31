@@ -4,8 +4,7 @@ import { createWorker, OEM, PSM, type Worker } from 'tesseract.js'
 import { assetURL, bytes } from './assets'
 import type { Lang } from './types'
 
-export function Ocr({ lang, append }: { lang: Lang; append: (text: string) => void }) {
-  const input = useRef<HTMLInputElement>(null)
+export function useScan(lang: Lang) {
   const task = useRef<{ worker?: Worker } | undefined>(undefined)
   const [percent, set] = useState<number>()
   const [result, show] = useState('')
@@ -16,7 +15,7 @@ export function Ocr({ lang, append }: { lang: Lang; append: (text: string) => vo
     job?.worker?.terminate()
   }
   useEffect(() => stop, [])
-  async function scan(image: File) {
+  async function scan(image: File | HTMLCanvasElement, layout: 'block' | 'page' = 'block') {
     stop()
     const job: { worker?: Worker } = {}
     task.current = job
@@ -25,10 +24,19 @@ export function Ocr({ lang, append }: { lang: Lang; append: (text: string) => vo
     show('')
     let path = ''
     try {
-      if (image.size > 24 * 1024 * 1024) throw new Error('Choose an image under 24 MB.')
-      if (image.type && !['image/png', 'image/jpeg', 'image/webp', 'image/bmp'].includes(image.type))
+      if (image instanceof File && image.size > 24 * 1024 * 1024)
+        throw new Error('Choose an image under 24 MB.')
+      if (
+        image instanceof File &&
+        image.type &&
+        !['image/png', 'image/jpeg', 'image/webp', 'image/bmp'].includes(image.type)
+      )
         throw new Error('Use a PNG, JPEG, WebP or BMP image.')
       const bitmap = await createImageBitmap(image)
+      if (task.current !== job) {
+        bitmap.close()
+        return
+      }
       const scale = Math.min(2, 2900 / Math.max(bitmap.width, bitmap.height))
       const canvas = document.createElement('canvas')
       canvas.width = Math.round(bitmap.width * scale)
@@ -58,7 +66,10 @@ export function Ocr({ lang, append }: { lang: Lang; append: (text: string) => vo
         await job.worker.terminate()
         return
       }
-      await job.worker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_BLOCK, user_defined_dpi: '200' })
+      await job.worker.setParameters({
+        tessedit_pageseg_mode: layout === 'page' ? PSM.AUTO : PSM.SINGLE_BLOCK,
+        user_defined_dpi: '200',
+      })
       const {
         data: { text },
       } = await job.worker.recognize(canvas)
@@ -84,6 +95,22 @@ export function Ocr({ lang, append }: { lang: Lang; append: (text: string) => vo
       }
     }
   }
+  return {
+    scan,
+    result,
+    show,
+    error,
+    percent,
+    cancel: () => {
+      stop()
+      set(undefined)
+    },
+  }
+}
+
+export function Ocr({ lang, append }: { lang: Lang; append: (text: string) => void }) {
+  const input = useRef<HTMLInputElement>(null)
+  const { scan, result, show, error, percent, cancel } = useScan(lang)
   return (
     <div className="scan">
       <input
@@ -109,13 +136,7 @@ export function Ocr({ lang, append }: { lang: Lang; append: (text: string) => vo
           Scan image
         </button>
         {percent !== undefined ? (
-          <button
-            className="link"
-            onClick={() => {
-              stop()
-              set(undefined)
-            }}
-          >
+          <button className="link" onClick={cancel}>
             Scanning {percent}% · Cancel
           </button>
         ) : (

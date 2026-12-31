@@ -20,6 +20,7 @@ import { change, extension, android, notify, useData } from './store'
 import { Density, Dialog, FontSize, Language, Limit, Switch, Theme } from './ui'
 import { WordCollection } from './Library'
 import { clearCache } from './engine'
+import { Sync } from './sync/Sync'
 import { Transfer } from './Transfer'
 import { DeviceCheck } from './DeviceCheck'
 import { Engines } from './ai/Engines'
@@ -467,7 +468,8 @@ export function Settings({
                     Clear translation cache
                   </button>
                 </Row>
-                <Transfer key={s.eraseRevision} />
+                <Transfer key={'backup-' + s.eraseRevision} />
+                <Sync key={s.eraseRevision} />
                 <DeviceCheck />
                 <details className="attribution">
                   <summary>Dictionary sources and licenses</summary>

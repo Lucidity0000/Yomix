@@ -1,5 +1,6 @@
 import { cp, rm, readFile, writeFile } from 'node:fs/promises'
 const libraries = [
+  'pdfjs-dist',
   'fflate',
   '@noble/hashes',
   'react',

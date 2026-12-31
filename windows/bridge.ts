@@ -11,12 +11,15 @@ import {
   type Register,
   type Lang,
 } from '../src/types'
+import { contrast } from '../src/extras'
+import { saveForm } from '../src/phrasebook'
+import { readSpeed, setSpeed, speak, stopSpeech } from '../src/speech'
 import { sample, lookup, rejectionKey } from '../src/engine'
 import { recallOpportunities, rememberRejection, resetCorrections, wasRejected } from '../src/learning'
 import { OverlayChecks, overlayModel, type OverlayRunner } from '../src/ai/overlay'
 
 type Request = {
-  type: 'analyze' | 'action' | 'selection' | 'discard' | 'shown' | 'viewport' | 'placeable'
+  type: 'analyze' | 'action' | 'selection' | 'discard' | 'shown' | 'viewport' | 'placeable' | 'silence'
   page?: number
   units?: string[]
   request: number
@@ -37,7 +40,8 @@ type Request = {
   text: string
   battery: boolean
   key: string
-  command: 'explain' | 'master' | 'undo' | 'reject'
+  command:
+    'explain' | 'master' | 'undo' | 'reject' | 'listen' | 'example' | 'save' | 'slow' | 'normal' | 'fast'
 }
 type Session = {
   revision: number
@@ -103,7 +107,15 @@ function retain() {
   }
   checks.retain(active)
 }
+// Silence does not require a live grant. An interrupted playback request
+// must not start after the marker or its explanation has disappeared.
+let voiceEpoch = 0
+function silence() {
+  voiceEpoch++
+  stopSpeech()
+}
 function stop(clear = false) {
+  silence()
   proposals.clear()
   scopes.clear()
   if (clear) checks.clear()
@@ -289,6 +301,9 @@ function analyze(q: Request, s: State) {
       note: e.note[lang],
       example: e.example,
       credit: e.exampleCredit,
+      contrast: contrast(e, lang, q.text),
+      speed: readSpeed(),
+      saved: !!s.saved[e.id] && !!s.forms?.[e.id]?.includes(e.ja),
       original: u.originals.has(m.start),
     })
     if (words.length >= (model ? 32 : 16)) break
@@ -369,6 +384,7 @@ async function action(q: Request) {
   const m = u?.matches.get(q.key)
   if (!m || !u) return { error: 'This passage has changed.' }
   const { id, ja, base } = m.entry
+  const requested = voiceEpoch
   const task = () => {
     const s = read()
     if (
@@ -396,6 +412,25 @@ async function action(q: Request) {
     }
     if (!u.displayed.has(q.key) || s.easy[id] || u.hidden.has(q.key) || u.rejected.has(q.key))
       return { error: 'Expression no longer active.' }
+    if (q.command === 'save') {
+      Object.assign(s, saveForm(s, m.entry))
+      save()
+      return { notice: base + ' saved to vocabulary' }
+    }
+    if (q.command === 'slow' || q.command === 'normal' || q.command === 'fast') {
+      setSpeed({ slow: 0.75, normal: 1, fast: 1.25 }[q.command])
+      return { speed: readSpeed() }
+    }
+    if (q.command === 'listen' || q.command === 'example') {
+      if (requested !== voiceEpoch) return { error: 'This explanation has closed.' }
+      // Do not accept arbitrary speech text from the native message. The
+      // user-facing WPF overlay can be active while WebView2 is minimized.
+      const item = q.command === 'listen' ? m.entry.kana : m.entry.example
+      const failed = () => desktop.postMessage({ type: 'voice-error', page, unit: q.unit, key: q.key })
+      if (!speak(item, readSpeed(), () => {}, failed, true))
+        return { error: 'Install a Japanese voice in Windows Settings → Time & language → Speech.' }
+      return {}
+    }
     if (q.command === 'explain') {
       s.history[id] = lookup(s.history[id], !u.lookedUp.has(id))
       save()
@@ -434,6 +469,10 @@ async function action(q: Request) {
 }
 desktop.addEventListener('message', async ({ data: q }) => {
   try {
+    if (q.type === 'silence') {
+      silence()
+      return
+    }
     if (q.type === 'viewport') {
       viewport(q)
       return
@@ -443,6 +482,7 @@ desktop.addEventListener('message', async ({ data: q }) => {
       return
     }
     if (q.type === 'discard') {
+      silence()
       if (q.revoked) {
         const expired = (unit: string) => q.revoked!.some((prefix) => unit.startsWith(prefix))
         for (const unit of proposals.keys()) if (expired(unit)) proposals.delete(unit)

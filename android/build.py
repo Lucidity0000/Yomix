@@ -45,7 +45,7 @@ def assets(target):
     if index.count('<head>') != 1 or index.count('<body>') != 1:
         raise ValueError('Regenerate dist with npm run build')
     policy = ("default-src 'none'; script-src 'self' 'wasm-unsafe-eval' blob:; "
-              "img-src 'self' data: blob:; font-src 'self'; style-src 'self' 'unsafe-inline'; "
+              "img-src 'self' data: blob:; media-src blob:; font-src 'self'; style-src 'self' 'unsafe-inline'; "
               "connect-src 'self' blob: data:; worker-src 'self' blob:; base-uri 'none'; form-action 'none'")
     head = '<head><meta http-equiv="Content-Security-Policy" content="' + policy + '">'
     (target / 'index.html').write_text(index.replace('<head>', head), encoding='utf-8')
@@ -155,7 +155,7 @@ def package(work, aapt, platform, sign, output, flavor, network):
     if not all(value in manifest for value in required):
         raise ValueError('Missing launcher or Android share intent')
     metadata = subprocess.check_output([aapt, 'dump', 'badging', target], text=True)
-    expected = f"package: name='{app_id}' versionCode='4' versionName='3.0.0'"
+    expected = f"package: name='{app_id}' versionCode='5' versionName='4.0.0'"
     if not metadata.startswith(expected) or 'application-debuggable' in metadata:
         raise ValueError('Unexpected app package, version or debug flag')
     print(target.name, permissions.strip(), '· share and protected accessibility service found')

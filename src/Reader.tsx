@@ -1,3 +1,9 @@
+import { SelectionTools, selectedText } from './SelectionTools'
+import { Popup } from './Popup'
+import { Gloss } from './Gloss'
+import type { PassageProps } from './Passage'
+import type { MediaMode } from './media/Media'
+import { Clapperboard, PanelsTopLeft, FolderOpen, Blend } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useReducer } from 'react'
 import type { ReactNode, RefObject } from 'react'
 import {
@@ -18,11 +24,10 @@ import {
   SlidersHorizontal,
   X,
   PencilLine,
-  TextSelect,
   MousePointerClick,
   Sparkles,
 } from 'lucide-react'
-import type { Entry, Match, Lang, Preferences } from './types'
+import type { Match, Lang, Preferences } from './types'
 import { change, useData, notify } from './store'
 import { samples, type Story } from './stories'
 import { rejectionKey } from './engine'
@@ -42,7 +47,7 @@ export function makeDocument(story: Story): Document {
   return { story, unit: new Unit(story.text, story.lang, story.title, story.category === 'My text') }
 }
 
-function QuickSettings({ open, unit }: { open: () => void; unit: Unit }) {
+function QuickSettings({ open, unit, redraw }: { open: () => void; unit: Unit; redraw: () => void }) {
   const s = useData()
   const p = s.prefs
   const set = (patch: Partial<Preferences>) => void change((old) => ({ prefs: { ...old.prefs, ...patch } }))
@@ -72,6 +77,49 @@ function QuickSettings({ open, unit }: { open: () => void; unit: Unit }) {
         <Levels p={p} set={set} />
         <Density p={p} set={set} />
         <Limit p={p} set={set} />
+        <div className="field immersion">
+          <label className="between">
+            Immersion
+            <select
+              aria-label="Immersion"
+              disabled={!on}
+              value={
+                unit.immersion.trial !== undefined
+                  ? 'trial'
+                  : unit.immersion.frequency
+                    ? 'occasional'
+                    : 'mixed'
+              }
+              onChange={(e) => {
+                unit.immersion.setFrequency(e.target.value === 'occasional' ? 10 : 0)
+                redraw()
+              }}
+            >
+              <option value="mixed">Mixed</option>
+              {unit.immersion.trial !== undefined && <option value="trial">One sentence</option>}
+              <option value="occasional">Occasional sentences</option>
+            </select>
+          </label>
+          {unit.immersion.frequency > 0 && (
+            <div className="inline rates">
+              {([10, 25, 50] as const).map((n) => (
+                <button
+                  key={n}
+                  aria-pressed={unit.immersion.frequency === n}
+                  onClick={() => {
+                    unit.immersion.setFrequency(n)
+                    redraw()
+                  }}
+                >
+                  {n}%
+                </button>
+              ))}
+            </div>
+          )}
+          {unit.immersion.frequency > 0 && (
+            <small>Applies to upcoming eligible sentences in this text.</small>
+          )}
+        </div>
         {unit.count > 0 && (
           <div className="count" role="status">
             {unit.sections.partNumber && 'Part ' + unit.sections.partNumber + ' · '}
@@ -87,121 +135,6 @@ function QuickSettings({ open, unit }: { open: () => void; unit: Unit }) {
   )
 }
 
-export function Gloss({ entry, lang }: { entry: Entry; lang: Lang }) {
-  return (
-    <>
-      <div className="gloss-title">
-        <b lang="ja">{entry.ja}</b>
-        <span lang="ja">{entry.kana}</span>
-        <span className="level-tag">{entry.level}</span>
-      </div>
-      <div className="meaning">{entry.meaning[lang]}</div>
-      <div className="caption">{lang === 'en' ? 'Usage' : '用法'}</div>
-      <p>{entry.note[lang]}</p>
-      <div className="caption">{lang === 'en' ? 'Example' : '例句'}</div>
-      <p lang="ja">{entry.example}</p>
-      {entry.exampleCredit && <small>{entry.exampleCredit}</small>}
-    </>
-  )
-}
-function Popup({
-  anchor,
-  children,
-  preview,
-  leave,
-  enter,
-  close,
-  pinned,
-}: {
-  anchor: HTMLElement
-  children: ReactNode
-  preview: boolean
-  leave: () => void
-  enter: () => void
-  close: () => void
-  pinned: boolean
-}) {
-  const box = useRef<HTMLDivElement>(null)
-  useLayoutEffect(() => {
-    const panel = box.current!
-    const position = () => {
-      if (!anchor.isConnected) {
-        close()
-        return
-      }
-      const a = anchor.getBoundingClientRect()
-      const w = panel.offsetWidth,
-        h = panel.offsetHeight
-      if (a.bottom < 0 || a.top > innerHeight) {
-        close()
-        return
-      }
-      const above = a.bottom + h + 12 > innerHeight && a.top > h + 12
-      const left = Math.min(innerWidth - w - 12, Math.max(12, a.left + (a.width - w) / 2))
-      panel.style.left = left + 'px'
-      panel.style.top =
-        Math.max(8, Math.min(innerHeight - h - 8, above ? a.top - h - 9 : a.bottom + 9)) + 'px'
-      panel.style.setProperty('--pointer', Math.max(15, Math.min(w - 15, a.left + a.width / 2 - left)) + 'px')
-      panel.dataset.above = String(above)
-    }
-    position()
-    const measure = new ResizeObserver(position)
-    measure.observe(panel)
-    window.addEventListener('scroll', position, true)
-    window.addEventListener('resize', position)
-    return () => {
-      measure.disconnect()
-      window.removeEventListener('resize', position)
-      window.removeEventListener('scroll', position, true)
-    }
-  }, [anchor, close, children])
-  useEffect(() => {
-    const outside = (e: Event) => {
-      const target = e.target as Node
-      if (!box.current?.contains(target) && !anchor.contains(target)) close()
-    }
-    const esc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        close()
-        anchor.focus({ preventScroll: true })
-      }
-    }
-    const back = () => close()
-    const scroll = () => {
-      if (preview) close()
-    }
-    const visibility = () => {
-      if (document.hidden && preview) close()
-    }
-    window.addEventListener('pointerdown', outside)
-    window.addEventListener('keydown', esc)
-    window.addEventListener('scroll', scroll)
-    document.addEventListener('visibilitychange', visibility)
-    if (pinned) window.addEventListener('popstate', back)
-    if (pinned && matchMedia('(pointer:coarse)').matches && !history.state?.card)
-      history.pushState({ card: true }, '')
-    return () => {
-      window.removeEventListener('pointerdown', outside)
-      window.removeEventListener('keydown', esc)
-      window.removeEventListener('popstate', back)
-      window.removeEventListener('scroll', scroll)
-      document.removeEventListener('visibilitychange', visibility)
-      if (pinned && history.state?.card) history.back()
-    }
-  }, [preview, close, anchor, pinned])
-  return (
-    <div
-      ref={box}
-      className={'popup ' + (!pinned && !preview ? 'strip' : '')}
-      role="dialog"
-      aria-label={pinned || preview ? 'Japanese explanation' : 'Word actions'}
-      onPointerEnter={enter}
-      onPointerLeave={leave}
-    >
-      {children}
-    </div>
-  )
-}
 type Active = { m: Match; el: HTMLElement; mode: 'preview' | 'strip' | 'pinned' }
 
 function NewText({
@@ -286,23 +219,7 @@ function NewText({
   )
 }
 
-// The visual tree is flat. Replace each translated run with its original when
-// copying a selection, including one whose endpoints land inside a replacement.
-function selectedText(el: HTMLElement): string {
-  const selection = window.getSelection()
-  if (!selection || selection.isCollapsed || !selection.rangeCount) return ''
-  const range = selection.getRangeAt(0)
-  if (!el.contains(range.commonAncestorContainer)) return ''
-  const same = range.startContainer.parentElement?.closest('[data-source]') as HTMLElement | null
-  if (same?.contains(range.endContainer)) return same.dataset.source!
-  const fragment = range.cloneContents()
-  fragment.querySelectorAll<HTMLElement>('[data-source]').forEach((n) => {
-    n.textContent = n.dataset.source!
-  })
-  return fragment.textContent ?? ''
-}
-
-function holdProps(hold: (v: boolean) => void) {
+export function holdProps(hold: (v: boolean) => void) {
   return {
     onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
       e.currentTarget.setPointerCapture(e.pointerId)
@@ -322,9 +239,10 @@ function holdProps(hold: (v: boolean) => void) {
     onBlur: () => hold(false),
   }
 }
-function useReveal(shortcut: string) {
+export function useReveal(shortcut: string) {
   const [reveal, hold] = useState(false)
   useEffect(() => {
+    if (!shortcut) return
     const down = (e: KeyboardEvent) => {
       if (
         e.key === shortcut &&
@@ -354,14 +272,22 @@ function useReveal(shortcut: string) {
 }
 function useVisible(body: RefObject<HTMLDivElement | null>, unit: Unit, matches: Match[]) {
   const [, update] = useReducer((n) => n + 1, 0)
-  const key = matches.map(rejectionKey).join(',')
+  const key =
+    unit.immersion.frequency + ':' + matches.map((m) => rejectionKey(m) + (m.full ? 'f' : '')).join(',')
   useLayoutEffect(() => {
     if (!body.current) return
     const observer = new IntersectionObserver((items) => {
       let changed = false
       for (const item of items)
         if (item.isIntersecting) {
+          const marker = (item.target as HTMLElement).dataset.plan
+          if (marker !== undefined) {
+            unit.immersion.visit(Number(marker), false)
+            observer.unobserve(item.target)
+            continue
+          }
           const start = Number((item.target as HTMLElement).dataset.at)
+          if (item.target.classList.contains('sentence-word')) unit.immersion.visit(start, true)
           if (!unit.appeared.has(start)) {
             unit.appeared.add(start)
             changed = true
@@ -370,28 +296,35 @@ function useVisible(body: RefObject<HTMLDivElement | null>, unit: Unit, matches:
         }
       if (changed) update()
     })
-    body.current.querySelectorAll('[data-at]').forEach((el) => observer.observe(el))
+    body.current.querySelectorAll('[data-at],[data-plan]').forEach((el) => observer.observe(el))
     return () => observer.disconnect()
   }, [unit, key, body])
 }
 
 export function Reader({
   doc,
-  load,
-  settings,
+  load = () => {},
+  settings = () => {},
+  embedded,
+  openMedia,
 }: {
   doc: Document
-  load: (s: Story) => void
-  settings: (tab?: Tab) => void
+  embedded?: PassageProps
+  openMedia?: (mode: MediaMode) => void
+  load?: (s: Story) => void
+  settings?: (tab?: Tab) => void
 }) {
   const { story, unit } = doc
   const s = useData()
   const [modal, show] = useState<'new' | 'edit' | 'prefs' | null>(null)
   const [, redraw] = useReducer((n) => n + 1, 0)
+  const [shared, clearShared] = useState(
+    story.category === 'Shared' || story.id.startsWith('selection-') ? story.text : undefined,
+  )
   const [study, focusTerm] = useState<Match>()
   const [active, activate] = useState<Active>()
-  const [reveal, hold] = useReveal(s.shortcut)
-  const [selection, select] = useState('')
+  const [held, hold] = useReveal(embedded ? '' : s.shortcut)
+  const reveal = embedded?.reveal ?? held
   const [offer, suggest] = useState<{ prefs: string; changes: Partial<Preferences> }>()
   const prefsKey = JSON.stringify(s.prefs)
   const suggestion = offer?.prefs === prefsKey ? offer.changes : undefined
@@ -399,14 +332,26 @@ export function Reader({
     if (offer && (!suggestion || !s.adaptive)) suggest(undefined)
   }, [offer, suggestion, s.adaptive])
   const body = useRef<HTMLDivElement>(null)
-  const checking = useAutomaticChecks(s)
-  const matches = unit.getMatches(s, checking)
+  const checking = useAutomaticChecks(s) && !embedded
+  const mixed = unit.getMatches(s, checking)
+  const immersion = unit.immersion
+  const plans = embedded ? [] : immersion.eligible(s, unit.rejected)
+  const matches = immersion.apply(mixed, plans, unit.sections, unit.appeared, s.prefs.limit)
   const enabled = !s.paused && s.sites.reader.status === 'enabled'
   const lang = s.explainLang === 'source' ? story.lang : s.explainLang
   const eligible = matches.filter(
     (m) => unit.appeared.has(m.start) || !unit.sections.atLimit(m, s.prefs.limit),
   )
-  const { pending, busy } = useChecks(body, unit, s, eligible, !!modal || !!study, checking)
+  const checks = useChecks(
+    body,
+    unit,
+    s,
+    eligible.filter((m) => !m.full),
+    !!modal || !!study,
+    checking,
+  )
+  const busy = checks.busy
+  const pending = (m: Match) => !m.full && checks.pending(m)
   const available = eligible.filter((m) => !pending(m))
   const allowed = new Set(eligible)
   useVisible(body, unit, available)
@@ -422,18 +367,21 @@ export function Reader({
     hovering.current = undefined
     leaving.current = undefined
   }, [])
+  const closed = useRef(embedded?.onClose)
+  closed.current = embedded?.onClose
   const close = useCallback(() => {
     clear()
+    closed.current?.()
     previewLogged.current = undefined
     activate(undefined)
   }, [clear])
   useEffect(() => {
     const cancel = () => clearTimeout(hovering.current)
-    window.addEventListener('scroll', cancel)
+    window.addEventListener('scroll', cancel, true)
     document.addEventListener('visibilitychange', cancel)
     return () => {
       clear()
-      window.removeEventListener('scroll', cancel)
+      window.removeEventListener('scroll', cancel, true)
       document.removeEventListener('visibilitychange', cancel)
     }
   }, [clear])
@@ -446,6 +394,7 @@ export function Reader({
     if (study && !studying) focusTerm(undefined)
   }, [study, studying])
   useEffect(() => {
+    if (active) clearShared(undefined)
     if (active && !live) close()
   }, [live, active, close])
   function explain(m: Match) {
@@ -455,9 +404,9 @@ export function Reader({
     suggest(changes ? { prefs: prefsKey, changes } : undefined)
   }
   useEffect(() => {
-    if (live?.mode !== 'preview') return
+    if (live?.mode !== 'preview' || previewLogged.current === live.m) return
     const timer = window.setTimeout(() => {
-      if (!document.hidden && !leaving.current && !reveal) {
+      if (!document.hidden && !leaving.current && !reveal && live.el.isConnected) {
         previewLogged.current = live.m
         explain(live.m)
       }
@@ -473,7 +422,8 @@ export function Reader({
     leaving.current = undefined
   }
   function preview(m: Match, e: React.PointerEvent<HTMLElement>) {
-    if (e.pointerType !== 'mouse' || reveal || live?.mode === 'pinned' || live?.mode === 'strip') return
+    if (e.buttons || e.pointerType !== 'mouse' || reveal || live?.mode === 'pinned' || live?.mode === 'strip')
+      return
     const el = e.currentTarget
     if (live?.m === m) {
       enter()
@@ -481,18 +431,20 @@ export function Reader({
     }
     close()
     hovering.current = window.setTimeout(() => {
-      if (!document.hidden) activate({ m, el, mode: 'preview' })
+      if (!document.hidden && window.getSelection()?.isCollapsed && el.isConnected && el.matches(':hover'))
+        activate({ m, el, mode: 'preview' })
     }, 220)
   }
   const pin = (m: Match, el: HTMLElement) => {
     clear()
     unit.appeared.add(m.start)
+    embedded?.onExplain?.()
     activate({ m, el, mode: 'pinned' })
     if (previewLogged.current !== m) explain(m)
     previewLogged.current = undefined
   }
   const parts: ReactNode[] = []
-  const originalRun = (start: number, end?: number) => {
+  const run = (start: number, end?: number) => {
     story.text
       .slice(start, end)
       .split(/(\r?\n\r?\n)/)
@@ -507,6 +459,19 @@ export function Reader({
           ),
         )
       })
+  }
+  const chosen = new Set(matches.filter((m) => m.full).map((m) => m.start))
+  const markers = immersion.frequency ? plans.filter((p) => !chosen.has(p.start)) : []
+  let marker = 0
+  function originalRun(start: number, end = story.text.length) {
+    while (marker < markers.length && markers[marker].start <= end) {
+      const at = markers[marker++].start
+      if (at < start) continue
+      run(start, at)
+      parts.push(<span className="plan-marker" key={'m-' + at} data-plan={at} />)
+      start = at
+    }
+    run(start, end)
   }
   let cursor = 0
   for (const m of matches) {
@@ -523,14 +488,16 @@ export function Reader({
       cursor = end
       continue
     }
-    const reverse = unit.recall.has(start)
-    const flipped = unit.revealed.has(start) !== reverse
-    const content = flipped || reveal ? original : entry.ja
+    const reverse = !m.full && unit.recall.has(start)
+    const revealed = m.full ? immersion.revealed : unit.revealed
+    const flipped = revealed.has(start) !== reverse
+    const content = flipped || reveal ? original : (m.full ?? entry.ja)
     parts.push(
       shown ? (
         <button
           className={
             'word' +
+            (m.full ? ' sentence-word' : '') +
             (flipped ? ' flipped' : '') +
             (reverse && flipped ? ' recall' : '') +
             (live?.m === m ? ' current' : '') +
@@ -547,11 +514,12 @@ export function Reader({
           onPointerLeave={leave}
           onClick={(e) => {
             if (reveal || !window.getSelection()?.isCollapsed) return
-            previewLogged.current = undefined
+            if (live?.mode !== 'preview') previewLogged.current = undefined
             clear()
             unit.appeared.add(start)
-            if (unit.revealed.has(start)) unit.revealed.delete(start)
-            else unit.revealed.add(start)
+            if (revealed.has(start)) revealed.delete(start)
+            else revealed.add(start)
+            embedded?.onReveal?.(!flipped)
             activate({ m, el: e.currentTarget, mode: 'strip' })
           }}
           onKeyDown={(e) => {
@@ -560,7 +528,9 @@ export function Reader({
               pin(m, e.currentTarget)
             }
             if (e.key === 'Tab' && !e.shiftKey && live?.m === m) {
-              const action = document.querySelector<HTMLButtonElement>('.popup button')
+              const action = document.querySelector<HTMLButtonElement>(
+                '.popup .popup-actions .blue, .popup:not(.strip) button',
+              )
               if (action) {
                 e.preventDefault()
                 action.focus()
@@ -577,6 +547,171 @@ export function Reader({
     cursor = end
   }
   originalRun(cursor)
+  const trial =
+    live &&
+    plans.find(
+      (m) => m.sentence === live.m.sentence && (live.m.full || !unit.sections.atLimit(m, s.prefs.limit)),
+    )
+  const popup = (
+    <>
+      {' '}
+      {live && (
+        <Popup
+          anchor={live.el}
+          preview={live.mode === 'preview'}
+          pinned={live.mode === 'pinned'}
+          leave={leave}
+          enter={enter}
+          close={close}
+        >
+          {live.mode !== 'strip' && (
+            <>
+              <div className="buttons">
+                <BookmarkButton entry={live.m.entry} />
+                <button className="icon" aria-label="Close explanation" onClick={close}>
+                  <X size={18} />
+                </button>
+              </div>
+              {live.m.full && (
+                <div className="sentence-context" lang="ja">
+                  {live.m.full}
+                </div>
+              )}
+              <Gloss
+                key={rejectionKey(live.m)}
+                entry={live.m.entry}
+                lang={lang}
+                collections
+                passage={story.text.slice(Math.max(0, live.m.start - 70), live.m.end + 30)}
+              />
+              {live.mode === 'pinned' && !embedded && !live.m.full && (
+                <button
+                  className="link study"
+                  onClick={() => {
+                    close()
+                    focusTerm(live.m)
+                  }}
+                >
+                  <Sparkles size={15} />
+                  Study with tutor
+                </button>
+              )}
+            </>
+          )}
+          {live.mode !== 'preview' && trial && (
+            <button
+              className="try-sentence link"
+              onClick={() => {
+                if (live.m.full) immersion.setFrequency(0)
+                else {
+                  immersion.setFrequency(0)
+                  immersion.trial = trial.start
+                }
+                close()
+              }}
+            >
+              <Blend size={15} />
+              {live.m.full ? 'Return to mixed' : 'Try this sentence'}
+            </button>
+          )}
+          {live.mode === 'pinned' && embedded?.resume && (
+            <button
+              className="link study"
+              onClick={() => {
+                close()
+                embedded.resume?.()
+              }}
+            >
+              Resume
+            </button>
+          )}
+          <div className="popup-actions">
+            {live.mode !== 'pinned' && (
+              <button className="blue" onClick={() => pin(live.m, live.el)}>
+                <Lightbulb size={17} />
+                Explain
+              </button>
+            )}
+            <button
+              onClick={() => {
+                unit.master(live.m.target ?? live.m)
+                close()
+              }}
+            >
+              <CheckCheck size={17} />
+              Too easy
+            </button>
+            {live.mode === 'strip' && <BookmarkButton entry={live.m.entry} />}
+            <button
+              className="flag-action"
+              title="Doesn’t fit here"
+              aria-label="Doesn’t fit here"
+              onClick={() => {
+                unit.reject(live.m.target ?? live.m)
+                close()
+                notify('Original restored in this context for this session.')
+              }}
+            >
+              <Flag size={15} />
+              {live.mode === 'pinned' && 'Doesn’t fit here'}
+            </button>
+          </div>
+        </Popup>
+      )}
+    </>
+  )
+  const passage = (
+    <>
+      {' '}
+      <div
+        className="prose"
+        ref={body}
+        lang={story.lang === 'zh' ? 'zh-TW' : 'en'}
+        style={{ fontSize: s.size }}
+        onCopy={(e) => {
+          const text = selectedText(body.current!)
+          if (text) {
+            e.preventDefault()
+            e.clipboardData.setData('text/plain', text)
+          }
+        }}
+        tabIndex={-1}
+      >
+        {parts}
+      </div>
+      {enabled && !live && (
+        <SelectionTools
+          body={body}
+          lang={story.lang}
+          shared={shared}
+          onExplain={embedded?.onExplain}
+          onClose={() => {
+            clearShared(undefined)
+            embedded?.onClose?.()
+          }}
+          read={
+            embedded
+              ? undefined
+              : (text) =>
+                  load({
+                    title: 'Selected text',
+                    category: 'Selection',
+                    lang: story.lang,
+                    text,
+                    id: 'selection-' + Date.now(),
+                  })
+          }
+        />
+      )}
+    </>
+  )
+  if (embedded)
+    return (
+      <>
+        {passage}
+        {popup}
+      </>
+    )
   const minutes = Math.max(
     1,
     Math.ceil((story.lang === 'en' ? story.text.split(/\s+/).length : story.text.length) / 180),
@@ -622,6 +757,43 @@ export function Reader({
               <Plus size={18} />
               New text
             </button>
+            <Menu
+              label="Open file"
+              wrap="file-menu"
+              side="left"
+              button={
+                <>
+                  <FolderOpen size={18} />
+                  <span>Open file</span>
+                  <ChevronDown size={15} />
+                </>
+              }
+            >
+              {(dismiss) => (
+                <>
+                  <small>Read a local file</small>
+                  {(
+                    [
+                      ['book', 'Book mode', BookOpen],
+                      ['manga', 'Manga mode', PanelsTopLeft],
+                      ['video', 'Video subtitles', Clapperboard],
+                    ] as const
+                  ).map(([mode, title, Icon]) => (
+                    <button
+                      key={mode}
+                      className="option"
+                      onClick={() => {
+                        dismiss()
+                        openMedia?.(mode)
+                      }}
+                    >
+                      <Icon size={17} />
+                      {title}
+                    </button>
+                  ))}
+                </>
+              )}
+            </Menu>
           </div>
           <div className="inline tools right-tools">
             <Menu label="Reading appearance" button={<span className="aa">Aa</span>} className="icon">
@@ -686,47 +858,7 @@ export function Reader({
               </button>
             </div>
           )}
-          {selection && (
-            <div className="notice">
-              <span>Text selected</span>
-              <button
-                onClick={() => {
-                  load({
-                    title: 'Selected text',
-                    category: 'Selection',
-                    lang: story.lang,
-                    text: selection,
-                    id: 'selection-' + Date.now(),
-                  })
-                  select('')
-                }}
-              >
-                <TextSelect size={16} />
-                Read selection
-              </button>
-            </div>
-          )}
-          <div
-            className="prose"
-            ref={body}
-            lang={story.lang === 'zh' ? 'zh-TW' : 'en'}
-            style={{ fontSize: s.size }}
-            onCopy={(e) => {
-              const text = selectedText(body.current!)
-              if (text) {
-                e.preventDefault()
-                e.clipboardData.setData('text/plain', text)
-              }
-            }}
-            onPointerUp={() =>
-              setTimeout(() => {
-                if (body.current) select(selectedText(body.current))
-              }, 0)
-            }
-            onKeyUp={() => select(selectedText(body.current!))}
-          >
-            {parts}
-          </div>
+          {passage}
           {busy && (
             <div role="status" className="notice muted">
               <Sparkles size={16} />
@@ -780,7 +912,7 @@ export function Reader({
                 <MousePointerClick size={17} />
                 {unit.recall.size
                   ? 'Recall the Japanese for underlined phrases, then tap to check.'
-                  : 'Tap a highlighted word to see the original.'}
+                  : 'Tap a highlight for the original or select text to translate.'}
               </span>
             )}
             <button
@@ -801,7 +933,7 @@ export function Reader({
         </div>
       </article>
       <aside className="rail">
-        <QuickSettings open={() => settings()} unit={unit} />
+        <QuickSettings redraw={redraw} open={() => settings()} unit={unit} />
         <section className="panel words-card">
           <div className="side-head">
             <h2>
@@ -816,7 +948,7 @@ export function Reader({
               </div>
             )}
             {list.map((m) =>
-              unit.recall.has(m.start) && !unit.revealed.has(m.start) ? (
+              !m.full && unit.recall.has(m.start) && !unit.revealed.has(m.start) ? (
                 <div className="vocab-line" key={m.entry.id}>
                   <button
                     className="vocab"
@@ -864,6 +996,7 @@ export function Reader({
       {modal === 'prefs' && (
         <Dialog title="Reading preferences" close={() => show(null)}>
           <QuickSettings
+            redraw={redraw}
             open={() => {
               show(null)
               settings()
@@ -884,71 +1017,7 @@ export function Reader({
           }}
         />
       )}
-      {live && (
-        <Popup
-          anchor={live.el}
-          preview={live.mode === 'preview'}
-          pinned={live.mode === 'pinned'}
-          leave={leave}
-          enter={enter}
-          close={close}
-        >
-          {live.mode !== 'strip' && (
-            <>
-              <div className="buttons">
-                <BookmarkButton entry={live.m.entry} />
-                <button className="icon" aria-label="Close explanation" onClick={close}>
-                  <X size={18} />
-                </button>
-              </div>
-              <Gloss entry={live.m.entry} lang={lang} />
-              {live.mode === 'pinned' && (
-                <button
-                  className="link study"
-                  onClick={() => {
-                    close()
-                    focusTerm(live.m)
-                  }}
-                >
-                  <Sparkles size={15} />
-                  Study with tutor
-                </button>
-              )}
-            </>
-          )}
-          <div className="popup-actions">
-            {live.mode !== 'pinned' && (
-              <button className="blue" onClick={() => pin(live.m, live.el)}>
-                <Lightbulb size={17} />
-                Explain
-              </button>
-            )}
-            <button
-              onClick={() => {
-                unit.master(live.m)
-                close()
-              }}
-            >
-              <CheckCheck size={17} />
-              Too easy
-            </button>
-            {live.mode === 'strip' && <BookmarkButton entry={live.m.entry} />}
-            <button
-              className="flag-action"
-              title="Doesn’t fit here"
-              aria-label="Doesn’t fit here"
-              onClick={() => {
-                unit.reject(live.m)
-                close()
-                notify('Original restored in this context for this session.')
-              }}
-            >
-              <Flag size={15} />
-              {live.mode === 'pinned' && 'Doesn’t fit here'}
-            </button>
-          </div>
-        </Popup>
-      )}
+      {popup}
     </main>
   )
 }

@@ -344,6 +344,13 @@ public final class ReadingService extends AccessibilityService implements Shared
         } catch (JSONException invalid) { invalidate(); }
     }
 
+    void speed(FloatingControls.Marker marker, float rate) {
+        if (!foreground() || !marker.current()) { invalidate(); return; }
+        try {
+            call(request("speed").put("token", marker.data.getInt("token")).put("speed", rate), result -> {});
+        } catch (JSONException invalid) { invalidate(); }
+    }
+
     void action(FloatingControls.Marker marker, String op) {
         try {
             if (!foreground() || !marker.current()) { invalidate(); return; }
@@ -356,6 +363,7 @@ public final class ReadingService extends AccessibilityService implements Shared
                     marker.paint();
                     ui.strip(marker);
                 } else if ("explain".equals(op)) ui.explain(marker, result);
+                else if ("save".equals(op)) message("Saved to vocabulary");
                 else if ("master".equals(op) || "reject".equals(op)) ui.removeMatch(marker, "master".equals(op));
             });
         } catch (RuntimeException | JSONException gone) { invalidate(); }
