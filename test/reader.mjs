@@ -88,6 +88,18 @@ async function vocabularyForms() {
     forms.length,
   )
 }
+async function copyArticle(p, article) {
+  await article.evaluate((el) => {
+    const range = document.createRange()
+    range.selectNodeContents(el)
+    const s = getSelection()
+    s.removeAllRanges()
+    s.addRange(range)
+    document.execCommand('copy')
+    s.removeAllRanges()
+  })
+  return p.evaluate(() => navigator.clipboard.readText())
+}
 async function desktop() {
   const ctx = await browser.newContext({
     viewport: { width: 1280, height: 840 },
@@ -117,16 +129,7 @@ async function desktop() {
   await p.keyboard.press('Escape')
   await p.mouse.move(1, 1)
   assert.equal((await state(p)).history, undefined)
-  await article.evaluate((el) => {
-    const range = document.createRange()
-    range.selectNodeContents(el)
-    const s = getSelection()
-    s.removeAllRanges()
-    s.addRange(range)
-    document.execCommand('copy')
-    s.removeAllRanges()
-  })
-  assert.equal(await p.evaluate(() => navigator.clipboard.readText()), original)
+  assert.equal(await copyArticle(p, article), original)
   console.log('✓ toggle, keyboard, reveal mix and original copy')
   // Measure browser time independently of Playwright polling and CPU load.
   await p.clock.pauseAt(new Date((await p.evaluate(() => Date.now())) + 500))
@@ -262,8 +265,36 @@ async function desktop() {
   await btn(p, 'Sample texts').click()
   await text(p, 'A Day in Kamakura').click()
   await capture(p, 'dark')
-  await ctx.close()
   console.log('✓ offline pasted text, bookmark, clear cache and dark theme')
+  const long = Array.from(
+    { length: 135 },
+    (_, i) => '🎫 ' + i + '. I made it in time for the train. My friend is a doctor at the hospital.',
+  ).join('\n\n')
+  await btn(p, 'New text').click()
+  await p.locator('#article').fill(long)
+  await btn(p, 'Start reading').click()
+  const last = words.last()
+  assert.ok(Number(await last.getAttribute('data-at')) > 8192)
+  const initial = await article.textContent()
+  const lastSource = await last.getAttribute('data-source')
+  await last.press('Enter')
+  assert.equal(await last.textContent(), lastSource)
+  const flipped = await article.textContent()
+  assert.notEqual(flipped, initial)
+  await p.keyboard.down('Alt')
+  assert.equal(await article.textContent(), long)
+  await p.keyboard.up('Alt')
+  assert.equal(await article.textContent(), flipped)
+  await last.press('Enter')
+  assert.equal(await article.textContent(), initial)
+  await p.keyboard.press('Escape')
+  assert.equal(await copyArticle(p, article), long)
+  await first.press('ArrowDown')
+  await p.locator('.gloss-title').waitFor()
+  assert.equal(await first.getAttribute('aria-expanded'), 'true')
+  assert.equal(await last.getAttribute('aria-expanded'), 'false')
+  await ctx.close()
+  console.log('✓ long article keyboard controls, reveal, focus and original copy across paragraph breaks')
 }
 async function portable() {
   const ctx = await browser.newContext({ offline: true })

@@ -6,7 +6,8 @@ import type { PassageProps } from './Passage'
 import type { MediaMode } from './media/Media'
 import { Clapperboard, PanelsTopLeft, FolderOpen, Blend } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useReducer, useMemo } from 'react'
-import type { ReactNode, RefObject } from 'react'
+import type { RefObject } from 'react'
+import { readingText, type TextRun } from './ReadingText'
 import {
   BookOpen,
   BookOpenText,
@@ -442,7 +443,7 @@ export function Reader({
     clear()
     leaving.current = undefined
   }
-  function preview(m: Match, e: React.PointerEvent<HTMLElement>) {
+  function preview(m: Match, el: HTMLButtonElement, e: React.PointerEvent<HTMLElement>) {
     if (
       playing ||
       e.buttons ||
@@ -452,7 +453,6 @@ export function Reader({
       live?.mode === 'strip'
     )
       return
-    const el = e.currentTarget
     if (live?.m === m) {
       enter()
       return
@@ -471,111 +471,60 @@ export function Reader({
     if (previewLogged.current !== m) explain(m)
     previewLogged.current = undefined
   }
-  const parts: ReactNode[] = []
-  const run = (start: number, end?: number) => {
-    story.text
-      .slice(start, end)
-      .split(/(\r?\n\r?\n)/)
-      .forEach((piece, i) => {
-        parts.push(
-          i % 2 ? (
-            <span className="paragraph-break" key={start + '-' + i}>
-              {piece}
-            </span>
-          ) : (
-            piece
-          ),
-        )
-      })
-  }
+  const runs: TextRun[] = []
+  const buttons = new Map<number, Match>()
   const chosen = new Set(matches.filter((m) => m.full).map((m) => m.start))
   const markers = immersion.frequency ? plans.filter((p) => !chosen.has(p.start)) : []
   let marker = 0
-  function originalRun(start: number, end = story.text.length) {
-    while (marker < markers.length && markers[marker].start <= end) {
-      const at = markers[marker++].start
-      if (at < start) continue
-      run(start, at)
-      parts.push(<span className="plan-marker" key={'m-' + at} data-plan={at} />)
-      start = at
-    }
-    run(start, end)
-  }
   let cursor = 0
+  function markPlans(to: number) {
+    while (marker < markers.length && markers[marker].start <= to) {
+      const at = markers[marker++].start
+      if (at >= cursor) runs.push({ kind: 'plan', start: at, end: at })
+    }
+  }
   for (const m of matches) {
     const { entry, start, end } = m
-    const original = story.text.slice(start, end)
-    originalRun(cursor, start)
-    const shown = allowed.has(m)
-    if (shown && pending(m)) {
-      parts.push(
-        <span key={'pending-' + start} data-check={start}>
-          {original}
-        </span>,
-      )
-      cursor = end
+    markPlans(start)
+    cursor = end
+    if (!allowed.has(m)) {
+      runs.push({ kind: 'original', start, end })
       continue
     }
+    if (pending(m)) {
+      runs.push({ kind: 'pending', start, end })
+      continue
+    }
+    buttons.set(start, m)
     const reverse = !m.full && unit.recall.has(start)
     const revealed = m.full ? immersion.revealed : unit.revealed
     const flipped = revealed.has(start) !== reverse
-    const content = flipped || reveal ? original : (m.full ?? entry.ja)
-    parts.push(
-      shown ? (
-        <button
-          className={
-            'word' +
-            (m.full ? ' sentence-word' : '') +
-            (flipped ? ' flipped' : '') +
-            (reverse && flipped ? ' recall' : '') +
-            (live?.m === m ? ' current' : '') +
-            (playing === m ? ' speaking' : '') +
-            (reveal ? ' revealed' : '')
-          }
-          key={rejectionKey(m)}
-          data-at={start}
-          data-source={original}
-          lang={flipped || reveal ? story.lang : 'ja'}
-          aria-expanded={live?.m === m}
-          onPointerEnter={(e) => {
-            if (!reverse || !flipped) preview(m, e)
-          }}
-          onPointerLeave={leave}
-          onClick={(e) => {
-            if (reveal || !window.getSelection()?.isCollapsed) return
-            if (live?.mode !== 'preview') previewLogged.current = undefined
-            clear()
-            unit.appeared.add(start)
-            if (revealed.has(start)) revealed.delete(start)
-            else revealed.add(start)
-            embedded?.onReveal?.(!flipped)
-            activate({ m, el: e.currentTarget, mode: 'strip' })
-          }}
-          onKeyDown={(e) => {
-            if (e.key === 'ArrowDown') {
-              e.preventDefault()
-              pin(m, e.currentTarget)
-            }
-            if (e.key === 'Tab' && !e.shiftKey && live?.m === m) {
-              const action = document.querySelector<HTMLButtonElement>(
-                '.popup .popup-actions .blue, .popup:not(.strip) button',
-              )
-              if (action) {
-                e.preventDefault()
-                action.focus()
-              }
-            }
-          }}
-        >
-          {content}
-        </button>
-      ) : (
-        <span key={start}>{original}</span>
-      ),
-    )
-    cursor = end
+    const current = live?.m === m
+    runs.push({
+      kind: 'word',
+      start,
+      end,
+      key: rejectionKey(m),
+      current,
+      replacement: flipped || reveal ? undefined : (m.full ?? entry.ja),
+      className:
+        'word' +
+        (m.full ? ' sentence-word' : '') +
+        (flipped ? ' flipped' : '') +
+        (reverse && flipped ? ' recall' : '') +
+        (current ? ' current' : '') +
+        (playing === m ? ' speaking' : '') +
+        (reveal ? ' revealed' : ''),
+    })
   }
-  originalRun(cursor)
+  markPlans(story.text.length)
+  // One set of handlers per passage. Resolve actions against the current
+  // matches even when a block's displayed text did not change.
+  function hit(target: EventTarget) {
+    if (!(target instanceof HTMLButtonElement) || target.dataset.at === undefined) return
+    const m = buttons.get(Number(target.dataset.at))
+    if (m) return { m, el: target }
+  }
   const trial =
     live &&
     plans.find(
@@ -700,6 +649,44 @@ export function Reader({
         ref={body}
         lang={story.lang === 'zh' ? 'zh-TW' : 'en'}
         style={{ fontSize: s.size }}
+        onPointerOver={(e) => {
+          const word = hit(e.target)
+          if (word && audible(word.m)) preview(word.m, word.el, e)
+        }}
+        onPointerOut={(e) => {
+          if (hit(e.target)) leave()
+        }}
+        onClick={(e) => {
+          const word = hit(e.target)
+          if (!word || reveal || !window.getSelection()?.isCollapsed) return
+          const { m, el } = word
+          if (live?.mode !== 'preview') previewLogged.current = undefined
+          clear()
+          unit.appeared.add(m.start)
+          const revealed = m.full ? immersion.revealed : unit.revealed
+          if (revealed.has(m.start)) revealed.delete(m.start)
+          else revealed.add(m.start)
+          const reverse = !m.full && unit.recall.has(m.start)
+          embedded?.onReveal?.(revealed.has(m.start) !== reverse)
+          activate({ m, el, mode: 'strip' })
+        }}
+        onKeyDown={(e) => {
+          const word = hit(e.target)
+          if (!word) return
+          if (e.key === 'ArrowDown') {
+            e.preventDefault()
+            pin(word.m, word.el)
+          }
+          if (e.key === 'Tab' && !e.shiftKey && live?.m === word.m) {
+            const action = document.querySelector<HTMLButtonElement>(
+              '.popup .popup-actions .blue, .popup:not(.strip) button',
+            )
+            if (action) {
+              e.preventDefault()
+              action.focus()
+            }
+          }
+        }}
         onCopy={(e) => {
           const text = selectedText(body.current!)
           if (text) {
@@ -709,7 +696,7 @@ export function Reader({
         }}
         tabIndex={-1}
       >
-        {parts}
+        {readingText(story.text, story.lang, runs)}
       </div>
       {enabled && !live && (
         <SelectionTools
