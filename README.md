@@ -8,6 +8,8 @@ This build combines the three proposed milestones in the [feature specification]
 
 **Auto-detect** is on by default. It identifies the main source language in a passage or selection on your device. For short or mixed passages, you can choose a source in the language menu or **New text**. A manual choice stays active until you select **Auto-detect** again. Japanese remains the target. Playback requires an offline Japanese voice installed on your device.
 
+For the lowest memory use, keep **Dictionary only** selected. The reader loads examples as needed, releases temporary lookups after a minute in the background and keeps the open passage and highlights. Optional [local models](MODELS.md) still need enough memory for their weights. See the [memory measurements](VERIFICATION.md#memory-and-reading-performance) for the reader, extension and model imports.
+
 ## Try the new features
 
 1. Set the source to **Traditional Chinese**, open **Sample texts → 搭錯車了** and tap **間に合った**. Tap **Explain** to see **まにあった**. Choose **Listen**, change speed and use **Play example** or **Replay**. Install an offline Japanese voice in your OS if prompted. Expand **Why this word?** to compare making it in time with catching up to someone.
@@ -83,6 +85,7 @@ For a local release candidate, build the Android fixture with `python3 android/b
 - Run `node android/smoke.mjs` and `node windows/smoke.mjs` after creating the respective packages. These use the actual bundled web documents and simulated OS events.
 - `npm run benchmark` measures local dictionary matching and sampling in Node. It excludes UI rendering, inference and power. Use the [device checklist](test/DEVICES.md) and [measurements template](test/devices.csv) for real app permissions, overlay geometry, native interactions, energy, latency and fluent-reader review. These still require target devices and reviewers.
 - After `npm run build`, run `npm run benchmark:memory` for a 5,000-passage session in Node and three fresh Chromium profiles. It uses local build files and synthetic reading material. No preview server or model is required. See [measurements and limits](VERIFICATION.md#memory-and-reading-performance).
+- On Linux, `node test/import-memory.mjs` measures peak process memory while importing a local Qwen file. Use `--legacy` to test the IndexedDB fallback. [Reproduction steps](VERIFICATION.md#reproducing-the-measurements) cover other models and comparisons between checkouts.
 
 ## Dictionary and assets
 

@@ -8,32 +8,40 @@ This evaluation build combines the proposed 3.1, 3.2 and 4.0 milestones in [FEAT
 
 ## Memory and reading performance
 
-The comparison starts at [`fec6239`](https://github.com/Lucidity0000/Yomix/commit/fec623909f975653d1bf9f2c527025dfda3b0fa0), which already includes the daily reading fixes below. The updated measurements use [`fe7348e`](https://github.com/Lucidity0000/Yomix/commit/fe7348e532e52a4ce5a5d3c1e6ee188fd5e80a4e). Both builds used the same production settings, sample texts, Chromium 156.0.8078.79 and test script. Values are median MiB over three fresh Chromium profiles on Linux.
+The comparison starts at [`fec6239`](https://github.com/Lucidity0000/Yomix/commit/fec623909f975653d1bf9f2c527025dfda3b0fa0), which already includes the daily reading fixes below. The updated measurements use [`0813db7`](https://github.com/Lucidity0000/Yomix/commit/0813db7caa52bc69a00e0db140c3f986470bbcfb). Both builds used the same production settings, sample texts, Chromium 156.0.8078.79 and test script. Values are median MiB over three fresh Chromium profiles on Linux.
 
 | Reading stage | Before | Updated | Reduction |
 | --- | ---: | ---: | ---: |
-| Extension without grant | 8.08 | 3.37 | 58% |
+| Extension without grant | 8.08 | 3.38 | 58% |
 | Extension reading | 16.07 | 5.66 | 65% |
-| Extension hidden 61 s | 16.07 | 4.37 | 73% |
-| English reader | 19.08 | 7.39 | 61% |
-| Both languages | 22.55 | 8.58 | 62% |
-| Dictionary search | 24.85 | 11.08 | 55% |
-| Back to reading | 24.88 | 8.66 | 65% |
-| 5,000-cue track | 30.46 | 9.88 | 68% |
-| After closing video | 25.21 | 9.12 | 64% |
-| 900-paragraph article | 28.26 | 11.56 | 59% |
-| After replacing article | 26.28 | 10.23 | 61% |
-| Reader hidden 61 s | 26.31 | 8.47 | 68% |
-| Reader with 5,000 saved words | 20.07 | 8.16 | 59% |
-| 5,000 saved words | 20.46 | 9.24 | 55% |
-| 5,000-word history search | 22.81 | 10.18 | 55% |
-| After vocabulary | 22.92 | 9.25 | 60% |
+| Extension hidden 61 s | 16.07 | 4.38 | 73% |
+| English reader | 19.08 | 7.41 | 61% |
+| Both languages | 22.55 | 8.52 | 62% |
+| Dictionary search | 24.84 | 10.96 | 56% |
+| Back to reading | 24.87 | 8.71 | 65% |
+| 5,000-cue track | 30.45 | 9.92 | 67% |
+| After closing video | 25.21 | 9.16 | 64% |
+| 900-paragraph article | 27.99 | 11.59 | 59% |
+| After replacing article | 26.28 | 10.24 | 61% |
+| Reader hidden 61 s | 26.31 | 8.51 | 68% |
+| Reader with 5,000 saved words | 20.01 | 8.18 | 59% |
+| 5,000 saved words | 20.41 | 9.22 | 55% |
+| 5,000-word history search | 22.76 | 10.23 | 55% |
+| History word card | 22.72 | 10.37 | 54% |
+| After vocabulary | 22.88 | 9.34 | 59% |
 
 `test/memory.mjs` measures the main JavaScript heap plus backing storage after two animation frames and forced garbage collection. The extension fixture runs the packaged content script with simulated Chrome permissions. The hidden-tab checks simulate 61 seconds in the background and verify that highlights return. These measurements exclude native memory, other processes, worker heaps and peak allocations. Device RAM and battery use need separate measurements.
 
 The reader retains the current highlights when it releases reusable lookups. A long scroll keeps visible checks running, cancels checks that leave the screen and delays replacements until scrolling stops. Long articles update in groups by source position. Their text remains selectable, including original wording across paragraph breaks.
 
 In a separate Node 24.22.3 test, keeping 5,000 one-highlight passages added 11.42 MiB before and 1.92 MiB after the change (83% less). This is the median of three runs measuring heap and ArrayBuffer growth after garbage collection, with dictionary matching already warm.
+
+### Word details and startup
+
+- Opening a card now searches only the sentence blocks that contain the word. A direct search through the complete dataset returned the same ordered example IDs for every eligible form. The index adds 23,015 bytes to the generated dictionary module.
+- In a separate comparison against [the build before the example index](https://github.com/Lucidity0000/Yomix/commit/1fb59856287a49712949840e80921b4e39dcf924), the median time from a scripted click to an open dialog fell from 240 to 127 ms. Six pairs of fresh offline 390 × 844 Chromium profiles opened 倍増, 速い, クラッチ, 紫陽花, どうしても and 牛乳 in Dictionary. All dialog text matched. The median additional JS memory after opening fell from 1.14 to 0.67 MiB. Timing is sensitive to machine load and excludes the final screen paint.
+- The Windows desktop reader loads its verified local OCR, PDF and inference files on demand. The startup document is 2.67 MB before bridge injection. The portable document is 15.54 MB because it contains all six files. It streams the compressed scripts and passes each already compressed OCR language file directly to the worker.
+- Android can reopen a reader after its WebView renderer is reclaimed. The replacement does not replay a share, file picker result or speech request. Saved learning data persists. An in-memory passage may be lost. WebView process loss was simulated in a JVM harness and still needs a device test.
 
 ### On-device models
 
@@ -48,11 +56,32 @@ These sizes come from the runtime logs for the pinned GGUF files with one CPU th
 
 In a paired diagnostic using Qwen, the same 100 examples, prompt, temperature and sampling seed produced identical verification decisions with and without early rejection. Checking the streamed text reduced nonempty output chunks from 304 to 125. An incomplete match never authorizes a replacement. The reader still checks the final form, register, study preferences and exclusions before showing a translation.
 
-In the offline Qwen device check, 17 of 100 examples matched the vetted form and 83 stayed unverified. No incorrect substitutions or request errors were recorded. A second pass reused the cached results. This measures how often this particular model meets the strict wording check on a small travel and daily reading sample. It does not establish general translation accuracy.
+The offline device check used the 100 built-in travel and daily reading examples in English and Traditional Chinese. Each model ran again on the same examples. The model must independently produce the vetted Japanese form to make a substitution.
+
+| Check | Exact forms | Left unverified | Incorrect substitutions | Request errors | Repeat cache hits |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Dictionary | 100 | 0 | 0 | 0 | N/A |
+| Qwen | 17 | 83 | 0 | 0 | 100 / 100 |
+| Hy-MT3 | 62 | 38 | 0 | 0 | 100 / 100 |
+
+The counts describe exact wording on one small corpus. Other valid translations can be rejected. A cache hit reuses the previous decision, including an unverified result. The device check uses the overlay cache. Normal reader translations have a separate 64-entry cache. The dictionary remains the default for immediate offline reading.
+
+### Importing a model
+
+The table shows **additional peak PSS in MiB** while importing the verified 409 MiB Qwen file into a new disk-backed Chromium profile. Each number is the median of three runs. The benchmark samples Linux proportional set size every 100 ms for the browser processes present at the start of import. The group includes the renderers. Baseline memory is subtracted within each run. The sample interval may miss short peaks.
+
+| Storage | Renderer before | Renderer updated | Group before | Group updated |
+| --- | ---: | ---: | ---: | ---: |
+| Origin private file system | 108 | 21 | 112 | 24 |
+| IndexedDB fallback | 136 | 25 | 495 | 433 |
+
+The IndexedDB fallback keeps an independent copy even when the original file moves. Chromium can hold most of that copy in browser memory while saving. Private windows may also keep file storage in memory. The test checks file size and the GGUF header after reload, then removes the model. These numbers exclude inference.
 
 ### Reproducing the measurements
 
 Run `npm ci`, `npm run build` and `npm run benchmark:memory` with Node 24 and Chromium available. Use `CHROMIUM_PATH` to select the same executable across runs. To compare an older build, set `YOMU_DIST` and `YOMU_EXTENSION_DIST` to its built directories when running `node --import tsx test/memory.mjs`. Run `node --expose-gc --import tsx /path/to/updated/scripts/session-memory.mjs` from each checkout to measure its session code. [The device checklist](test/DEVICES.md) covers repeat visits and full checks with local models.
+
+On Linux, run `node test/import-memory.mjs` with a local authorized Qwen file at `artifacts/models/qwen.gguf`. Set `MODEL_ID` and `MODEL_FILE` together for another supported model. Set `YOMU_BASELINE` to the other checkout with its dependencies installed to alternate the builds. Use `--legacy` to disable file storage or `--private` to test a private context. No model is downloaded by the benchmark.
 
 ## Daily reading fixes since `5b61e8c`
 
@@ -60,7 +89,7 @@ Run `npm ci`, `npm run build` and `npm run benchmark:memory` with Node 24 and Ch
 - **Saved words** — The reader can remove one form, preserve the remaining forms and collections, and undo removal. The two-tab test retries a failed wishlist removal after the other tab saves a new term.
 - **Two devices** — The SQLite tests cover simultaneous bookmark removal and edits, backup imports in both sync orders, retries after a lost acknowledgement and independent lookups. See [Sync setup](SYNC.md) for the choice of backup source and the limits of matching earlier records.
 - **Overlays** — The Chromium fixture checks hidden clocks, unrelated visible counters, changes that move the source text, protected fields, years in prose and private codes. Browser policy disabled actual unpacked installation here. The Android engine caps recent rows, group counters and heading associations at 512 each. Revisiting older text can start a fresh counter.
-- **Browser timing** — The embedded reader is about 15 MB. Some first loads exceeded the original test timeouts on this shared Linux host. The reader, Windows and sync tests allow 20 seconds for navigation and retain the existing interaction timeouts. Portable tests transfer the HTML into isolated browser profiles. Opening the file directly on Windows remains unverified.
+- **Browser timing** — The embedded reader is about 15 MB. Some first loads exceeded the original test timeouts on this shared Linux host. The reader, Windows and sync tests allow 20 seconds for navigation and retain the existing interaction timeouts. Browser policy blocked direct file navigation in this environment. Portable tests transfer the HTML into isolated offline browser profiles. Opening the file directly on Windows remains unverified.
 
 ## Pronunciation and auto-detect in 4.0.2
 
@@ -70,7 +99,7 @@ Run `npm ci`, `npm run build` and `npm run benchmark:memory` with Node 24 and Ch
 
 | Check | Result |
 | --- | --- |
-| Production build and unit tests | TypeScript and Vite completed. All 133 individual tests passed, including language detection, migration, manual overrides, subtitle fallbacks and OCR language packs. |
+| Production build and unit tests | TypeScript and Vite completed. All 162 TypeScript tests and three Windows metrics tests passed, including language detection, migration, manual overrides, subtitle fallbacks and OCR language packs. |
 | Phone controls | Offline Chromium with simulated voices verified pronunciation of 電車 and 間に合った, sentence playback, list and ordered playback, cancellation between words, missing voice feedback, no lookup writes and source detection from just the selected text. The action card fit at 320, 360, 390 and 430 CSS pixels. |
 | Accessibility | All 22 automated axe-core WCAG 2.0 and 2.1 A/AA scans passed on light desktop and dark phone layouts. These include the new language menu and pronunciation strip. |
 | Packages | The browser extension fixture exercised selection, caption and paragraph detection, cancellation, pronunciation, grant checks and language overrides. Both debug Android packages passed signature checks. Chromium fixtures exercised the packaged Android and Windows documents and simulated overlay events. |

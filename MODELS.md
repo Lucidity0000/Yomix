@@ -37,7 +37,7 @@ Local checks run one at a time. A small scroll keeps a still-visible check runni
 
 During verification the app compares incoming text with the eligible dictionary forms. It stops generation if none can still match. It waits for the complete response before accepting a form, since additional text could change its meaning. The expected forms stay outside the prompt and sampling rules. This early stop never applies to open-ended tutor replies.
 
-The importer reuses the input buffer on browsers that support byte streams. It verifies SHA-256 in small steps, writes up to 1 MiB at a time and reports 100% after the file is saved. The IndexedDB fallback keeps its own copy of the verified bytes. This can require extra memory in private windows. Large files use a bundled WebAssembly implementation when available and a JavaScript fallback otherwise. The runtime reserves 1,536 context tokens for Qwen and 1,024 for the translation models. The model weights still account for most of the memory required during inference.
+The importer reuses the input buffer on browsers that support byte streams. It verifies SHA-256 in small steps, writes up to 1 MiB at a time and reports 100% after the file is saved. The IndexedDB fallback keeps its own copy of the verified bytes. On browsers that use IndexedDB, the browser process can hold nearly the full file in memory while saving it, even in a regular window. Private windows may also keep the file system in memory. Large files use a bundled WebAssembly implementation when available and a JavaScript fallback otherwise. The runtime reserves 1,536 context tokens for Qwen and 1,024 for the translation models. The model weights still account for most of the memory required during inference.
 
 ## Other engines
 
