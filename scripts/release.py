@@ -131,6 +131,8 @@ def main():
             b'<script defer src="./bridge.js"></script>', b'') == shell, "Desktop reader mismatch")
     for package in (desktop, portable):
         with ZipFile(package) as z:
+            check(z.read("Translation guide.md") == (root / "MODELS.md").read_bytes(),
+                  "Outdated translation guide in " + package.name)
             for path in ("scripts/sync-relay.mjs", "SYNC.md", "MEDIA.md"):
                 check(z.read(path) == (root / path).read_bytes(), "Outdated file " + path)
     for apk in (offline, online):
