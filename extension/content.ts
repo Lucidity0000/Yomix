@@ -146,6 +146,7 @@ function install() {
   root.append(ui)
   ui.append(content)
   function theme() {
+    if (!ready) return
     ui.classList.toggle('dark', state.theme === 'dark' || (state.theme === 'system' && prefersDark.matches))
     ui.style.setProperty('--size', state.size + 'px')
   }
@@ -942,6 +943,15 @@ function install() {
     clearTimeout(dormant)
     clearCache()
   }
+  function releaseProfile() {
+    // Visibility and explicit popup actions always read the latest profile.
+    // Keep enough information to invalidate the journal and model decisions
+    // on return, without a copy of the user's vocabulary in every idle tab.
+    ready = false
+    if (!state) return
+    const { eraseRevision, overlayCacheRevision, overlayModel } = state
+    state = normalizeState({ eraseRevision, overlayCacheRevision, overlayModel })
+  }
   function forget() {
     cancelChecks(true)
     clearTimeout(debounce)
@@ -1109,7 +1119,15 @@ function install() {
   document.addEventListener('visibilitychange', () => {
     clearTimeout(dormant)
     if (document.hidden) {
-      settle()
+      // A read already in flight must not reattach a profile after hiding.
+      generation++
+      clearTimeout(debounce)
+      cancelChecks()
+      if (captions) closePanel()
+      reset()
+      reveal = false
+      host.remove()
+      releaseProfile()
       // A quick tab switch should stay warm. Keep the journal but discard
       // the shared lookup tables when the user is reading elsewhere.
       dormant = window.setTimeout(releaseLookups, 60_000)
@@ -1117,7 +1135,7 @@ function install() {
   })
   window.addEventListener('pagehide', () => {
     generation++
-    ready = false
+    releaseProfile()
     observer.disconnect()
     forget()
     releaseLookups()
@@ -1204,6 +1222,7 @@ function install() {
     .catch(() => {})
   let generation = 0
   async function load(selection = false, direct = false, video = false) {
+    if (document.hidden) return { error: 'Reading is disabled on this page.' }
     const ticket = ++generation
     const origin = location.href
     // Keep only boundary metadata until permission and pause checks complete.
@@ -1304,7 +1323,7 @@ function install() {
           'draggable',
         ],
       })
-    }
+    } else releaseProfile()
     return {}
   }
   function disconnected() {
@@ -1312,6 +1331,8 @@ function install() {
     permission = false
     observer.disconnect()
     forget()
+    releaseProfile()
+    releaseLookups()
     host.remove()
   }
   function reload() {
@@ -1329,6 +1350,20 @@ function install() {
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local' || !(key in changes || 'grantChanged' in changes)) return
     const { oldValue: old, newValue: next } = (changes[key] ?? {}) as { oldValue?: State; newValue?: State }
+    if (document.hidden) {
+      // Do not wake background tabs on every lookup in another document.
+      // Invalidate private state immediately even if access is later restored.
+      if (
+        changes.grantChanged ||
+        !next?.sites ||
+        (next.eraseRevision ?? 0) !== state?.eraseRevision ||
+        !allowed(next, new URL(location.href), true)
+      )
+        forget()
+      if (changes.grantChanged || (next?.overlayCacheRevision ?? 0) !== state?.overlayCacheRevision)
+        releaseLookups()
+      return
+    }
     if (!changes.grantChanged && next && ready) {
       // History-only changes must not disturb the current explanation or preview.
       const stable = (value: State) =>

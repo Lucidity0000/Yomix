@@ -76,7 +76,12 @@ async function contentScript(context) {
     Object.assign(window.chrome, {
       extension: { inIncognitoContext: false },
       storage: {
-        local: { get: async () => ({ 'yomu-v1': structuredClone(stored) }) },
+        local: {
+          get: async () => {
+            const learning = window.learningProfile ? JSON.parse(await window.learningProfile()) : {}
+            return { 'yomu-v1': { ...structuredClone(stored), ...learning } }
+          },
+        },
         onChanged: {
           addListener(fn) {
             window.refresh = () => fn({ grantChanged: {} }, 'local')
@@ -104,6 +109,27 @@ async function contentScript(context) {
   await hide(tab, false)
   await marker.waitFor({ timeout: 10000 })
   assert.deepEqual(await tab.locator('.marker').allTextContents(), before)
+
+  // Supply a fresh copy from outside the tab like chrome.storage. The fake
+  // backing store itself must not count against the content script's heap.
+  await tab.exposeFunction('learningProfile', () => profile)
+  await tab.evaluate(() => window.refresh())
+  await marker.waitFor({ timeout: 10000 })
+  const learned = await tab.locator('.marker').allTextContents()
+  await collect('Extension with 5,000 saved words')
+  await hide(tab, true)
+  await marker.waitFor({ state: 'detached' })
+  await tab.clock.fastForward(61_000)
+  await collect('Extension with 5,000 words hidden 61 s')
+  await hide(tab, false)
+  await marker.waitFor({ timeout: 10000 })
+  assert.deepEqual(await tab.locator('.marker').allTextContents(), learned)
+  await tab.evaluate(() => {
+    window.granted = false
+    window.refresh()
+  })
+  await marker.waitFor({ state: 'detached' })
+  await collect('Extension after withdrawing access')
   assert.deepEqual(errors, [])
   await tab.close()
 }
