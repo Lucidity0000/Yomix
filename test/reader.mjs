@@ -454,6 +454,19 @@ async function mobile() {
   const p = await ctx.newPage()
   await visit(p)
   const w = p.locator('.word').first()
+  const eye = btn(p, 'Hold to show originals')
+  const box = await eye.boundingBox()
+  const touch = await ctx.newCDPSession(p)
+  const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+  for (const end of ['touchEnd', 'touchCancel']) {
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] })
+    await p.waitForFunction(() => document.querySelector('.prose .word')?.textContent === 'train')
+    assert.equal(await eye.getAttribute('aria-pressed'), 'true')
+    await touch.send('Input.dispatchTouchEvent', { type: end, touchPoints: [] })
+    await p.waitForFunction(() => document.querySelector('.prose .word')?.textContent === '電車')
+    assert.equal(await eye.getAttribute('aria-pressed'), 'false')
+  }
+  await touch.detach()
   await w.tap()
   const orig = await w.getAttribute('data-source')
   assert.equal(await w.textContent(), orig)
@@ -490,7 +503,7 @@ async function mobile() {
   assert.equal((await state(p)).prefs.min, 'N3')
   assert.equal((await state(p)).prefs.max, 'N1')
   await btn(p, 'Close').click()
-  for (const width of [320, 390, 540, 760, 820, 1024]) {
+  for (const width of [320, 390, 540, 680, 681, 760, 800, 820, 1024]) {
     await p.setViewportSize({ width, height: 768 })
     for (const name of ['Reader', 'Vocabulary', 'Settings']) {
       await tab(p, name)
@@ -498,10 +511,46 @@ async function mobile() {
         await p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
         name + ' at ' + width,
       )
+      const visible = name === 'Reader' && width <= 800
+      assert.equal(await eye.isVisible(), visible)
+      if (name === 'Reader' && [320, 390, 680, 681, 820].includes(width)) {
+        for (const label of [/^Reading languages/, 'Sample texts', 'Open file', 'Reading appearance']) {
+          await btn(p, label).tap()
+          const menu = p.locator('.dropdown')
+          await menu.waitFor()
+          assert.ok(
+            await menu.evaluate((panel) =>
+              [panel, ...panel.querySelectorAll('button')].every((el) => {
+                const rect = el.getBoundingClientRect()
+                return rect.left >= 0 && rect.right <= innerWidth && el.scrollWidth <= el.clientWidth + 1
+              }),
+            ),
+            String(label) + ' must fit the screen at ' + width,
+          )
+          await p.keyboard.press('Escape')
+          await menu.waitFor({ state: 'hidden' })
+        }
+      }
+      if (visible)
+        assert.ok(
+          await eye.evaluate((button) => {
+            const rect = button.getBoundingClientRect()
+            const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
+            if (!button.contains(hit) || rect.width < 44 || rect.height < 44) return false
+            const nav = document.querySelector('nav')
+            if (getComputedStyle(nav).position === 'fixed')
+              return (
+                rect.top >= nav.getBoundingClientRect().top &&
+                [...nav.querySelectorAll('button')].every((b) => b.getBoundingClientRect().right <= rect.left)
+              )
+            return rect.left >= document.querySelector('.prose').getBoundingClientRect().right
+          }),
+          'Reveal must be reachable without covering text or navigation at ' + width,
+        )
     }
   }
   await capture(p, 'tablet-settings')
-  console.log('✓ touch toggles, Back, single-level and range choices, 18 viewport checks')
+  console.log('✓ touch reveal, release, cancellation, Back, levels and 27 viewport checks')
   await ctx.close()
 }
 

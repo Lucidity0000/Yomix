@@ -85,6 +85,28 @@ try {
   )
   await p.locator('.media-cues .word').nth(1).waitFor()
   assert.equal(await p.locator('.popup').count(), 0)
+  await p.setViewportSize({ width: 320, height: 750 })
+  await btn('Text size').click()
+  const appearance = await p.locator('.media-heading .dropdown').boundingBox()
+  assert.ok(appearance.x >= 0 && appearance.x + appearance.width <= 320)
+  await p.keyboard.press('Escape')
+  const reveal = btn('Hold to see originals')
+  await reveal.hover()
+  const caption = p.locator('.media-cues .word').first()
+  const original = await caption.getAttribute('data-source')
+  const translation = await caption.textContent()
+  assert.notEqual(original, translation)
+  await p.mouse.down()
+  await p.waitForFunction(
+    (text) => document.querySelector('.media-cues .word')?.textContent === text,
+    original,
+  )
+  await p.mouse.up()
+  await p.waitForFunction(
+    (text) => document.querySelector('.media-cues .word')?.textContent === text,
+    translation,
+  )
+  await p.setViewportSize({ width: 1200, height: 980 })
   await explain()
   await p.locator('.word').nth(1).press('ArrowDown')
   await p.locator('.gloss-title').waitFor()

@@ -201,7 +201,7 @@ function App() {
             <img src="./icon.svg" alt="" />
             Yomix
           </button>
-          <nav>
+          <nav className={page === 'Reader' ? 'reading-nav' : undefined}>
             {nav.map(([name, Icon]) => (
               <button key={name} aria-current={name === page ? 'page' : undefined} onClick={() => go(name)}>
                 <Icon size={19} />

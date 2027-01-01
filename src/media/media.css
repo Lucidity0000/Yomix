@@ -263,3 +263,16 @@
     gap: 5px;
   }
 }
+@media (max-width: 420px) {
+  /* The tools can wrap to the left of a long title. Anchor to the full row. */
+  .media-heading {
+    position: relative;
+  }
+  .media-heading .menu {
+    position: static;
+  }
+  .media-heading .dropdown {
+    top: calc(100% - 3px);
+    right: -4px;
+  }
+}

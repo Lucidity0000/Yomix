@@ -54,7 +54,7 @@ export function Media({
         </h2>
         <div className="inline">
           <button
-            className="icon reveal"
+            className="icon reveal floating"
             title="Hold to see originals"
             aria-label="Hold to see originals"
             aria-pressed={reveal}

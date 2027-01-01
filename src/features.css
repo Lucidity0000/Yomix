@@ -209,16 +209,25 @@ p.voice-error {
     min-width: 28px;
   }
   .file-menu .dropdown.left {
-    left: auto;
-    right: -35px;
+    left: 50%;
+    transform: translateX(-50%);
+  }
+}
+@media (max-width: 460px) {
+  /* Center the menu on the toolbar when there is too little room beside the icon. */
+  .toolbar {
+    position: relative;
+  }
+  .toolbar .file-menu {
+    position: static;
+  }
+  .file-menu .dropdown.left {
+    top: calc(100% - 2px);
   }
 }
 @media (max-width: 420px) {
   .tools > .file-menu.menu > .plain > svg:first-child {
     display: block;
-  }
-  .file-menu .dropdown.left {
-    right: -24px;
   }
   .tools .divider {
     display: none;
@@ -321,5 +330,23 @@ p.voice-error {
   }
   .language-menu .dropdown {
     right: -30px;
+  }
+}
+@media (max-width: 319px) {
+  .header .language-menu > button {
+    gap: 4px;
+  }
+  .meta {
+    gap: 6px;
+  }
+  .meta .dot {
+    display: none;
+  }
+  .category {
+    letter-spacing: 0.4px;
+  }
+  .time {
+    font-size: 12px;
+    gap: 4px;
   }
 }
