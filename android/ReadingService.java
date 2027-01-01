@@ -16,6 +16,7 @@ import android.os.PowerManager;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityWindowInfo;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebView;
 import android.widget.Toast;
 import org.json.JSONArray;
@@ -94,6 +95,17 @@ public final class ReadingService extends AccessibilityService implements Shared
         if (engine == null && !engineFailed) {
             try {
                 engine = LocalPage.make(this, new LocalPage() {
+                    @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                        if (view != engine) return true;
+                        // Invalidate without sending a clear request to a dead
+                        // renderer. Only a new approved event may start another.
+                        destroyEngine();
+                        invalidate();
+                        engineFailed = detail.didCrash();
+                        if (engineFailed) message("Overlay stopped. Toggle the app in overlay settings to retry.");
+                        return true;
+                    }
+
                     @Override public void onPageFinished(WebView view, String url) {
                         if (view == engine && BASE.equals(url) && !ready) {
                             ready = true;
@@ -428,7 +440,7 @@ public final class ReadingService extends AccessibilityService implements Shared
     private interface Reply { void accept(JSONObject value) throws JSONException; }
 
     private void call(JSONObject command, Reply reply) {
-        if (!foreground()) { invalidate(); return; }
+        if (!ready || engine == null || !foreground()) { invalidate(); return; }
         int ticket = generation;
         // The only dynamic input is JSON from JSONObject, parsed as data. No host scripting.
         String script = "window.yomuOverlay(JSON.parse(" + JSONObject.quote(command.toString()) + "))";
@@ -476,8 +488,9 @@ public final class ReadingService extends AccessibilityService implements Shared
     private void destroyEngine() {
         main.removeCallbacks(releaseIdle);
         ready = false;
-        if (engine != null) engine.destroy();
+        WebView previous = engine;
         engine = null;
+        if (previous != null) previous.destroy();
     }
 
     @Override public void onTrimMemory(int level) {
