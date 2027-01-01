@@ -38,6 +38,8 @@ const explain = async () => {
 const epub = Buffer.from(
   zipSync({
     mimetype: strToU8('application/epub+zip'),
+    'cover.jpg': [new Uint8Array(512 * 1024), { level: 0 }],
+    'Book/unused.xhtml': [new Uint8Array(512 * 1024), { level: 0 }],
     'META-INF/container.xml': strToU8(
       '<container><rootfiles><rootfile full-path="Book/content.opf"/></rootfiles></container>',
     ),
@@ -231,14 +233,33 @@ try {
   await p.evaluate(() => {
     window.nativeDecompression = window.DecompressionStream
     window.DecompressionStream = undefined
+    window.bookBytes = 0
+    const { slice, arrayBuffer } = File.prototype
+    File.prototype.slice = function (...args) {
+      const data = slice.apply(this, args)
+      if (this.name === 'test.epub') window.bookBytes += data.size
+      return data
+    }
+    File.prototype.arrayBuffer = function () {
+      if (this.name === 'test.epub') window.bookBytes += this.size
+      return arrayBuffer.call(this)
+    }
   })
   await load('Open book', 'test.epub', 'application/epub+zip', epub)
   await btn('Resume reading').click()
-  await p.evaluate(() => {
+  await wait('0 sentences explained')
+  const bookBytes = await p.evaluate(() => {
     window.DecompressionStream = window.nativeDecompression
     delete window.nativeDecompression
+    delete File.prototype.slice
+    delete File.prototype.arrayBuffer
+    return window.bookBytes
   })
-  await wait('0 sentences explained')
+  console.log('EPUB fallback read', bookBytes, 'of', epub.length, 'bytes after fingerprinting')
+  assert.ok(
+    bookBytes > 0 && bookBytes < 128 * 1024,
+    'fallback must read only metadata and requested chapters',
+  )
   assert.equal(await p.getByLabel('Page number').inputValue(), '2')
   assert.ok(await p.locator('.book-page').evaluate((el) => el.scrollTop > 100))
   await btn('Forget position').evaluate((button) => {

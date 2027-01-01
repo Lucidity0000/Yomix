@@ -1,19 +1,9 @@
 import { unzipSync } from 'fflate'
 import { unzipRaw, type ZipEntry } from 'unzipit'
+import { maxPart } from './ZipInflater'
 
-const maxPart = 8 * 1024 * 1024
 const tooLarge = 'This EPUB is too large for the reader.'
 const encrypted = 'This EPUB is encrypted. Choose an unprotected book.'
-
-function canInflate() {
-  try {
-    new DecompressionStream('deflate-raw')
-    return true
-  } catch {
-    // Older Safari and Android WebViews may support gzip alone.
-    return false
-  }
-}
 
 // Read the ZIP directory once. Decode only the metadata and requested
 // spine documents, leaving illustrations, fonts and unused chapters on disk.
@@ -31,8 +21,8 @@ export async function epubFiles(file: Blob, closed: () => boolean) {
     return true
   }
   check()
-  if (!canInflate()) {
-    // Keep the existing, local fflate path where native raw deflate is missing.
+  if (typeof TransformStream !== 'function' || typeof ReadableStream !== 'function') {
+    // Only platforms without Web Streams need a whole-book fallback.
     const bytes = new Uint8Array(await file.arrayBuffer())
     check()
     const files = unzipSync(bytes, { filter: (entry) => include(entry.name, entry.originalSize) })

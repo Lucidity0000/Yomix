@@ -4,7 +4,7 @@ import { modelBundle, workerLifetime } from './scripts/worker-lifecycle.ts'
 
 export default defineConfig({
   base: './',
-  optimizeDeps: { exclude: ['@wllama/wllama'] },
+  optimizeDeps: { exclude: ['@wllama/wllama', 'unzipit'] },
   plugins: [
     react(),
     {
@@ -12,6 +12,16 @@ export default defineConfig({
       enforce: 'pre',
       transform(code, id) {
         if (modelBundle.test(id)) return workerLifetime(code)
+      },
+    },
+    {
+      // Scope raw deflate compatibility to the ZIP reader. PDF.js and the
+      // portable assets should still see the browser's own compression APIs.
+      name: 'epub-streams',
+      enforce: 'pre',
+      transform(code, id) {
+        if (id.endsWith('/unzipit/dist/unzipit.module.js'))
+          return `import { ZipInflater as DecompressionStream } from '/src/media/ZipInflater.ts'\n${code}`
       },
     },
   ],

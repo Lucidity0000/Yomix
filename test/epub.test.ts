@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { strToU8, zipSync } from 'fflate'
+import { deflateSync, strToU8, zipSync } from 'fflate'
 import { epubFiles } from '../src/media/epub'
+import { maxPart, ZipInflater } from '../src/media/ZipInflater'
 
 const open = () => false
 const chapter = '<html><body><p>The train. 火車來了。</p></body></html>'
@@ -46,4 +47,26 @@ test('EPUB metadata rejects oversized text and protected archives before parsing
     epubFiles(large, () => true),
     /Closed/,
   )
+})
+
+test('a reader without raw deflate can stream split chapters and rejects oversized output', async (t) => {
+  const native = Object.getOwnPropertyDescriptor(globalThis, 'DecompressionStream')!
+  Object.defineProperty(globalThis, 'DecompressionStream', { value: undefined, configurable: true })
+  t.after(() => {
+    Object.defineProperty(globalThis, 'DecompressionStream', native)
+  })
+  const decode = (bytes: Uint8Array<ArrayBuffer>) => {
+    const input = new ReadableStream<BufferSource>({
+      start(controller) {
+        for (let i = 0; i < bytes.length; i += 173) controller.enqueue(bytes.subarray(i, i + 173))
+        controller.close()
+      },
+    })
+    return new Response(input.pipeThrough(new ZipInflater('deflate-raw'))).text()
+  }
+  const book = Array.from({ length: 4096 }, (_, i) => i + chapter).join('\n')
+  assert.equal(await decode(deflateSync(strToU8(book))), book)
+  await assert.rejects(decode(deflateSync(new Uint8Array(maxPart + 1))), /too large/)
+  await assert.rejects(decode(new Uint8Array([255, 0])))
+  assert.equal(globalThis.DecompressionStream, undefined)
 })
