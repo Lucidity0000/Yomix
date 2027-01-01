@@ -26,7 +26,9 @@ Display and scanning share one full-resolution canvas. You can zoom or rotate th
 
 Choose an unprotected EPUB or PDF under 128 MB. Use the chapter list, previous and next buttons or the page number field. EPUB pages are stable chunks of reflowable prose, grouped by section or paragraph. UTF-8 and UTF-16 book text is supported. EPUB styles, scripts, external resources and images are omitted. Fixed-layout or encrypted EPUB files, malformed markup and unusually large archives may be rejected.
 
-Browsers with native raw deflate support read EPUB metadata and extract text one document at a time. The reader limits each archive read and each text file to 8 MiB, with a maximum of 4,096 text files and 32 MiB of uncompressed text and metadata in total. Older browsers use a bundled decoder that reads the full archive into memory. Both paths keep the same file fingerprint for existing reading positions.
+The reader streams the whole file once to recognize the book and find your saved position. On browsers with Web Streams it then reads the ZIP directory and opens one text document at a time. A bundled decoder handles compressed chapters if the browser lacks native raw deflate. Browsers without Web Streams still need a full copy of the archive in memory.
+
+The reader limits each text file to 8 MiB, with a maximum of 4,096 text files and 32 MiB of uncompressed text and metadata in total. The streaming path also limits each archive read to 8 MiB.
 
 After the fingerprint pass, PDF.js reads larger files in local ranges as it needs them. Keep the original file available while reading. If it moves, choose **Change book**, reopen the same file and choose **Resume reading**.
 
