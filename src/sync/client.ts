@@ -1,4 +1,5 @@
 import type { Learning } from '../types'
+import { validImports, type LocalLearning } from '../vocabularyTransfer'
 import {
   empty,
   mergeChanges,
@@ -9,6 +10,7 @@ import {
   checkedRecords,
   type StartingRecords,
   startingHistory,
+  resolveImports,
   checkHistory,
   type Decisions,
   type Pair,
@@ -138,6 +140,7 @@ export function validPair(pair: Pair): boolean {
     if ((pair.revision || pair.last !== undefined) && !pair.base) return false
     if (pair.base !== undefined) snapshot(pair.base)
     if (pair.initial !== undefined) snapshot(pair.initial)
+    if (pair.importedHistory !== undefined && !validImports(pair.importedHistory)) return false
     if (pair.pending !== undefined) {
       const { id, local, seen } = pair.pending
       if (!canonical(id) || (seen !== undefined && (!Number.isSafeInteger(seen) || seen < pair.revision)))
@@ -246,13 +249,15 @@ type Commit = (next: Pair, merged?: Learning) => Promise<void>
 export async function synchronize(
   post: Post,
   pair: Pair,
-  local: Learning,
+  local: LocalLearning,
   commit: Commit,
   choices: Decisions = {},
 ) {
   if (!pair.peer || (pair.stage !== 'waiting' && pair.stage !== 'active'))
     throw Error('Pair both devices first.')
   const { room, key } = await checkedKeys(pair)
+  const imports = pair.importedHistory ?? local.importedHistory
+  if (imports && !validImports(imports)) throw Error('Imported history is damaged.')
   const here = snapshot(local)
   const initial = pair.initial === undefined ? undefined : snapshot(pair.initial)
   if (initial) checkHistory(initial.history, here.history)
@@ -288,12 +293,25 @@ export async function synchronize(
         : base
     mergeBase = { ...shared, history: { ...base.history, ...common } }
   }
+  if (imports) {
+    const resolved = resolveImports(
+      imports,
+      mergeBase,
+      here,
+      remote.data,
+      pair.device + ':' + revision,
+      choices,
+    )
+    if (resolved.conflict) return [resolved.conflict]
+    mergeBase = resolved.base
+  }
   const { data, conflicts } = mergeChanges(mergeBase, here, remote.data, choices)
   if (conflicts.length) return conflicts
   let next = revision
   const removedAtStart =
     initial &&
-    (Object.keys(initial.saved).length ||
+    (initial.wishlist.length ||
+      Object.keys(initial.saved).length ||
       Object.keys(initial.easy).length ||
       Object.keys(initial.collections ?? {}).length)
   if (pendingCount(data, remote.data) || (!revision && removedAtStart)) {
@@ -324,6 +342,7 @@ export async function synchronize(
       revision: next,
       pending: undefined,
       initial: undefined,
+      importedHistory: undefined,
       last: Date.now(),
     },
     data,

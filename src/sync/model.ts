@@ -1,5 +1,7 @@
+import { sha256 } from '@noble/hashes/sha2.js'
+import { bytesToHex } from '@noble/hashes/utils.js'
 import type { Learning, HistoryItem } from '../types'
-import { encodeBackup, decodeBackup } from '../vocabularyTransfer'
+import { encodeBackup, decodeBackup, totals, type ImportedHistory } from '../vocabularyTransfer'
 
 // Keep the marker for interrupted writes in the same transaction as the
 // learning snapshot. A relay acknowledgement can be lost after a successful CAS.
@@ -13,6 +15,7 @@ export interface Pair {
   stage: 'creating' | 'joining' | 'invite' | 'waiting' | 'active' | 'ended'
   quarantined?: boolean
   initial?: Learning
+  importedHistory?: ImportedHistory
   revision: number
   base?: Learning
   pending?: { id: string; local: Learning; seen?: number }
@@ -20,7 +23,14 @@ export interface Pair {
 }
 
 export type Decisions = Record<string, 'local' | 'remote'>
-export type Conflict = { overlap?: boolean; key: string; label: string; local: string; remote: string }
+export type Conflict = {
+  overlap?: boolean
+  imported?: boolean
+  key: string
+  label: string
+  local: string
+  remote: string
+}
 
 export const empty: Learning = { history: {}, saved: {}, easy: {}, wishlist: [], forms: {}, collections: {} }
 // The backup codec is the single allowlist for fields, IDs, forms and limits.
@@ -53,19 +63,31 @@ function members(before: string[] = [], here: string[] = [], there: string[] = [
   )
 }
 
-// Keep only the identity of pre-existing collections. Deleted names and
-// wishlist terms don't belong in the first writer's encrypted metadata.
-export type StartingRecords = Pick<Learning, 'history' | 'easy' | 'saved'> & { groups: string[] }
+// A whole-list comparison recognizes identical backups without including
+// deleted names, terms or individual term hashes in the encrypted metadata.
+function digest(value: unknown) {
+  return bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(value))))
+}
+export type StartingRecords = Pick<Learning, 'history' | 'easy' | 'saved'> & {
+  groups: string[]
+  wishlistHash?: string
+  phrasebookHash?: string
+}
 export function startingRecords(data: Learning): StartingRecords {
   return {
     history: data.history,
     easy: data.easy,
     saved: data.saved,
     groups: Object.keys(data.collections ?? {}),
+    wishlistHash: digest([...data.wishlist].sort()),
+    phrasebookHash: digest([data.forms, data.collections]),
   }
 }
 export function checkedRecords(input: StartingRecords): StartingRecords {
   if (
+    [input.wishlistHash, input.phrasebookHash].some(
+      (value) => value !== undefined && (typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value)),
+    ) ||
     !Array.isArray(input.groups) ||
     input.groups.some(
       (id) => typeof id !== 'string' || !/^[a-z0-9_-]{1,80}$/i.test(id) || id in Object.prototype,
@@ -78,18 +100,30 @@ export function checkedRecords(input: StartingRecords): StartingRecords {
     saved: input.saved,
     easy: input.easy,
   })
-  return { history, saved, easy, groups: input.groups }
+  return {
+    history,
+    saved,
+    easy,
+    groups: input.groups,
+    wishlistHash: input.wishlistHash,
+    phrasebookHash: input.phrasebookHash,
+  }
 }
 
 // If a reader removed something between pairing and first sync, use the
 // shared starting identity to distinguish a removal from a new item.
 export function startingBase(local: Learning, peer: StartingRecords, here: Learning, there: Learning) {
   const shared: Learning = { ...empty, easy: {}, saved: {}, collections: {} }
+  const start = startingRecords(local)
+  if (start.wishlistHash === peer.wishlistHash) shared.wishlist = local.wishlist
+  const sameBook = start.phrasebookHash === peer.phrasebookHash
+  if (sameBook) shared.forms = local.forms
   for (const [id, mark] of Object.entries(local.easy)) if (same(mark, peer.easy[id])) shared.easy[id] = mark
   for (const [id, date] of Object.entries(local.saved)) if (date === peer.saved[id]) shared.saved[id] = date
   for (const id of peer.groups) {
     const prior = local.collections?.[id]
-    if (prior && (!here.collections?.[id] || !there.collections?.[id])) shared.collections![id] = prior
+    if (prior && (sameBook || !here.collections?.[id] || !there.collections?.[id]))
+      shared.collections![id] = prior
   }
   return shared
 }
@@ -143,6 +177,63 @@ export function checkHistory(before: Learning['history'], current: Learning['his
   }
 }
 
+// A backup can copy an event before its originating device has uploaded it.
+// Removing just the imported increments preserves local activity on either
+// side of the import, including independent events with identical timestamps.
+export function resolveImports(
+  imports: ImportedHistory,
+  baseline: Learning,
+  here: Learning,
+  there: Learning,
+  version: string,
+  decisions: Decisions,
+): { base: Learning; conflict?: Conflict } {
+  const history = { ...baseline.history }
+  const key = 'import:' + version + ':' + digest(imports)
+  let affected = 0
+  for (const [id, ranges] of Object.entries(imports)) {
+    const previous = totals(baseline.history[id])
+    const current = totals(here.history[id])
+    const other = totals(there.history[id])
+    const added = totals()
+    for (const [from, to] of ranges) {
+      for (let i = 0; i < added.length; i++) {
+        if (to[i] > current[i])
+          throw Error('Imported history is incomplete. Check this device before syncing.')
+        const start = Math.max(previous[i], from[i])
+        if (to[i] <= start) continue
+        if (decisions[key] === 'local' && other[i] < to[i])
+          throw Error(
+            'Sync the device that made the backup first, then retry here. Your records are unchanged.',
+          )
+        added[i] += to[i] - start
+      }
+    }
+    if (!added.some(Boolean)) continue
+    affected++
+    if (decisions[key] !== 'local') continue
+    // This is a subtraction term for the additive merge, never a saved row.
+    history[id] = {
+      ...here.history[id],
+      count: previous[0] + added[0],
+      posts: previous[1] + added[1],
+      reviews: previous[2] + added[2] || undefined,
+    }
+  }
+  if (affected && !decisions[key])
+    return {
+      base: baseline,
+      conflict: {
+        imported: true,
+        key,
+        label: 'Imported activity for ' + affected + (affected === 1 ? ' item' : ' items'),
+        local: 'Paired device · Count the imported activity once',
+        remote: 'Separate history · Add the imported activity',
+      },
+    }
+  return { base: { ...baseline, history } }
+}
+
 function history(
   before: HistoryItem | undefined,
   here: HistoryItem | undefined,
@@ -169,6 +260,25 @@ function history(
     due: newer.due,
     ...(reviews ? { reviews } : {}),
   }
+}
+
+// A bookmark's timestamp stays fixed when another form or membership is
+// added. Include those edits in both conflict detection and the choice key.
+function bookmarkIndex(data: Learning) {
+  const groups = new Map<string, string[]>()
+  for (const group of Object.keys(data.collections ?? {}).sort())
+    for (const id of data.collections![group].ids) {
+      if (!groups.has(id)) groups.set(id, [])
+      groups.get(id)!.push(group)
+    }
+  return (id: string) =>
+    data.saved[id] == null
+      ? undefined
+      : {
+          date: data.saved[id],
+          forms: data.forms?.[id] ?? [],
+          groups: groups.get(id) ?? [],
+        }
 }
 
 export function mergeChanges(base: Learning, here: Learning, there: Learning, decisions: Decisions = {}) {
@@ -213,16 +323,42 @@ export function mergeChanges(base: Learning, here: Learning, there: Learning, de
     if (item) out.easy[id] = item
   }
   out.forms = {}
+  const original = bookmarkIndex(base)
+  const local = bookmarkIndex(here)
+  const remote = bookmarkIndex(there)
+  const kept = new Set<string>()
   for (const id of keys(here.saved, there.saved)) {
-    const a = here.saved[id],
-      b = there.saved[id]
-    const date =
-      a != null && b != null
-        ? Math.max(a, b)
-        : choose('bookmark:' + id, id, base.saved[id], a, b, (x) => (x != null ? 'Saved' : 'Remove'))
-    if (date == null) continue
-    out.saved[id] = date
-    const forms = members(base.forms?.[id], here.forms?.[id], there.forms?.[id])
+    const a = local(id),
+      b = remote(id),
+      prior = original(id)
+    const label = 'Bookmark · ' + (prior?.forms[0] ?? a?.forms[0] ?? b?.forms[0] ?? id)
+    if (!a || !b) {
+      const saved = choose('bookmark:' + id, label, prior, a, b, (x) => {
+        if (!x) return 'Remove'
+        const names = x.groups.map((group) => (a ? here : there).collections![group].name)
+        return 'Keep ' + (x.forms.join(' · ') || id) + (names.length ? ' in ' + names.join(', ') : '')
+      })
+      if (saved) {
+        out.saved[id] = saved.date
+        if (saved.forms.length) out.forms[id] = saved.forms
+        kept.add(id)
+      }
+      continue
+    }
+    out.saved[id] = Math.max(a.date, b.date)
+    let forms = members(prior?.forms, a.forms, b.forms)
+    if (!forms.length && a.forms.length && b.forms.length) {
+      // Removing different forms on each device could otherwise leave an
+      // unintended legacy bookmark with no recorded inflections.
+      forms = choose(
+        'forms:' + id,
+        label,
+        prior?.forms ?? [],
+        a.forms,
+        b.forms,
+        (x) => 'Keep ' + x.join(' · '),
+      )
+    }
     if (forms.length) out.forms[id] = forms
   }
   out.collections = {}
@@ -235,7 +371,12 @@ export function mergeChanges(base: Learning, here: Learning, there: Learning, de
       a && b
         ? {
             name: choose('name:' + id, label, prior?.name, a.name, b.name, String)!,
-            ids: members(prior?.ids, a.ids, b.ids),
+            // Keeping the edited bookmark also keeps its original memberships.
+            ids: members(
+              prior?.ids.filter((word) => !kept.has(word)),
+              a.ids,
+              b.ids,
+            ),
           }
         : choose('collection:' + id, label, prior, a, b, (x) =>
             x ? x.name + ' (' + x.ids.length + ')' : 'Delete',

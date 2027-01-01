@@ -10,6 +10,8 @@ import { contextFor, align } from './context'
 import { useEngine, engineName, canTutor, translate, tutor } from './service'
 import type { Message } from './models'
 
+const maxMessages = 40 // Keep the last 20 complete exchanges in the open dialog.
+
 export function Tutor({
   unit,
   m,
@@ -27,37 +29,51 @@ export function Tutor({
   const c = useEngine()
   const [input, edit] = useState('')
   const [history, record] = useState<Message[]>([])
+  const [omitted, omit] = useState(0)
   const [verified, verify] = useState<boolean>()
   const [err, fail] = useState('')
-  const [running, run] = useState(false)
+  const [running, run] = useState<{ question?: string; draft?: string }>()
   const job = useRef<AbortController | undefined>(undefined)
   const log = useRef<HTMLDivElement>(null)
   const ctx = contextFor(unit.text, m, unit.lang, s.prefs.register)
   const zh = lang === 'zh'
-  useEffect(() => () => job.current?.abort(), [c])
+  useEffect(() => {
+    record([])
+    omit(0)
+    verify(undefined)
+    fail('')
+    run(undefined)
+    return () => {
+      job.current?.abort()
+      job.current = undefined
+    }
+  }, [c])
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight
   }, [history, running])
   function cancel() {
     job.current?.abort()
     job.current = undefined
-    run(false)
+    if (running?.draft) edit((value) => value || running.draft!)
+    run(undefined)
   }
-  async function ask(question?: string) {
-    if (running) return
+  async function ask(question?: string, draft?: string) {
+    if (job.current) return
     const task = new AbortController()
     job.current = task
     const chat: Message[] = question ? [...history, { role: 'user', content: question }] : []
     fail('')
-    run(true)
-    if (question) {
-      edit('')
-      record(chat)
-    } else verify(undefined)
+    run({ question, draft })
+    if (draft) edit('')
+    if (!question) verify(undefined)
     try {
       if (question) {
         const reply = await tutor(ctx, lang, chat, task.signal)
-        if (!task.signal.aborted) record([...chat, { role: 'assistant', content: reply }])
+        if (!task.signal.aborted) {
+          const complete: Message[] = [...chat, { role: 'assistant', content: reply }]
+          if (complete.length > maxMessages) omit((n) => n + complete.length - maxMessages)
+          record(complete.slice(-maxMessages))
+        }
       } else {
         const result = await translate(ctx, task.signal)
         if (!task.signal.aborted) verify(!!align(ctx, result, s.prefs, s.easy))
@@ -69,12 +85,12 @@ export function Tutor({
             ? e.message
             : 'Request failed or timed out. Check the engine and try again.',
         )
-        if (question) edit(question)
+        if (draft) edit((value) => value || draft)
       }
     } finally {
       if (job.current === task) {
         job.current = undefined
-        run(false)
+        run(undefined)
       }
     }
   }
@@ -118,7 +134,7 @@ export function Tutor({
           )}
           <div className="inline wrap">
             {c.mode !== 'dictionary' && (
-              <button className="outline" disabled={running} onClick={() => ask()}>
+              <button className="outline" disabled={!!running} onClick={() => ask()}>
                 <Languages size={16} />
                 Check wording
               </button>
@@ -126,7 +142,7 @@ export function Tutor({
             {canTutor(c) && (
               <button
                 className="outline"
-                disabled={running}
+                disabled={!!running}
                 onClick={() =>
                   ask(zh ? '請說明文法與用法。' : 'Explain the grammar and when to use this form.')
                 }
@@ -137,7 +153,7 @@ export function Tutor({
             {canTutor(c) && (
               <button
                 className="outline"
-                disabled={running}
+                disabled={!!running}
                 onClick={() =>
                   ask(
                     zh
@@ -170,20 +186,22 @@ export function Tutor({
           )}
           {canTutor(c) && (
             <>
-              {!!history.length && (
+              {(!!history.length || !!running?.question) && (
                 <div className="chat" ref={log} role="log">
+                  {!!omitted && <small>Showing the last {maxMessages / 2} exchanges.</small>}
                   {history.map((v, i) => (
-                    <div className={v.role} key={i}>
+                    <div className={v.role} key={omitted + i}>
                       {v.content}
                     </div>
                   ))}
+                  {running?.question && <div className="user">{running.question}</div>}
                 </div>
               )}
               <form
                 className="inline"
                 onSubmit={(e) => {
                   e.preventDefault()
-                  if (input.trim()) void ask(input.trim())
+                  if (input.trim()) void ask(input.trim(), input)
                 }}
               >
                 <input
@@ -198,7 +216,7 @@ export function Tutor({
                   type="submit"
                   aria-label="Send question"
                   className="primary"
-                  disabled={running || !input.trim()}
+                  disabled={!!running || !input.trim()}
                 >
                   <Send size={17} />
                 </button>

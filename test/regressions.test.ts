@@ -1,14 +1,36 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { candidates, lookup, sample } from '../src/engine'
+import { candidates, lookup, sample, wishlistKey } from '../src/engine'
 import { dictionary } from '../src/dictionary'
 import { normalizeState, initialState as s } from '../src/types'
 import { align, contextFor } from '../src/ai/context'
 import { tutor } from '../src/ai/service'
 import { Sections } from '../src/sections'
+import { Unit } from '../src/session'
 import { reviewLater } from '../src/learning'
 
 const p = s.prefs
+test('fresh native learning records do not share mutable maps with empty installations', () => {
+  const fresh = normalizeState(null)
+  fresh.easy.train = { date: 123, ja: '電車' }
+  fresh.saved.train = 123
+  fresh.history.train = lookup(undefined, true)
+  const next = normalizeState(s)
+  assert.deepEqual(next.history, {})
+  assert.deepEqual(next.easy, {})
+  assert.deepEqual(next.saved, {})
+})
+
+test('the lesson revision follows both edits and newly loaded arrays', () => {
+  const wishlist = ['train']
+  const before = wishlistKey(wishlist)
+  assert.equal(before, wishlistKey([...wishlist]))
+  const pick = () => sample('The train at the station.', 'en', p, { ...s, wishlist })[0].entry.id
+  assert.equal(pick(), 'train')
+  wishlist[0] = 'station'
+  assert.notEqual(before, wishlistKey(wishlist))
+  assert.equal(pick(), 'station')
+})
 test('recover incompatible saved levels without broadening the learner’s range', () => {
   const state = normalizeState({
     ...s,
@@ -135,10 +157,19 @@ test('a model may choose only a vetted sense, subject to the current filters', (
   const choice = m.alternatives![0]
   assert.equal(choice.ja, '企業')
   const ctx = { ...contextFor(text, m, 'en', p.register), target: choice }
+  assert.deepEqual(ctx.alternativeForms, ['企業'])
   assert.equal(align(ctx, '企業', p, {}), choice)
   assert.equal(align(ctx, '企業', p, { [choice.id]: true }), undefined)
   assert.equal(align(ctx, '企業', { ...p, max: 'N5' }, {}), undefined)
   assert.equal(align(ctx, '企業ではない', p, {}), undefined)
+  const primary = m.entry
+  const unit = new Unit(text, 'en', 'company')
+  assert.ok(unit.resolve(m, choice))
+  assert.deepEqual(m.alternatives, [primary])
+  assert.equal(unit.resolve(m, { ...choice, ja: '別' }), false)
+  assert.ok(unit.resolve(m, primary))
+  assert.equal(m.entry, primary)
+  assert.deepEqual(m.alternatives, [choice])
   assert.equal(candidates(text, 'en', p, s)[0].alternatives, undefined)
   assert.ok(candidates('A river bank.', 'en', p, s, { contextual: true }).some((x) => x.entry.ja === '川岸'))
   assert.ok(

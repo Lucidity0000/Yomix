@@ -1,8 +1,11 @@
 """Assemble local release-candidate archives from the tested builds and committed source."""
+from base64 import b64decode, b64encode
+from gzip import decompress
 from hashlib import sha256
 from io import BytesIO
 import json
 from pathlib import Path, PurePosixPath
+import re
 import shutil
 import subprocess
 from zipfile import ZipFile, ZIP_DEFLATED
@@ -41,20 +44,30 @@ def verify(archive):
 
 
 def verify_web_build():
-    # The offline install must cover every asset. Recompute the same digest
-    # used by scripts/offline.mjs so a stale cache manifest fails packaging.
+    # Check all reader assets. The extension archive is an on-demand download.
+    # Rebuild the worker in memory, then independently verify the manifest
+    # and each offline cache key against the release payload.
+    subprocess.run(["node", "scripts/offline.mjs", "--verify"], cwd=root, check=True)
     service_worker = (dist / "sw.js").read_text()
-    template = (root / "scripts/sw.template.js").read_text()
-    encoded = service_worker.split("const assets = ", 1)[1].splitlines()[0]
-    files = json.loads(encoded)
+    header, body = service_worker.split("\n", 1)
+    files = json.loads(body.splitlines()[0].removeprefix("const assets = "))
+    resources = json.loads(body.splitlines()[1].removeprefix("const revisions = "))
     expected = {"./" + p.relative_to(dist).as_posix() for p in dist.rglob("*") if p.is_file()}
-    check(len(files) == len(set(files)) and set(files) == expected - {"./sw.js"},
+    check(len(files) == len(set(files)) and set(files) == expected - {"./sw.js", "./yomu-extension.zip"},
           "Offline installation is incomplete")
-    revision = sha256(template.encode())
+    optional = {name for name in files if name != "./index.html" and
+                not re.fullmatch(r"\./assets/.*\.(js|css)", name)}
+    check(set(resources) == optional, "Wrong list of offline support files")
+    revision = sha256(body.encode())
     for name in files:
-        revision.update((dist / name).read_bytes())
-    check(template.replace("__FILES__", encoded).replace("__VERSION__", revision.hexdigest()[:15])
-          == service_worker, "Service worker revision does not match packaged assets")
+        data = (dist / name).read_bytes()
+        if name in resources:
+            check(resources[name] == b64encode(sha256(data).digest()).decode(),
+                  "Offline resource mismatch " + name)
+        else:
+            revision.update(data)
+    check(header == "const version = 'yomu-" + revision.hexdigest()[:15] + "'",
+          "Service worker revision does not match packaged assets")
 
 
 def main():
@@ -86,7 +99,7 @@ def main():
         manifest = json.loads(z.read("manifest.json"))
         check(manifest["version"] == version and not manifest.get("host_permissions"),
               "Wrong extension version or unexpected host permissions")
-        check({"offscreen.js", "worker.js", "wllama-worker.js", "content.js"} <= set(z.namelist()),
+        check({"offscreen.js", "inference.js", "worker.js", "wllama-worker.js", "content.js"} <= set(z.namelist()),
               "Missing extension scripts")
         # The unpacked extension has its own worker adaptation for Manifest V3.
         unpacked = root / "dist-extension"
@@ -96,20 +109,44 @@ def main():
             check(z.read(path) == (unpacked / path).read_bytes(), "Extension mismatch " + path)
         check(z.read("index.html") == (dist / "index.html").read_bytes(), "Extension reader mismatch")
     reader = (out / "Yomu.html").read_bytes()
+    optional = {p.relative_to(dist).as_posix() for folder in ("ocr", "wasm")
+                for p in (dist / folder).iterdir() if p.is_file()}
+    packs = re.compile(rb'<script type="application/octet-stream" id="pack-([^"]+)">([^<]+)</script>')
+    embedded = packs.findall(reader)
+    check(len(embedded) == len(optional) and {name.decode() for name, _ in embedded} == optional,
+          "Unexpected portable reader assets")
+    for name, data in embedded:
+        payload = b64decode(data, validate=True)
+        check((payload if name.endswith(b'.bin') else decompress(payload)) == (dist / name.decode()).read_bytes(),
+              "Portable asset mismatch " + name.decode())
+    shell = packs.sub(b"", reader)
+    check(shell == (out / "reader-shell.html").read_bytes(), "Stale desktop reader shell")
     with ZipFile(portable) as z:
         check(z.read("Yomu.html") == reader, "Portable reader mismatch")
         check(z.read("yomu-extension.zip") == extension.read_bytes(), "Portable extension mismatch")
+        check(z.read("Extension guide.md") == (root / "extension/README.md").read_bytes(),
+              "Outdated portable extension guide")
     with ZipFile(desktop) as z:
         hashes = json.loads(z.read("reader.sha256.json"))
         check(hashes["version"] == version, "Wrong desktop version")
+        required = optional | {"bridge.js", "index.html", "yomu-extension.zip"}
+        check(set(hashes["files"]) == required and
+              {p[7:] for p in z.namelist() if p.startswith("reader/")} == required,
+              "Desktop reader file list mismatch")
         for name, expected in hashes["files"].items():
             check(sha256(z.read("reader/" + name)).hexdigest() == expected, name)
+        for name in optional:
+            check(z.read("reader/" + name) == (dist / name).read_bytes(),
+                  "Desktop asset mismatch " + name)
         check(z.read("reader/yomu-extension.zip") == extension.read_bytes(), "Desktop extension mismatch")
         check(z.read("reader/index.html").replace(
-            b'<script defer src="./bridge.js"></script>', b'') == reader, "Desktop reader mismatch")
+            b'<script defer src="./bridge.js"></script>', b'') == shell, "Desktop reader mismatch")
     for package in (desktop, portable):
         with ZipFile(package) as z:
-            for path in ("scripts/sync-relay.mjs", "SYNC.md", "MEDIA.md"):
+            check(z.read("Translation guide.md") == (root / "MODELS.md").read_bytes(),
+                  "Outdated translation guide in " + package.name)
+            for path in ("scripts/sync-relay.mjs", "SYNC.md", "MEDIA.md", "tools/voxnexus.py",
+                         "tools/VoxNexus.md"):
                 check(z.read(path) == (root / path).read_bytes(), "Outdated file " + path)
     for apk in (offline, online):
         with ZipFile(apk) as z:

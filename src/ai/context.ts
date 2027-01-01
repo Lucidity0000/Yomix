@@ -7,18 +7,28 @@ export interface Context {
   sentence: string
   lang: Lang
   target: Entry
+  alternativeForms?: string[]
   register: Preferences['register']
+}
+// UTF-16 offsets can cut a supplementary kanji or emoji in half. Native
+// model workers reject unpaired surrogates even when JSON escapes them.
+export function promptSlice(text: string, start: number, end: number) {
+  return text
+    .slice(start, end)
+    .replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/gu, '')
+    .replace(/[\uD800-\uDFFF]/gu, '\uFFFD')
 }
 export function contextFor(text: string, m: Match, lang: Lang, register: Preferences['register']): Context {
   const source = text.slice(m.start, m.end)
-  const before = text
-    .slice(Math.max(m.start - 94, 0), m.start)
+  const before = promptSlice(text, Math.max(m.start - 94, 0), m.start)
     .split(/[.!?。！？\r\n]/)
     .pop()!
-  const after = text.slice(m.end, m.end + 94).split(/[.!?。！？\r\n]/)[0]
-  return { source, sentence: (before + source + after).trim(), lang, target: m.entry, register }
+  const after = promptSlice(text, m.end, m.end + 94).split(/[.!?。！？\r\n]/)[0]
+  const ctx: Context = { source, sentence: (before + source + after).trim(), lang, target: m.entry, register }
+  if (m.alternatives?.length) ctx.alternativeForms = m.alternatives.map((e) => e.ja)
+  return ctx
 }
-const marker = (s: string) => s.replaceAll('<|', '＜|').replaceAll('|>', '|＞')
+export const escapeChatMarkers = (s: string) => s.replaceAll('<|', '＜|').replaceAll('|>', '|＞')
 export function plamoPrompt(c: Context) {
   const style = c.register === 'polite' || c.register === 'formal' ? 'polite' : 'plain'
   const lang = c.lang === 'zh' ? 'zh-hant' : 'en'
@@ -35,19 +45,19 @@ export function plamoPrompt(c: Context) {
       alias.toLowerCase().includes(c.source.toLowerCase())
     )
       continue
-    hints.add('<|plamo:index|>' + marker(alias) + '<|plamo:item|>' + marker(e.ja))
+    hints.add('<|plamo:index|>' + escapeChatMarkers(alias) + '<|plamo:item|>' + escapeChatMarkers(e.ja))
     if (hints.size === 2) break
   }
   const glossary = hints.size ? '<|plamo:tag|>glossary' + [...hints].join('') : ''
   return (
     '<|plamo:tag|>dataset<|plamo:msg|>translation' +
     '<|plamo:tag|>context<|plamo:msg|>' +
-    marker(c.sentence) +
+    escapeChatMarkers(c.sentence) +
     glossary +
     '<|plamo:tag|>input<|plamo:key|>lang<|plamo:val|>' +
     lang +
     '<|plamo:msg|>' +
-    marker(c.source) +
+    escapeChatMarkers(c.source) +
     '<|plamo:tag|>output<|plamo:key|>lang<|plamo:val|>ja<|plamo:key|>form<|plamo:val|>' +
     style +
     '<|plamo:msg|>'

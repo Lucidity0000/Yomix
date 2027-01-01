@@ -2,7 +2,10 @@
 import { chromium } from 'playwright'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { zipSync, strToU8 } from 'fflate'
+import { epub } from './epub-fixture.mjs'
+import { rangedPdf } from './pdf.mjs'
 
 const browser = await chromium.launch({
   executablePath:
@@ -19,6 +22,7 @@ p.on('request', (r) => {
   if (r.url().includes('untrusted.invalid')) errors.push(r.url())
 })
 p.setDefaultTimeout(6500)
+p.setDefaultNavigationTimeout(30000)
 const btn = (name) => p.getByRole('button', { name, exact: true })
 const open = async (name) => {
   await btn('Open file').click()
@@ -32,29 +36,15 @@ const explain = async () => {
   await p.locator('.gloss-title').waitFor()
   await p.keyboard.press('Escape')
 }
-const epub = Buffer.from(
-  zipSync({
-    mimetype: strToU8('application/epub+zip'),
-    'META-INF/container.xml': strToU8(
-      '<container><rootfiles><rootfile full-path="Book/content.opf"/></rootfiles></container>',
-    ),
-    'Book/content.opf': strToU8(
-      '<package><manifest><item id="a" href="chapter.xhtml"/><item id="b" href="two.xhtml"/></manifest><spine><itemref idref="a"/><itemref idref="b"/></spine></package>',
-    ),
-    'Book/chapter.xhtml': strToU8(
-      '<html xmlns="http://www.w3.org/1999/xhtml"><body><section><h1>Opening</h1><p>I made it in time for the train.</p><p>' +
-        'I went to the station. '.repeat(100) +
-        '</p></section><img src="https://untrusted.invalid/pixel"/><script>throw Error("untrusted")</script></body></html>',
-    ),
-    'Book/two.xhtml': strToU8(
-      '<html><body><section><h2>End</h2><div>Before <em>this</em><p>Middle.</p>After <b>that.</b></div><script>never display</script><table><tr><td>A</td><td>B</td></tr></table></section></body></html>',
-    ),
-  }),
-)
 mkdirSync('artifacts', { recursive: true })
 try {
   const url = process.env.TEST_URL ?? 'http://localhost:3000/'
-  if (process.argv.includes('--portable')) {
+  let desktopFiles
+  if (process.argv.includes('--desktop')) {
+    const { openDesktop } = await import('../windows/checks.mjs')
+    await context.setOffline(true)
+    desktopFiles = await openDesktop(p, errors)
+  } else if (process.argv.includes('--portable')) {
     await p.route('http://localhost:3000/', (route) =>
       route.fulfill({ contentType: 'text/html', body: readFileSync('artifacts/Yomu.html') }),
     )
@@ -62,7 +52,8 @@ try {
   } else {
     await p.goto(url)
     if (!process.argv.includes('--dev')) {
-      await p.waitForFunction(() => !!navigator.serviceWorker.controller)
+      // The first installation caches the entire OCR and model runtime.
+      await p.waitForFunction(() => !!navigator.serviceWorker.controller, undefined, { timeout: 30000 })
     }
   }
   if (!process.argv.includes('--dev')) await context.setOffline(true)
@@ -94,6 +85,28 @@ try {
   )
   await p.locator('.media-cues .word').nth(1).waitFor()
   assert.equal(await p.locator('.popup').count(), 0)
+  await p.setViewportSize({ width: 320, height: 750 })
+  await btn('Text size').click()
+  const appearance = await p.locator('.media-heading .dropdown').boundingBox()
+  assert.ok(appearance.x >= 0 && appearance.x + appearance.width <= 320)
+  await p.keyboard.press('Escape')
+  const reveal = btn('Hold to see originals')
+  await reveal.hover()
+  const caption = p.locator('.media-cues .word').first()
+  const original = await caption.getAttribute('data-source')
+  const translation = await caption.textContent()
+  assert.notEqual(original, translation)
+  await p.mouse.down()
+  await p.waitForFunction(
+    (text) => document.querySelector('.media-cues .word')?.textContent === text,
+    original,
+  )
+  await p.mouse.up()
+  await p.waitForFunction(
+    (text) => document.querySelector('.media-cues .word')?.textContent === text,
+    translation,
+  )
+  await p.setViewportSize({ width: 1200, height: 980 })
   await explain()
   await p.locator('.word').nth(1).press('ArrowDown')
   await p.locator('.gloss-title').waitFor()
@@ -102,6 +115,25 @@ try {
     .getByText(/2 sentences explained/)
     .first()
     .waitFor()
+  const stamp = (n) => '00:0' + Math.floor(n / 1000) + '.' + String(n % 1000).padStart(3, '0')
+  const manyCues = Buffer.from(
+    'WEBVTT\n\n' +
+      Array.from(
+        { length: 751 },
+        (_, i) => stamp(i * 2) + ' --> ' + stamp(i * 2 + 2) + '\nCue ' + i + '.',
+      ).join('\n\n'),
+  )
+  await load('Change subtitles', 'long.vtt', 'text/vtt', manyCues)
+  const range = p.getByLabel('Subtitle range', { exact: true })
+  const picker = p.getByLabel('Subtitle', { exact: true })
+  await range.selectOption('500')
+  await picker.selectOption('510')
+  await p.locator('.media-cues').getByText(/510\./).waitFor()
+  assert.equal(await picker.locator('option').count(), 251)
+  await range.selectOption('750')
+  await p.locator('.media-cues').getByText(/750\./).waitFor()
+  await btn('Previous subtitle').click()
+  await p.locator('.media-cues').getByText(/749\./).waitFor()
   await load(
     'Change subtitles',
     'again.vtt',
@@ -141,6 +173,28 @@ try {
   assert.ok(await p.locator('video').evaluate((el) => el.paused))
   await btn('Resume').click()
   await p.waitForFunction(() => !document.querySelector('video').paused)
+  await p.locator('video').evaluate((el) => el.pause())
+  await load('Change subtitles', 'many.vtt', 'text/vtt', manyCues)
+  await range.waitFor()
+  for (const time of [1.021, 0.071, 0.631]) {
+    await p.locator('video').evaluate((el, t) => {
+      el.currentTime = t
+    }, time)
+    await p.waitForFunction(() => !document.querySelector('video').seeking)
+    const count = await p.locator('video').evaluate((el) => el.textTracks[0].cues.length)
+    assert.ok(count > 0 && count <= 384, 'bounded number of native cues')
+    await p
+      .locator('.media-cues')
+      .getByText(new RegExp('\\b' + Math.floor(time * 500) + '\\.'))
+      .waitFor()
+  }
+  await load(
+    'Change subtitles',
+    'single.vtt',
+    'text/vtt',
+    Buffer.from('WEBVTT\n\n00:00.000 --> 00:08.000\nDone.'),
+  )
+  await p.waitForFunction(() => document.querySelector('video').textTracks[0].cues?.length === 1)
   await btn('Close Video subtitles').click()
   console.log('✓ Local video, pause/resume, split subtitles, seek and track change')
   await open('Book mode')
@@ -161,14 +215,63 @@ try {
   await btn('Larger text').click()
   await p.keyboard.press('Escape')
   await wait('1 sentence explained')
-  await btn('Close Book mode').click()
+  // Close in the same turn as the scroll, before the deferred save can run.
+  const lastRatio = await btn('Close Book mode').evaluate((button) => {
+    const el = document.querySelector('.book-page')
+    const height = el.scrollHeight - el.clientHeight
+    el.scrollTop = height * 0.75
+    el.dispatchEvent(new Event('scroll'))
+    button.click()
+    return el.scrollTop / height
+  })
+  await p.locator('.book-page').waitFor({ state: 'detached' })
+  const savedRatio = await p.evaluate(
+    (key) => JSON.parse(localStorage.getItem(key)).ratio,
+    'yomu-book-' + createHash('sha256').update(epub).digest('hex'),
+  )
+  assert.ok(lastRatio > 0.7 && Math.abs(savedRatio - lastRatio) < 0.01)
   await open('Book mode')
+  // Reopen with the fallback used by older Safari and Android WebViews.
+  await p.evaluate(() => {
+    window.nativeDecompression = window.DecompressionStream
+    window.DecompressionStream = undefined
+    window.bookBytes = 0
+    const { slice, arrayBuffer } = File.prototype
+    File.prototype.slice = function (...args) {
+      const data = slice.apply(this, args)
+      if (this.name === 'test.epub') window.bookBytes += data.size
+      return data
+    }
+    File.prototype.arrayBuffer = function () {
+      if (this.name === 'test.epub') window.bookBytes += this.size
+      return arrayBuffer.call(this)
+    }
+  })
   await load('Open book', 'test.epub', 'application/epub+zip', epub)
   await btn('Resume reading').click()
   await wait('0 sentences explained')
+  const bookBytes = await p.evaluate(() => {
+    window.DecompressionStream = window.nativeDecompression
+    delete window.nativeDecompression
+    delete File.prototype.slice
+    delete File.prototype.arrayBuffer
+    return window.bookBytes
+  })
+  console.log('EPUB fallback read', bookBytes, 'of', epub.length, 'bytes after fingerprinting')
+  assert.ok(
+    bookBytes > 0 && bookBytes < 128 * 1024,
+    'fallback must read only metadata and requested chapters',
+  )
   assert.equal(await p.getByLabel('Page number').inputValue(), '2')
   assert.ok(await p.locator('.book-page').evaluate((el) => el.scrollTop > 100))
-  await btn('Forget position').click()
+  await btn('Forget position').evaluate((button) => {
+    const el = document.querySelector('.book-page')
+    el.scrollTop -= 30
+    el.dispatchEvent(new Event('scroll'))
+    button.click()
+  })
+  // A pending writer must not resurrect a forgotten position.
+  await p.waitForTimeout(200)
   assert.ok(await p.locator('.book-page').evaluate((el) => el.scrollTop > 100))
   assert.equal(
     await p.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('yomu-book-')).length),
@@ -195,6 +298,40 @@ try {
   assert.equal(await p.locator('.book-page').count(), 0)
   await load('Change book', 'broken.pdf', 'application/pdf', Buffer.from('%PDF-1.7\nbroken'))
   await p.getByText(/This PDF is protected or unreadable/).waitFor()
+  const ranged = rangedPdf()
+  const readPage = async (num, text) => {
+    await p.getByLabel('PDF page ' + num, { exact: true }).waitFor()
+    await p.locator('.book-page .prose').waitFor()
+    await p.keyboard.down('Alt')
+    assert.equal(await p.locator('.book-page .prose').textContent(), text)
+    await p.keyboard.up('Alt')
+  }
+  await load('Change book', 'large.pdf', 'application/pdf', ranged)
+  await readPage(1, 'The airport is quiet.')
+  await btn('Next page').click()
+  await readPage(2, 'I made it in time for the train.')
+  const bookmark = 'yomu-book-' + createHash('sha256').update(ranged).digest('hex')
+  assert.equal(await p.evaluate((key) => JSON.parse(localStorage.getItem(key)).page, bookmark), 1)
+  await load('Change book', 'lost.pdf', 'application/pdf', ranged)
+  await btn('Start over').click()
+  await readPage(1, 'The airport is quiet.')
+  // Revoke access after opening. The second page should need another slice
+  // and report failure rather than leaving a permanently pending render.
+  await p.evaluate(() => {
+    const slice = File.prototype.slice
+    File.prototype.slice = function (...args) {
+      if (this.name === 'lost.pdf') throw new DOMException('File moved', 'NotReadableError')
+      return slice.apply(this, args)
+    }
+  })
+  await btn('Next page').click()
+  await p.getByText(/Could not read this PDF/).waitFor()
+  await p.evaluate(() => delete File.prototype.slice)
+  assert.equal(await p.locator('.book-page').count(), 0)
+  await load('Change book', 'recovered.pdf', 'application/pdf', ranged)
+  await btn('Resume reading').click()
+  await readPage(2, 'I made it in time for the train.')
+  console.log('✓ Local PDF ranges, source text, file loss and recovery at the saved page')
   const fixture = await browser.newPage()
   await fixture.setContent(
     '<div style="display:flex;justify-content:space-between"><p>I made it in time for the train.</p><p>The station.</p></div>',
@@ -266,8 +403,41 @@ try {
     }
     return c.toDataURL().split(',')[1]
   })
+  await p.evaluate((fallback) => {
+    const decode = window.createImageBitmap.bind(window)
+    window.createImageBitmap = async (...args) => {
+      window.decoded = await decode(...args)
+      window.createImageBitmap = decode
+      return window.decoded
+    }
+    if (fallback) {
+      const getContext = HTMLCanvasElement.prototype.getContext
+      HTMLCanvasElement.prototype.getContext = function (kind, ...args) {
+        return kind === 'bitmaprenderer' ? null : getContext.call(this, kind, ...args)
+      }
+    }
+  }, process.argv.includes('--portable'))
+  const aligned = () =>
+    p.evaluate(() => {
+      const frame = document.querySelector('.manga-image')
+      const canvas = frame.querySelector('canvas')
+      const a = frame.getBoundingClientRect()
+      const b = canvas.getBoundingClientRect()
+      return (
+        canvas === window.pageSurface &&
+        ['left', 'top', 'width', 'height'].every((key) => Math.abs(a[key] - b[key]) < 1)
+      )
+    })
   await load('Open image', 'image.png', 'image/png', Buffer.from(png, 'base64'))
   await btn('Select bubble 2').click()
+  assert.deepEqual(
+    await p.evaluate(() => {
+      const canvas = (window.pageSurface = document.querySelector('.manga-image canvas'))
+      return [window.decoded.width, canvas.width, canvas.height]
+    }),
+    [0, 1080, 600],
+  )
+  assert.ok(await aligned())
   await btn('Scan bubble').click()
   await p.waitForFunction(
     () => document.querySelector('.manga-edit textarea')?.value.toLowerCase().includes('train'),
@@ -285,7 +455,9 @@ try {
   await btn('Rotate page').click()
   await btn('Zoom in').click()
   await wait('1 sentence explained')
+  assert.ok(await aligned())
   await p.setViewportSize({ width: 390, height: 750 })
+  assert.ok(await aligned())
   await p.getByLabel('Review bubble text').fill('The train. '.repeat(50))
   await btn('Update bubble').click()
   await p.locator('.media-linked .word').first().waitFor()
@@ -315,6 +487,11 @@ try {
   })
   await load('Change image', 'vertical.png', 'image/png', Buffer.from(vertical, 'base64'))
   await btn('Select whole image').click()
+  await p.waitForFunction(() => window.pageSurface.width === 0)
+  await p.evaluate(() => (window.pageSurface = document.querySelector('.manga-image canvas')))
+  assert.ok(await aligned())
+  await btn('Rotate page').click()
+  assert.ok(await aligned())
   await p.getByLabel(/Vertical text/).check()
   await btn('Scan bubble').click()
   await p.waitForFunction(() => document.querySelector('.manga-edit textarea')?.value, null, {
@@ -323,6 +500,12 @@ try {
   assert.equal(await p.locator('.manga-box .word').count(), 0)
   assert.match(await p.getByLabel('Review bubble text').inputValue(), /[\p{Script=Han}]/u)
   await btn('Close Manga mode').click()
+  await p.waitForFunction(() => window.pageSurface.width === 0)
+  if (desktopFiles) {
+    for (const file of ['ocr/read.js', 'ocr/pdf.js', 'ocr/pdf.worker.js', 'ocr/eng.bin', 'ocr/chi_tra.bin'])
+      assert.ok(desktopFiles.has(file), file)
+    assert.equal(desktopFiles.has('wasm/wllama.wasm'), false)
+  }
   assert.deepEqual(errors, [])
   console.log('✓ Bubble detection, OCR, correction, rotation, zoom, linked text and mobile layout')
 } catch (e) {

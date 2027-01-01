@@ -1,5 +1,5 @@
 import { infer } from './models'
-import { hyPrompt, plamoPrompt } from './context'
+import { hyPrompt, escapeChatMarkers, plamoPrompt } from './context'
 import type { OverlayRunner } from './overlay'
 
 // This entry point accepts only on-device model identifiers. It has no
@@ -7,9 +7,14 @@ import type { OverlayRunner } from './overlay'
 export const runOverlay: OverlayRunner = async (model, ctx, signal) => {
   signal.throwIfAborted()
   let result: string
-  if (model === 'plamo' || model === 'plamo2') result = await infer(model, plamoPrompt(ctx), signal, 36)
+  // These forms are used only to stop a failed check as it streams. Never
+  // put them in the model's prompt, constraints or sampling parameters.
+  // Diagnostic calls without a proposed form need the raw completion.
+  const forms = ctx.target.ja ? [ctx.target.ja, ...(ctx.alternativeForms ?? [])] : undefined
+  if (model === 'plamo' || model === 'plamo2')
+    result = await infer(model, plamoPrompt(ctx), signal, 36, forms)
   else if (model === 'hymt3')
-    result = await infer(model, [{ role: 'user', content: hyPrompt(ctx) }], signal, 36)
+    result = await infer(model, [{ role: 'user', content: hyPrompt(ctx) }], signal, 36, forms)
   else if (model === 'qwen') {
     const style = ctx.register === 'neutral' ? '' : ctx.register + ' '
     result = await infer(
@@ -24,11 +29,18 @@ export const runOverlay: OverlayRunner = async (model, ctx, signal) => {
         },
         {
           role: 'user',
-          content: 'Context: ' + ctx.sentence + '\nTranslate into ' + style + 'Japanese: ' + ctx.source,
+          content:
+            'Context: ' +
+            escapeChatMarkers(ctx.sentence) +
+            '\nTranslate into ' +
+            style +
+            'Japanese: ' +
+            escapeChatMarkers(ctx.source),
         },
       ],
       signal,
       36,
+      forms,
     )
   } else throw new Error('Unknown on-device model.')
   signal.throwIfAborted()

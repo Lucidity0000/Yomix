@@ -1,15 +1,36 @@
 // Optional integration test using the public Apache 2.0 Qwen release.
 import { chromium } from 'playwright'
-import { existsSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdtempSync, rmSync, unlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import assert from 'node:assert/strict'
+import { checkOffscreenModel } from '../extension/offscreen-smoke.mjs'
 const browser = await chromium.launch({
   executablePath:
     process.env.CHROMIUM_PATH ?? (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined),
 })
-const p = await browser.newPage()
+const context = await browser.newContext()
+const p = await context.newPage()
+await p.addInitScript(() => {
+  // Keep only URLs and sizes, never retain the actual model or worker blob.
+  const create = URL.createObjectURL.bind(URL)
+  const revoke = URL.revokeObjectURL.bind(URL)
+  const blobs = new Map()
+  URL.createObjectURL = (blob) => {
+    const url = create(blob)
+    blobs.set(url, [blob.type, blob.size])
+    return url
+  }
+  URL.revokeObjectURL = (url) => {
+    blobs.delete(url)
+    revoke(url)
+  }
+  window.liveModelAssets = () => [...blobs.values()]
+})
 const btn = (name) => p.getByRole('button', { name, exact: true })
 p.setDefaultTimeout(20000)
-p.on('pageerror', (e) => console.log('Error', e.message.slice(0, 300)))
+const errors = []
+p.on('pageerror', (e) => errors.push(e.message.slice(0, 300)))
 p.on('console', (e) => {
   if (['error', 'warning'].includes(e.type())) console.log(e.text().slice(0, 240))
 })
@@ -18,8 +39,10 @@ const settings = async () => {
   await btn('Translation & tutor').click()
 }
 const model = p.locator('.model').filter({ hasText: 'Qwen' })
+let scratch
 try {
-  const portable = process.argv.includes('--portable')
+  const offscreen = process.argv.includes('--offscreen')
+  const portable = offscreen || process.argv.includes('--portable')
   if (portable) {
     await p.context().setOffline(true)
     await p.route('https://yomu.test/Yomu.html', (route) =>
@@ -33,36 +56,48 @@ try {
   await settings()
   await model.getByText('Import GGUF').click()
   await p.getByRole('checkbox').check()
+  const legacy = process.argv.includes('--legacy')
+  // Exercise the real IndexedDB fallback in this profile. Reloading restores
+  // OPFS, so the first inference also exercises streaming migration.
+  if (legacy)
+    await p.evaluate(() => {
+      Object.defineProperty(navigator.storage, 'getDirectory', { value: undefined })
+    })
+  const legacyFiles = () =>
+    p.evaluate(
+      () =>
+        new Promise((resolve, reject) => {
+          const req = indexedDB.open('yomu-models-v1', 1)
+          req.onsuccess = () => {
+            const tx = req.result.transaction('files')
+            const count = tx.objectStore('files').count()
+            tx.oncomplete = () => {
+              req.result.close()
+              resolve(count.result)
+            }
+            tx.onabort = () => reject(tx.error)
+          }
+          req.onerror = () => reject(req.error)
+        }),
+    )
   console.time('Install')
-  await p.getByLabel('Local GGUF file').setInputFiles(process.env.MODEL_FILE || 'artifacts/models/qwen.gguf')
+  const modelPath = process.env.MODEL_FILE || 'artifacts/models/qwen.gguf'
+  if (legacy) {
+    scratch = mkdtempSync(join(tmpdir(), 'yomix-import-'))
+    copyFileSync(modelPath, join(scratch, 'copy.gguf'))
+  }
+  await p.getByLabel('Local GGUF file').setInputFiles(scratch ? join(scratch, 'copy.gguf') : modelPath)
   await model.getByText('Use model').or(p.locator('[role="alert"]')).first().waitFor({ timeout: 120000 })
   if (await p.locator('[role="alert"]').count())
     throw new Error(await p.locator('[role="alert"]').first().textContent())
   console.timeEnd('Install')
-  const legacy = process.argv.includes('--legacy')
-  // Simulate an existing 2.0 install. Only this disposable profile is modified.
-  if (legacy)
-    await p.evaluate(async () => {
-      const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle('yomu-models')
-      const [sha] = await Array.fromAsync(directory.keys())
-      const file = await (await directory.getFileHandle(sha)).getFile()
-      const copy = new Blob([await file.arrayBuffer()])
-      await new Promise((resolve, reject) => {
-        const req = indexedDB.open('yomu-models-v1', 1)
-        req.onsuccess = () => {
-          const tx = req.result.transaction('files', 'readwrite')
-          tx.objectStore('files').put(copy, sha)
-          tx.oncomplete = () => {
-            req.result.close()
-            resolve()
-          }
-          tx.onabort = () => reject(tx.error)
-        }
-        req.onerror = () => reject(req.error)
-      })
-      await directory.removeEntry(sha)
-      // A real pre-upgrade blob owns its bytes independently of the newer file.
-    })
+  if (offscreen) await checkOffscreenModel(p.context(), 'dist-extension', new URL(p.url()).origin)
+  if (legacy) {
+    assert.equal(await legacyFiles(), 1, 'Unavailable OPFS falls back to IndexedDB')
+    // Private browsing can keep a File slice linked to its original path.
+    // Only remove the temporary test copy. Restart and infer without it.
+    unlinkSync(join(scratch, 'copy.gguf'))
+  }
   await p.reload()
   await settings()
   await model.getByText('Use model').click()
@@ -102,6 +137,18 @@ try {
     .fill(
       'Write one short mnemonic in English to help me remember this word. Mention electricity and a vehicle.',
     )
+  const draft = await p.getByLabel('Ask tutor', { exact: true }).inputValue()
+  const starting = p.waitForEvent('worker', { timeout: 140000 })
+  await btn('Send question').click()
+  const cold = await starting
+  const stopped = cold.waitForEvent('close')
+  await btn('Cancel').click()
+  await stopped
+  await p.waitForFunction(() => window.liveModelAssets().length === 0)
+  assert.equal(p.workers().length, 0, 'cancelling a cold start releases its worker')
+  assert.equal(await p.getByLabel('Ask tutor', { exact: true }).inputValue(), draft)
+  assert.equal(await p.locator('.assistant').count(), 3)
+  console.log('✓ Cancelled cold start, released worker and URLs, and restored the draft')
   console.time('Open-ended tutor inference')
   await btn('Send question').click()
   const openReply = await p.locator('.assistant,[role="alert"]').nth(3).textContent({ timeout: 140000 })
@@ -152,11 +199,24 @@ try {
   await passage('The hospital.')
   await p.locator('[data-check]').waitFor()
   await p.getByText(/Checking visible phrases/).waitFor()
+  await p.waitForTimeout(475)
+  // Scrolling a little while the phrase is still visible must not unload
+  // the model or discard an expensive in-progress prompt.
+  const [worker] = p.workers()
+  assert.ok(worker)
+  await p.evaluate(() => window.dispatchEvent(new Event('scroll')))
   await p.getByText(/Checking visible phrases/).waitFor({ state: 'hidden', timeout: 95000 })
+  assert.equal(p.workers()[0], worker, 'the active model survived a small scroll')
   const n5 = await p.locator('.prose').textContent()
   assert.equal(n5, 'The 病院.')
   console.log('N5-only verification:', n5)
-  if (legacy)
+  await passage('The hospital. '.repeat(20))
+  await p.waitForFunction(() => document.querySelectorAll('.prose .word').length === 2)
+  assert.equal(await p.locator('[data-check]').count(), 0)
+  assert.equal((await p.locator('.prose').textContent()).match(/病院/g)?.length, 2)
+  console.log('Repeated visible checks reuse the verified phrase.')
+  if (legacy) {
+    assert.equal(await legacyFiles(), 0, 'Migration removes the old database copy')
     assert.equal(
       await p.evaluate(async () => {
         const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle('yomu-models')
@@ -164,7 +224,40 @@ try {
       }),
       1,
     )
+    console.log('Verified IndexedDB fallback and migration to one private file.')
+  }
+  assert.ok(p.workers().includes(worker))
+  const closed = worker.waitForEvent('close')
+  await btn('Settings').click()
+  await btn('Data & privacy').click()
+  await btn('Clear translation cache').click()
+  await closed
+  await p.waitForFunction(() => window.liveModelAssets().length === 0)
+  assert.equal(p.workers().length, 0)
+  assert.deepEqual(await p.evaluate(() => window.liveModelAssets()), [])
+  await btn('Reader').click()
+  await p.waitForFunction(() => document.querySelectorAll('.prose .word').length === 2, undefined, {
+    timeout: 95000,
+  })
+  assert.equal((await p.locator('.prose').textContent()).match(/病院/g)?.length, 2)
+  assert.equal(p.workers().length, 1)
+  assert.notEqual(p.workers()[0], worker)
+  console.log('Clearing translations released the worker and rechecked the passage from the installed file.')
   await passage('The coffee.')
+  await p.getByText(/Checking visible phrases/).waitFor()
+  await p.waitForTimeout(420)
+  // Actually leave the viewport, then re-enter while the first inference
+  // is stopping. The phrase must be eligible for a fresh check.
+  await p.evaluate(() => {
+    document.body.style.paddingBottom = '200vh'
+    window.scrollTo({ top: document.body.scrollHeight, behavior: 'instant' })
+  })
+  await p.getByText(/Checking visible phrases/).waitFor({ state: 'hidden' })
+  assert.equal(await p.locator('.prose').textContent(), 'The coffee.')
+  await p.evaluate(() => {
+    document.body.style.paddingBottom = ''
+    window.scrollTo({ top: 0, behavior: 'instant' })
+  })
   await p.getByText(/Checking visible phrases/).waitFor()
   await p.waitForTimeout(420)
   await p.evaluate(() => {
@@ -183,11 +276,15 @@ try {
   await model.getByRole('button', { name: /Remove/ }).click()
   await btn('Remove model').click()
   await model.getByText('Import GGUF').waitFor()
+  assert.equal(p.workers().length, 0, 'Removing a model releases its worker')
+  assert.deepEqual(await p.evaluate(() => window.liveModelAssets()), [], 'Worker and WASM URLs released')
   assert.equal(
     await p.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('yomu-v1')).history).length),
     1,
   )
+  assert.deepEqual(errors, [])
   console.log('Verified offline install, restart, generation, removal and retention of history.')
 } finally {
   await browser.close()
+  if (scratch) rmSync(scratch, { recursive: true, force: true })
 }

@@ -1,9 +1,22 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { advanceCaption, captionText, cueWindow, parseCaptions, partAt } from '../src/media/captions'
+import {
+  advanceCaption,
+  captionReader,
+  captionText,
+  chapterAt,
+  cueEnds,
+  cueWindow,
+  parseCaptions,
+  partAt,
+  type Caption,
+} from '../src/media/captions'
 import { enclosed, rotateBox } from '../src/media/bubbles'
 import { captionLanguages, cleanScan, ocrCodes } from '../src/media/source'
 import { resolveLanguage } from '../src/language'
+import { initialState } from '../src/types'
+import { ReadingSession } from '../src/media/units'
+import { dictionary } from '../src/dictionary'
 
 test('auto uses both local OCR packs and keeps English spaces in mixed scans', () => {
   assert.deepEqual(ocrCodes('en', true), ['eng', 'chi_tra'])
@@ -29,33 +42,67 @@ test('subtitles follow the dialogue language with a track fallback and manual ov
   assert.deepEqual(cues.map(captionLanguages(cues, 'zh', false).forCue), ['zh', 'zh', 'zh', 'zh'])
 })
 
-test('switching media language preserves highlights and shared sentence counts', async () => {
-  // The app store checks its host at module load. No browser storage is used.
-  const addHost = !('location' in globalThis)
-  if (addHost)
-    Object.defineProperty(globalThis, 'location', {
-      value: new URL('https://localhost/'),
-      configurable: true,
-    })
-  try {
-    const { ReadingSession } = await import('../src/media/units')
-    const { dictionary } = await import('../src/dictionary')
-    const session = new ReadingSession()
-    const match = { start: 0, end: 5, sentence: 0, entry: dictionary[0] }
-    const english = session.run('Train 火車', 'en', 'bubble-1', 'manga')
-    english.revealed.add(0)
-    english.sections.explain(match)
-    const chinese = session.run(english.text, 'zh', 'bubble-1', 'manga')
-    assert.equal(chinese.count, 1)
-    assert.equal(chinese.sections.explain(match), false)
-    assert.equal(chinese.count, 1)
-    assert.equal(session.run(english.text, 'en', 'bubble-1', 'manga'), english)
-    assert.equal(english.revealed.has(0), true)
-    session.run('Edited', 'en', 'bubble-1', 'manga')
-    assert.notEqual(session.run(english.text, 'zh', 'bubble-1', 'manga'), chinese)
-  } finally {
-    if (addHost) Reflect.deleteProperty(globalThis, 'location')
+test('switching media language preserves highlights and shared sentence counts', () => {
+  const session = new ReadingSession()
+  const match = { start: 0, end: 5, sentence: 0, entry: dictionary[0] }
+  const english = session.run('Train 火車', 'en', 'bubble-1', 'manga')
+  english.revealed.add(0)
+  english.sections.explain(match)
+  const chinese = session.run(english.text, 'zh', 'bubble-1', 'manga')
+  assert.equal(chinese.count, 1)
+  assert.equal(chinese.sections.explain(match), false)
+  assert.equal(chinese.count, 1)
+  assert.equal(session.run(english.text, 'en', 'bubble-1', 'manga'), english)
+  assert.equal(english.revealed.has(0), true)
+  session.run('Edited', 'en', 'bubble-1', 'manga')
+  assert.notEqual(session.run(english.text, 'zh', 'bubble-1', 'manga'), chinese)
+
+  // A long track evicts old units but keeps each language's decisions
+  // and the shared chapter counter. An edit invalidates both variants.
+  const first = session.run('Train 火車', 'en', 'first', 'chapter')
+  first.appeared.add(0)
+  first.revealed.add(0)
+  first.revealed.add(6)
+  first.recall.add(0)
+  first.rejected.add('0:5:train')
+  first.hidden.add('6:8:train')
+  first.sections.explain(match)
+  const second = session.run(first.text, 'zh', 'first', 'chapter')
+  second.appeared.add(6)
+  const turn = () => {
+    for (let i = 0; i < 100; i++) session.run('Cue ' + i, 'en', 'cue-' + i, 'chapter')
   }
+  turn()
+  const back = session.run(first.text, 'en', 'first', 'chapter')
+  assert.notEqual(back, first)
+  assert.equal(back.count, 1)
+  assert.equal(back.sections.atLimit(match, 1), true)
+  assert.equal(back.sections.explain(match), false)
+  assert.deepEqual([...back.appeared], [0])
+  assert.deepEqual([...back.revealed], [0, 6])
+  assert.deepEqual([...back.recall], [0])
+  assert.deepEqual([...back.rejected], ['0:5:train'])
+  first.hidden.clear()
+  assert.equal(back.hidden.size, 0)
+  turn()
+  assert.deepEqual([...session.run(first.text, 'zh', 'first', 'chapter').appeared], [6])
+  turn()
+  assert.equal(session.run('Edited', 'zh', 'first', 'chapter').appeared.size, 0)
+  assert.equal(session.run('Edited', 'en', 'first', 'chapter').revealed.size, 0)
+
+  const revisit = () => session.run('The train at the station.', 'en', 'revisit', 'chapter')
+  const start = revisit()
+  const [selected] = start.getMatches(initialState)
+  assert.equal(selected.entry.id, 'train')
+  start.appeared.add(selected.start)
+  start.recall.add(selected.start)
+  turn()
+  const changed = { ...initialState, history: { station: { count: 5, posts: 2, last: 42, due: 1 } } }
+  assert.notEqual(revisit(), start)
+  assert.deepEqual(revisit().getMatches(changed), [selected])
+  assert.ok(revisit().recall.has(selected.start))
+  assert.equal(revisit().getMatches({ ...changed, wishlist: ['station'] })[0].entry.id, 'station')
+  assert.deepEqual(revisit().getMatches({ ...changed, prefs: { ...changed.prefs, kinds: ['clause'] } }), [])
 })
 
 test('SRT and WebVTT preserve speaker text, timing and breaks', () => {
@@ -137,6 +184,30 @@ test('subtitle navigation respects active cues, gaps and millisecond timings', (
   assert.equal(cueWindow(rows, 2.003).next, rows[2])
   assert.deepEqual(cueWindow(rows, 3), { before: rows[0], active: [rows[1], rows[2]], next: rows[3] })
   assert.deepEqual(cueWindow(rows, 4), { before: rows[2], active: [rows[3]], next: undefined })
+})
+test('indexed lookups preserve long overlaps, gaps, chapters and split sentences after seeking', () => {
+  const cues = Array.from({ length: 5023 }, (_, i) => ({
+    start: i,
+    end: i === 3 ? 5021.5 : i + 0.9,
+    text: i % 37 ? 'a phrase' : 'the end.',
+  }))
+  const rows = cues.map((cue) => ({ cue }))
+  const ends = cueEnds(cues)
+  const chapters = [
+    { start: 1, end: 370, text: 'First' },
+    { start: 371, end: 5020, text: 'Second' },
+  ]
+  const reference: Caption[] = []
+  cues.forEach((cue, i) => reference.push(advanceCaption(cue, reference[i - 1], chapters, i)))
+  const read = captionReader(cues, chapters)
+  for (const i of [0, 1, 5022, 5021, 4352, 128, 127, 2351, 128, 129, 4999, 0, 370, 371]) {
+    assert.deepEqual(read(i), reference[i])
+    for (const time of [i, i + 0.9, i + 0.95]) {
+      assert.deepEqual(cueWindow(rows, time, ends), cueWindow(rows, time))
+      const chapter = chapters.findIndex((c) => c.start <= time && c.end > time)
+      assert.equal(chapterAt(chapters, time), chapter === -1 ? undefined : chapter)
+    }
+  }
 })
 test('reject corrupt tracks before constructing browser cue nodes', () => {
   assert.throws(() => parseCaptions('00:00.000 --> 00:01.000\n' + 'word'.repeat(5000)), /oversized subtitle/)

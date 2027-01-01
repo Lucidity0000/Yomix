@@ -1,26 +1,23 @@
 import { examples, glossExample } from './ai/examples'
-import { dictionary } from './dictionary'
+import { useMemo } from 'react'
+import { vocabulary } from './catalog'
 import { paths } from './learning'
 import { levels, type Entry, type Lang } from './types'
 import { useData } from './store'
 import { BookmarkButton } from './ui'
 
-const groups = new Map<string, Entry[]>()
-for (const e of dictionary) {
-  if (!e.extended) groups.set(e.id, [...(groups.get(e.id) || []), e])
-}
 export function StudyPath({ entry, lang }: { entry: Entry; lang: Lang }) {
   const s = useData()
   const p = s.prefs
   const path = paths.find((ids) => ids.includes(entry.id))
-  const forms = (groups.get(entry.id) || []).filter((e) => e.ja !== entry.ja)
+  const { headwords, forms: groups } = vocabulary()
+  const forms = (groups.get(entry.id) ?? []).filter((e) => !e.extended && e.ja !== entry.ja)
   const related =
     path
       ?.filter((id) => id !== entry.id && !s.easy[id])
       .flatMap((id) => {
-        const items = groups.get(id) || []
-        const e = items.find((e) => e.ja === e.base && !e.register) ?? items[0]
-        return e ? [e] : []
+        const e = headwords.get(id)
+        return e && !e.extended ? [e] : []
       }) ?? []
   const eligible = (e: Entry) =>
     e.level !== 'Unrated' &&
@@ -28,7 +25,7 @@ export function StudyPath({ entry, lang }: { entry: Entry; lang: Lang }) {
     levels.indexOf(e.level) <= levels.indexOf(p.max) &&
     p.kinds.includes(e.kind)
   const list = [...forms, ...related].filter(eligible)
-  const more = examples(entry)
+  const more = useMemo(() => examples(entry), [entry])
   return (
     <>
       {list.length > 0 && (

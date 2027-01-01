@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Copy, Download, FolderOpen } from 'lucide-react'
 import { android, change, notify, useData } from './store'
 import { Dialog } from './ui'
-import { decodeBackup, encodeBackup, mergeBackup, transferLimit } from './vocabularyTransfer'
+import { decodeBackup, encodeBackup, importForDevice, transferLimit } from './vocabularyTransfer'
 import type { Learning } from './types'
 
 export function Transfer() {
@@ -81,7 +81,7 @@ export function Transfer() {
     setBusy(true)
     fail('')
     const ok = await change(
-      (s) => mergeBackup(s, data),
+      (s) => importForDevice(s, data),
       () => {
         reset()
         notify('Vocabulary merged')
@@ -177,6 +177,12 @@ export function Transfer() {
                   Existing items stay. Duplicate counts use the larger value. Imported Too easy marks can hide
                   matches, including items restored on this device. You can restore them under Learning.
                 </small>
+                {state.sync && (
+                  <small>
+                    If this backup adds lookups or reviews, Sync will ask whether they came from your paired
+                    device. Sync that device first if they did.
+                  </small>
+                )}
                 <div className="actions wrap">
                   <button className="outline" disabled={busy} onClick={reset}>
                     Cancel

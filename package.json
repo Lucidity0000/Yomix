@@ -9,10 +9,11 @@
     "extension": "npm run build",
     "test": "node --import tsx --test test/*.test.ts && node --test windows/test/metrics.test.mjs",
     "preview": "vite preview --strictPort --host 0.0.0.0 --port 3000",
-    "test:ui": "node --import tsx test/reader.mjs && node extension/smoke.mjs && node test/features.mjs && node test/bugs.mjs && node test/transfer.mjs && node test/additions.mjs && node test/pronunciation.mjs && node test/availability.mjs && node test/media.mjs && node test/sync.mjs && node test/recovery.mjs && node test/accessibility.mjs && node test/device-check.mjs && npm run review && node test/review.mjs",
+    "test:ui": "node --import tsx test/reader.mjs && node extension/smoke.mjs && node test/features.mjs && node test/ocr-worker.mjs && node test/bugs.mjs && node test/transfer.mjs && node test/additions.mjs && node test/pronunciation.mjs && node test/availability.mjs && node test/media.mjs && node test/sync.mjs && node test/recovery.mjs && node test/accessibility.mjs && node test/device-check.mjs && npm run review && node test/review.mjs",
     "test:relay": "node --import tsx test/relay.mjs",
     "test:model": "node test/local-model.mjs",
     "benchmark": "node --import tsx scripts/benchmark.ts",
+    "benchmark:memory": "node --expose-gc --import tsx scripts/session-memory.mjs && node --import tsx test/memory.mjs",
     "prebuild": "node scripts/assets.mjs",
     "predev": "node scripts/assets.mjs",
     "review": "node --import tsx scripts/review.ts",
@@ -25,11 +26,13 @@
     "@tesseract.js-data/chi_tra": "^1.0.0",
     "@tesseract.js-data/eng": "^1.0.0",
     "@wllama/wllama": "^4.1.0",
+    "hash-wasm": "4.12.0",
     "lucide-react": "^1.96.0",
     "pdfjs-dist": "^6.5.438",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "tesseract.js": "^7.0.0"
+    "tesseract.js": "^7.0.0",
+    "unzipit": "2.1.1"
   },
   "devDependencies": {
     "@types/chrome": "^0.3.10",

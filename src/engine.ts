@@ -1,5 +1,6 @@
-import { nextStep, wasRejected } from './learning'
-import { dictionary } from './dictionary'
+import { fingerprint, nextStep, wasRejected } from './learning'
+import { entryById, releaseDictionary, visitDictionary } from './dictionary'
+import { displayed, extendedEntry, extendedListing, type Listing } from './lexicon'
 import { levels } from './types'
 import type { Entry, Lang, Learning, Match, Preferences, Register } from './types'
 
@@ -32,38 +33,77 @@ function fold(text: string): string {
   return text.replace(/[A-Z]/g, (c) => c.toLowerCase()).replace(/’/g, "'")
 }
 
-type Trie = { children: Map<string, Trie>; entries: Entry[] }
-const branch = (): Trie => ({ children: new Map(), entries: [] })
-const indexes: Partial<Record<Lang, Trie>> = {}
+// Most spellings have a single entry. Only allocate a list for actual
+// collisions (e.g. register variants), never for intermediate prefixes.
+type Forms = number | Entry | Entry[]
+const resolveEntry = (ref: Entry | number) => (typeof ref === 'number' ? extendedEntry(ref) : ref)
+type Index = { words: Map<string, Forms>; lengths: Map<string, number[]> }
+const indexes: Partial<Record<Lang, Index>> = {}
 let segmenter: Intl.Segmenter | undefined
+const wordChar = /[\p{Script=Latin}\p{Mark}\d_]/u
+
+function singleCharacterWords(text: string) {
+  segmenter ??= new Intl.Segmenter('zh-TW', { granularity: 'word' })
+  const words = segmenter.segment(text)
+  if (text.length < 4096) return (at: number) => words.containing(at)?.segment.length === 1
+  // Sparse random access can repeatedly scan a long unpunctuated stretch
+  // of Han text. Matches arrive in order, so retain just the current word.
+  const cursor = words[Symbol.iterator]()
+  let word = cursor.next()
+  return (at: number) => {
+    while (!word.done && word.value.index + word.value.segment.length <= at) word = cursor.next()
+    return !word.done && word.value.index === at && word.value.segment.length === 1
+  }
+}
+
+// English can only end at a word boundary. In Chinese any character can
+// start the next word. Store lengths only for phrases beyond that prefix.
+function prefixEnd(text: string, start: number, lang: Lang) {
+  let end = start + 1
+  if (lang === 'en') while (end < text.length && wordChar.test(text[end])) end++
+  return end
+}
 
 /** Discard only reusable matching data. No source text or learning state is cached here. */
 export function clearCache(): void {
   delete indexes.en
   delete indexes.zh
+  alternateEntries.clear()
   segmenter = undefined
+  releaseDictionary()
 }
 
-function index(lang: Lang): Trie {
+function index(lang: Lang): Index {
   const existing = indexes[lang]
   if (existing) return existing
-  const root = branch()
-  for (const entry of dictionary) {
-    for (const source of entry.source[lang]) {
-      let node = root
-      const key = fold(source)
-      for (let i = 0; i < key.length; i++) {
-        if (!node.children.has(key[i])) node.children.set(key[i], branch())
-        node = node.children.get(key[i])!
-      }
-      node.entries.push(entry)
-    }
-  }
-  indexes[lang] = root
-  return root
+  const words = new Map<string, Forms>()
+  const lengths = new Map<string, number[]>()
+  visitDictionary(lang, (source, entry) => {
+    const key = fold(source)
+    const forms = words.get(key)
+    if (Array.isArray(forms)) forms.push(resolveEntry(entry))
+    else if (forms !== undefined) words.set(key, [resolveEntry(forms), resolveEntry(entry)])
+    else words.set(key, entry)
+    const end = prefixEnd(key, 0, lang)
+    if (key.length === end) return
+    const prefix = key.slice(0, end)
+    const sizes = lengths.get(prefix)
+    if (!sizes) lengths.set(prefix, [key.length])
+    else if (!sizes.includes(key.length)) sizes.push(key.length)
+  })
+  for (const sizes of lengths.values()) sizes.sort((a, b) => b - a)
+  return (indexes[lang] = { words, lengths })
 }
 
-function variant(entries: Entry[], register: Register): Entry | undefined {
+function variant(entries: Forms, register: Register): Listing | undefined {
+  if (typeof entries === 'number') return extendedListing(entries)
+  if (!Array.isArray(entries))
+    return !entries.register ||
+      entries.register === 'neutral' ||
+      entries.register === register ||
+      (register === 'formal' && entries.register === 'polite')
+      ? entries
+      : undefined
   return (
     entries.find((e) => e.register === register) ??
     (register === 'formal' ? entries.find((e) => e.register === 'polite') : undefined) ??
@@ -71,7 +111,6 @@ function variant(entries: Entry[], register: Register): Entry | undefined {
   )
 }
 
-const wordChar = /[\p{Script=Latin}\p{Mark}\d_]/u
 const terminal = /[。！？!?….\r\n]/
 const abbreviation = /\b(?:mr|ms|mrs|dr|prof|st|e\.g|i\.e|[a-z])$/i
 const verbContext = /\b(?:to|i|you|we|they|he|she|can|will|must|should|would|could|please|'ll)\s+$/
@@ -136,6 +175,23 @@ function usableEnglish(
       )
     case 'record':
       return !/\b(?:vinyl|turntable|album|lp|player|song|music|label)\b/.test(inSentence(before, after))
+    case 'row':
+      // 口論 is limited to arguments.
+      if (/^\s+of\b/.test(after) || /\bin a\s+$/.test(before)) return false
+      return (
+        /\b(?:had|have|has|having|started|caused|sparked)\s+an?\s+(?:(?:big|huge|heated|angry|bitter|terrible)\s+)?$/.test(
+          before,
+        ) || /^\s+(?:broke out|erupted|escalated)\b/.test(after)
+      )
+    case 'bow':
+      // 船首 requires evidence that the source is part of a vessel.
+      return (
+        /\b(?:ship|boat|yacht|ferry|canoe|vessel|sailboat)(?:'s)?\s+$/.test(before) ||
+        /^\s+of\s+(?:the|a|our|my|their|this)\s+(?:ship|boat|yacht|ferry|canoe|vessel|sailboat)\b/.test(
+          after,
+        ) ||
+        /^\s+and stern\b/.test(after)
+      )
     case 'bat':
       return /\b(?:mammal|cave|flew|flying|wings|nocturnal|fruit|bats|upside down)\b/.test(
         inSentence(before, after),
@@ -168,8 +224,12 @@ function usableEnglish(
     case 'peaceful':
       return !/\b(?:is|was|be|were|are|feel|felt|seemed|keep)\s+(?:very\s+)?$/.test(before)
     case 'little':
-      return !/^\s+(?:bit|less|more|time|money|sand|salt|sugar|rice|water|food|rain|later|earlier)\b/.test(
-        after,
+      // 小さい describes size. A standalone "a little" usually describes degree.
+      return (
+        /^\s+[\p{L}]/u.test(after) &&
+        !/^\s+(?:bit|less|more|time|money|sand|salt|sugar|rice|water|food|rain|later|earlier|too|longer|further|better|worse|of)\b/.test(
+          after,
+        )
       )
     case 'wooden':
       return /^\s+(?:houses?|buildings?|cabins?|temples?|shrines?|bridges?|shops?|homes?)\b/.test(after)
@@ -215,19 +275,28 @@ function usableChinese(source: string, before: string, after: string): boolean {
     )
   )
     return false
+  if (/[ぁ-ヿ]$/.test(before) || /^[ぁ-ヿ]/.test(after)) return false
   if (source === '麻煩' && (!before || /^(?:你|您|幫|請|給|讓|一下|各位|大家|了)/.test(after))) return false
   if (
     /^(?:好熱|很熱)$/.test(source) &&
-    /(?:飯|湯|茶|水|麵|咖啡|食物|鍋|菜|牛奶)(?:還是|真的|還)?$/.test(before)
+    (/^[情鬧門心愛衷]/.test(after) ||
+      /(?:飯|湯|茶|水|麵|咖啡|食物|鍋|菜|牛奶)(?:還是|真的|還)?$/.test(before))
   )
     return false
-  if (source === '很熱' && /^(?:情|鬧|門|心|愛|衷)/.test(after)) return false
+  // 粉絲 can be glass noodles. Require a clue that it means an admirer.
+  if (source === '粉絲') {
+    if (/^(?:湯|煲|鍋|沙拉)/.test(after) || /(?:吃|煮|炒|燙|蒸|泡)[^。！？\n]{0,5}的$/.test(before))
+      return false
+    return (
+      /(?:偶像|明星|歌手|球隊|支持|忠實|超級|頭號|鐵桿|的|位|名)$/.test(before) ||
+      /^(?:們|團|專頁|見面會|俱樂部|數量|人數)/.test(after)
+    )
+  }
   if (source === '便宜' && /^(?:行事|之計)/.test(after)) return false
   if (source === '關門' && /^(?:大吉|時間|了)/.test(after)) return false
   if (source === '下雨' && (/^(?:了|過)/.test(after) || /(?:昨晚|昨天|前天|上週|那天)$/.test(before)))
     return false
   if ((source === '去上班' || source === '搭火車') && /^了/.test(after)) return false
-  if (/[ぁ-ヿ]$/.test(before) || /^[ぁ-ヿ]/.test(after)) return false
   if (
     /^(?:吃飯|吃過飯|吃了飯)/.test(source) &&
     (/(?:靠|指望|憑)[^。！？\n]{0,12}$/.test(before) || after.startsWith('的傢伙'))
@@ -306,7 +375,7 @@ function contextualEntry(text: string, lang: Lang, start: number, end: number) {
   )
     return
   if (!alternateEntries.has(source)) {
-    const entry = dictionary.find((e) => e.id === choice[0])
+    const entry = entryById(choice[0])
     if (!entry) return
     alternateEntries.set(source, {
       ...entry,
@@ -332,7 +401,7 @@ export function candidates(
   const normalized = fold(text)
   const root = index(lang)
   const matches: Match[] = []
-  let words: Intl.Segments | undefined
+  let single: ReturnType<typeof singleCharacterWords> | undefined
   // Avoid turning names in links, emails and handles into dictionary words.
   const excluded = /\b(?:https?:\/\/|www\.)[^\s<>"。！？]+|[\w.+-]{1,64}@[\w.-]+|[@#][\p{L}\p{N}_]+/gu
   let skip = excluded.exec(normalized)
@@ -356,36 +425,45 @@ export function candidates(
     }
     if (start < from || (lang === 'en' && wordChar.test(normalized[start - 1] ?? ''))) continue
 
-    let node = root.children.get(char)
-    let end = start
-    let entries: Entry[] = []
-    for (let i = start + 1; node && i <= to && i <= (skip?.index ?? text.length); i++) {
-      if (node.entries.length && (lang === 'zh' || !wordChar.test(normalized[i] ?? ''))) {
-        entries = node.entries
-        end = i
+    const limit = Math.min(to, skip?.index ?? text.length)
+    let end = prefixEnd(normalized, start, lang)
+    if (end > limit) continue
+    const prefix = normalized.slice(start, end)
+    const sizes = root.lengths.get(prefix)
+    let entries: Forms | undefined
+    if (sizes) {
+      for (const size of sizes) {
+        const i = start + size
+        if (i > limit || (lang === 'en' && wordChar.test(normalized[i] ?? ''))) continue
+        entries = root.words.get(normalized.slice(start, i))
+        if (entries !== undefined) {
+          end = i
+          break
+        }
       }
-      node = node.children.get(normalized[i])
     }
-    if (!entries.length) continue
+    entries ??= root.words.get(prefix)
+    if (entries === undefined) continue
     const primary = variant(entries, prefs.register)
     const extra = options.contextual ? contextualEntry(normalized, lang, start, end) : undefined
     let chosen: Match | undefined
     // Do not split a recognized phrase into weaker, possibly misleading,
     // individual pieces when the phrase itself has been excluded.
-    for (const entry of extra ? [primary, extra] : [primary]) {
-      if (!entry || learning.easy[entry.id] || !prefs.kinds.includes(entry.kind)) continue
+    for (const item of extra ? [primary, extra] : [primary]) {
+      // Discard excluded words before unpacking their readings and notes.
+      if (!item || learning.easy[item.id] || !prefs.kinds.includes(item.kind)) continue
+      const level = item.level === 'Unrated' ? -1 : levels.indexOf(item.level)
+      if (level < 0 ? min !== 0 || max !== 4 : level < min || level > max) continue
       // One-character words carry a high risk of splitting unrelated words,
       // e.g. 熊貓 (panda) or 熱狗 (hot dog). Skip them without a word segmenter.
       if (lang === 'zh' && end === start + 1) {
         if (typeof Intl.Segmenter !== 'function') continue
-        segmenter ??= new Intl.Segmenter('zh-TW', { granularity: 'word' })
-        words ??= segmenter.segment(text)
-        if (words.containing(start)?.segment.length !== 1) continue
+        single ??= singleCharacterWords(text)
+        if (!single(start)) continue
       }
-      const level = entry.level === 'Unrated' ? -1 : levels.indexOf(entry.level)
+      const entry = displayed(item)
       const match = { start, end, sentence, entry }
       if (
-        (level < 0 ? min === 0 && max === 4 : level >= min && level <= max) &&
         !options.rejected?.has(rejectionKey(match)) &&
         !wasRejected(text, match, lang) &&
         safeContext(normalized, text, lang, start, end, entry, entry === extra)
@@ -416,6 +494,24 @@ function wanted(entry: Entry, wishlist: Set<string>): boolean {
   )
 }
 
+// The store replaces its arrays on edits. Reuse normalized terms within one
+// snapshot and keep a short revision in each paragraph instead of the lesson.
+const lessons = new WeakMap<string[], { key: string; source: string[]; terms?: Set<string> }>()
+function lesson(words: string[]) {
+  let value = lessons.get(words)
+  if (!value || value.source.length !== words.length || value.source.some((w, i) => w !== words[i])) {
+    value = {
+      key: fingerprint(JSON.stringify(words)),
+      source: words.slice(),
+    }
+    lessons.set(words, value)
+  }
+  return value
+}
+export function wishlistKey(words: string[]) {
+  return lesson(words).key
+}
+
 export function sample(
   text: string,
   lang: Lang,
@@ -423,7 +519,18 @@ export function sample(
   learning: Learning,
   options: SampleOptions = {},
 ): Match[] {
-  const eligible = candidates(text, lang, prefs, learning, options)
+  return sampleCandidates(candidates(text, lang, prefs, learning, options), text, prefs, learning, options)
+}
+
+// Visible-page overlays already need all matches to preserve per-node
+// decisions. Reuse that exact set instead of segmenting the paragraph twice.
+export function sampleCandidates(
+  eligible: Match[],
+  text: string,
+  prefs: Preferences,
+  learning: Learning,
+  options: Pick<SampleOptions, 'seed' | 'automatic' | 'battery' | 'now'> = {},
+): Match[] {
   if (!eligible.length) return []
   const seed = String(fraction((options.seed ?? '') + text))
   const density = Math.min(30, Math.max(5, prefs.density))
@@ -432,7 +539,10 @@ export function sample(
   // rounds stochastically across posts to maintain the session-wide target.
   const count = options.automatic ? Math.floor(target + fraction(seed)) : Math.max(1, Math.round(target))
   const now = options.now ?? Date.now()
-  const wishlist = new Set(learning.wishlist.map((s) => fold(s.trim().replace(/^[~〜～]\s*/, ''))))
+  const current = lesson(learning.wishlist)
+  const wishlist = (current.terms ??= new Set(
+    current.source.map((s) => fold(s.trim().replace(/^[~〜～]\s*/, ''))),
+  ))
   const selected: Match[] = []
   const seen = new Set<string>()
 

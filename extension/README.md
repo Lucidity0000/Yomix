@@ -10,7 +10,10 @@ This Manifest V3 extension uses the same offline dictionary and learner settings
 
 ## Read
 
+Switching tabs keeps your current word toggles. The hidden tab drops its copy of your learning profile and releases temporary dictionary lookups after a minute. On return, it reads the latest profile and checks site access before displaying highlights. Erasing learning data or withdrawing access clears the old reading session.
+
 - **Selection** is the default. Select ordinary page text, click the toolbar icon and press **Read selection**. The panel uses the selected passage as one learning unit. For unavailable pages, paste a non-sensitive passage into the reader.
+- A privacy warning can mean a selection contains a possible code or private number. Select just the public passage. A year in context such as “in 2024” or “2024 年” is allowed unless the passage also looks sensitive. A bare four-digit number stays blocked.
 - **Read from → Auto-detect** identifies English and Traditional Chinese locally for each visible paragraph, selection or subtitle cue. Choose **English** or **繁體中文** to override detection. If you return to Auto-detect, the last manual language is the fallback for ambiguous input.
 - **Automatic reading** requires a separate grant for each site. Open the popup on a public reading page, choose **Enable automatic reading**, then approve browser access to that site. Automatic mode applies to the current page and later visits on approved sites. Refresh other already-open tabs to activate the overlay there. Use the popup to pause, exclude or turn off access.
 - Click an underlined item to toggle its original. Tab to a replacement and press Enter to toggle by keyboard. Press Tab again to reach **Explain**, then Tab to **Pronounce** or the other actions. Escape dismisses the card. Hold Alt or use **Hold for originals** to reveal everything temporarily.
@@ -35,6 +38,8 @@ The integration supports a single accessible video and showing track on the main
 The default overlay uses the offline dictionary. To check automatic replacements with a model, open the extension’s **Open reader → Settings → Translation & tutor**. Import the exact supported GGUF file, wait until installation finishes, then choose the model under **Automatic overlays**. Choose **Dictionary only** there to disable these checks. The setting is separate from the reader’s session engine and survives restarts. Site access still requires approval for each site.
 
 The extension sends only the candidate phrase and nearby sentence context to a private extension document on this device. Context is limited to 94 characters on either side. No site can access that document. The checker uses a packaged WebAssembly worker and an installed model. It never sends automatic reading text to an external translator. An unverified, ambiguous or failed check leaves the original text on screen. A model can disagree with a correct translation. Battery saver uses the dictionary, and manual selections always use the dictionary. Choose **Clear translation cache** to discard past decisions.
+
+The private extension document loads inference code on the first model check. Speech playback works without loading that code. Background tabs release reusable dictionary lookups after about a minute and rebuild them when needed.
 
 ## Scope and privacy
 

@@ -1,8 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { BookOpen, ChevronLeft, ChevronRight, ScanText } from 'lucide-react'
-import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
-import { sha256 } from '@noble/hashes/sha2.js'
-import { bytesToHex } from '@noble/hashes/utils.js'
+import type { PDFDocumentProxy, PDFPageProxy, RenderTask } from 'pdfjs-dist'
+import { fileBlocks, fileHash } from '../fileHash'
 import { Passage } from '../Passage'
 import { useScan } from '../Ocr'
 import { resolveLanguage } from '../language'
@@ -72,24 +71,43 @@ function LoadBook({ file, ...props }: { file: File } & ViewProps) {
   const [loaded, set] = useState<{ data: BookData; id: string; resume?: Position }>()
   const [error, fail] = useState('')
   useEffect(() => {
-    let closed = false
+    const loading = new AbortController()
+    const { signal } = loading
     let reader: ReturnType<typeof pdfLoader> | undefined
     async function load() {
       try {
         if (file.size > 128 * 1024 * 1024) throw new Error('Choose a book under 128 MB.')
-        const bytes = new Uint8Array(await file.arrayBuffer())
-        if (closed) return
-        const id = 'yomu-book-' + bytesToHex(sha256(bytes))
+        // Keep the exact fingerprint for old resume records. Reuse the first
+        // slice to start PDF.js without collecting a second copy of the book.
+        const pdf = /\.pdf$/i.test(file.name) || file.type === 'application/pdf'
+        let header: Uint8Array | undefined
+        const hash = await fileHash(file.size)
+        const step = 256 * 1024
+        let id: string
+        try {
+          for await (const chunk of fileBlocks(file.stream(), step, signal)) {
+            hash.update(chunk)
+            if (pdf && !header) header = chunk.slice()
+          }
+          signal.throwIfAborted()
+          id = 'yomu-book-' + hash.digest()
+        } finally {
+          hash.destroy?.()
+        }
         let data: BookData
-        if (/\.pdf$/i.test(file.name) || file.type === 'application/pdf') {
-          reader = pdfLoader()
-          data = await reader.load(bytes)
-        } else data = readEpub(bytes)
-        if (!closed) set({ data, id, resume: saved(id, data.total) })
+        if (pdf) {
+          reader = pdfLoader((message) => {
+            loading.abort()
+            set(undefined)
+            fail(message)
+          })
+          data = await reader.load(file, header ?? new Uint8Array())
+        } else data = await readEpub(file, () => signal.aborted)
+        if (!signal.aborted) set({ data, id, resume: saved(id, data.total) })
       } catch (e) {
         reader?.close()
         reader = undefined
-        if (!closed)
+        if (!signal.aborted)
           fail(
             e instanceof Error && /^(Choose|This|Protected)/.test(e.message)
               ? e.message
@@ -99,7 +117,7 @@ function LoadBook({ file, ...props }: { file: File } & ViewProps) {
     }
     void load()
     return () => {
-      closed = true
+      loading.abort()
       reader?.close()
     }
   }, [file])
@@ -122,6 +140,7 @@ function BookReader({
   const [error, fail] = useState('')
   const view = useRef<HTMLDivElement>(null)
   const location = useRef<Position>(first)
+  const pending = useRef<number | undefined>(undefined)
   const session = useMemo(() => new ReadingSession(), [])
   const page = position?.page ?? resume?.page ?? 0
   const part = data.pages?.[page]
@@ -145,6 +164,13 @@ function BookReader({
       return false
     }
   }
+  function flush() {
+    if (pending.current === undefined) return
+    clearTimeout(pending.current)
+    pending.current = undefined
+    if (part && view.current) location.current.offset = firstOffset(view.current)
+    if (remember) write(location.current)
+  }
   // A language switch replaces the passage DOM. Reattach the observer and
   // restore the live reading offset without resetting to the page's first line.
   useLayoutEffect(() => {
@@ -163,13 +189,21 @@ function BookReader({
     resize.observe(el)
     if (el.firstElementChild) resize.observe(el.firstElementChild)
     if (remember) write(location.current)
-    return () => resize.disconnect()
+    window.addEventListener('pagehide', flush)
+    document.addEventListener('visibilitychange', flush)
+    return () => {
+      resize.disconnect()
+      window.removeEventListener('pagehide', flush)
+      document.removeEventListener('visibilitychange', flush)
+      flush()
+    }
   }, [position, remember, source])
   const turn = (page: number) => set({ page, ratio: 0 })
   const forget = (
     <button
       className="link"
       onClick={() => {
+        flush()
         if (write(null)) {
           // Forgetting persistence must not jump a live reader back to the
           // beginning of the page it opened on.
@@ -277,8 +311,10 @@ function BookReader({
           const el = e.currentTarget
           if (el.scrollHeight <= el.clientHeight) return
           const ratio = Math.min(1, Math.max(0, el.scrollTop / (el.scrollHeight - el.clientHeight)))
-          location.current = { page, ratio, offset: part ? firstOffset(el) : undefined }
-          if (remember) write(location.current)
+          location.current = { page, ratio }
+          // Avoid forcing layout and synchronous storage for every scroll tick.
+          clearTimeout(pending.current)
+          pending.current = window.setTimeout(flush, 120)
         }}
       >
         {data.pdf ? (
@@ -331,15 +367,16 @@ function PdfPage({
   const [error, fail] = useState('')
   const { scan, result, show, error: scanError, percent, cancel, reviewing } = useScan(lang, autoLanguage)
   useEffect(() => {
+    const canvas = image.current!
     let closed = false,
+      loaded: PDFPageProxy | undefined,
       render: RenderTask | undefined
     async function read() {
       try {
-        const p = await pdf.getPage(page + 1)
+        const p = (loaded = await pdf.getPage(page + 1))
         if (closed) return
         const size = p.getViewport({ scale: 1 })
         const viewport = p.getViewport({ scale: Math.min(2.5, 2600 / Math.max(size.width, size.height)) })
-        const canvas = image.current!
         canvas.width = viewport.width
         canvas.height = viewport.height
         render = p.render({ canvas, viewport, annotationMode: 0 })
@@ -353,15 +390,17 @@ function PdfPage({
             .map((item) => ('str' in item ? item.str + (item.hasEOL ? '\n' : '') : ''))
             .join('') ?? ''
         if (!closed) set(source.trim() ? source : '')
-        p.cleanup()
       } catch {
         if (!closed) fail('Unable to display this page. Try another page or a different layout.')
+      } finally {
+        loaded?.cleanup()
       }
     }
     void read()
     return () => {
       closed = true
       render?.cancel()
+      canvas.width = 0
     }
   }, [pdf, page])
   const original = text || result

@@ -7,7 +7,7 @@ import { partAt, type Caption } from '../src/media/captions'
 import { OverlayChecks, overlayModel } from '../src/ai/overlay'
 import type { CheckRequest } from './relay'
 import { recallOpportunities, rememberRejection, wasRejected, resetCorrections } from '../src/learning'
-import { candidates, rejectionKey, sample } from '../src/engine'
+import { candidates, clearCache, rejectionKey, sample, sampleCandidates, wishlistKey } from '../src/engine'
 import { normalizeState, type State, type Match, type Lang } from '../src/types'
 import { allowed, read, key, change } from './shared'
 import {
@@ -41,6 +41,13 @@ type Block = Progress & {
   sessions?: Map<string, Unit>
 }
 type Journal = Progress & { chosen: Map<string, boolean>; sentences: Map<string, number> }
+type SavedCaption = Pick<Block, 'id' | 'signature' | 'language' | 'matches'> & {
+  displayed?: string[]
+  originals?: string[]
+  recall?: string[]
+  rejected?: Set<string>
+  hidden?: Set<string>
+}
 type Token = {
   block: Block
   match: Match
@@ -69,6 +76,32 @@ function occurrence(block: Block, m: Match) {
 }
 function count(session: Unit) {
   return [...session.explained.values()].filter((set) => set.size).length
+}
+
+// A hidden timer can update more often than the scroll debounce. Do not
+// discard a pinned card on each tick. A display:contents wrapper has no
+// box but can still contain visible text, so check for actual display:none.
+function hiddenTree(element: Element) {
+  if (element.checkVisibility()) return false
+  for (let el: Element | null = element; el; el = el.parentElement)
+    if (getComputedStyle(el).display === 'none') return true
+  return false
+}
+function hiddenUpdate(record: MutationRecord, parent: Element) {
+  // Attribute changes can hide a previously visible anchor. Stylesheets
+  // also affect the rest of the document even when their own box is hidden.
+  if (record.type === 'attributes' || parent.closest('style,link')) return false
+  if (record.type === 'childList') {
+    const insertedHidden =
+      !record.removedNodes.length &&
+      [...record.addedNodes].every((n) => n instanceof Element && hiddenTree(n))
+    if (!insertedHidden && !hiddenTree(parent)) return false
+    for (const node of [...record.addedNodes, ...record.removedNodes])
+      if (node instanceof Element && (node.matches('style,link') || node.querySelector('style,link')))
+        return false
+    return true
+  }
+  return hiddenTree(parent)
 }
 
 function install() {
@@ -113,6 +146,7 @@ function install() {
   root.append(ui)
   ui.append(content)
   function theme() {
+    if (!ready) return
     ui.classList.toggle('dark', state.theme === 'dark' || (state.theme === 'system' && prefersDark.matches))
     ui.style.setProperty('--size', state.size + 'px')
   }
@@ -211,16 +245,16 @@ function install() {
       density,
       register,
       topics,
-      state.wishlist,
+      wishlistKey(state.wishlist),
       state.reverse,
     ])
   }
 
-  function progress(session: Unit): Progress {
+  function progress(session: Unit, plan = signature()): Progress {
     return {
       unit: session,
       id: sequence++,
-      signature: signature(),
+      signature: plan,
       rejected: new Set(),
       originals: new Set(),
       recall: new Set(),
@@ -229,9 +263,10 @@ function install() {
     }
   }
   function manualBlock(text: string, existing?: Block): Block {
-    if (existing?.signature === signature()) return existing
-    const b: Block = existing ?? { ...progress(unit()), text, language: state.language, matches: [] }
-    b.signature = signature()
+    const plan = signature()
+    if (existing?.signature === plan) return existing
+    const b: Block = existing ?? { ...progress(unit(), plan), text, language: state.language, matches: [] }
+    b.signature = plan
     // Mask each speaker label with equal-length whitespace for matching
     // only. Preserve the original labels, offsets and line breaks.
     const source = b.caption
@@ -256,7 +291,11 @@ function install() {
   // A paragraph's visible fragments change as it scrolls. Keep its original
   // sampling decisions, reveal state and sentence IDs keyed by source node and
   // UTF-16 offset. No page content is retained in this journal.
-  function automaticBlock({ parent, unit: section, text, pieces }: Paragraph) {
+  function automaticBlock(
+    { parent, unit: section, text, pieces }: Paragraph,
+    plan: string,
+    preferences: State['prefs'],
+  ) {
     // Feed entries keep a common limit. For a standalone long article
     // without explicit section boundaries, use each paragraph. Freeze the
     // initial classification so resizing or appending text won't reset it.
@@ -275,12 +314,12 @@ function install() {
     units.set(section, session)
     let journal = cache.get(parent)
     if (!journal || journal.unit !== session) {
-      journal = { ...progress(session), chosen: new Map(), sentences: new Map() }
+      journal = { ...progress(session, plan), chosen: new Map(), sentences: new Map() }
       cache.set(parent, journal)
     }
     const j = journal
-    if (j.signature !== signature()) {
-      j.signature = signature()
+    if (j.signature !== plan) {
+      j.signature = plan
       j.chosen.clear()
       j.originals.clear()
       j.recall.clear()
@@ -293,7 +332,8 @@ function install() {
     const rows: { match: Match; piece: Fragment; key: string }[] = []
     const grouping = new Map<number, number>()
     let pieceIndex = 0
-    for (const match of candidates(text, language, prefs(), state)) {
+    const eligible = candidates(text, language, preferences, state)
+    for (const match of eligible) {
       while (pieces[pieceIndex]?.end <= match.start) pieceIndex++
       const piece = pieces[pieceIndex]
       if (!piece || match.start < piece.start || match.end > piece.end) continue
@@ -312,16 +352,16 @@ function install() {
     // transition and lookups cannot shuffle decisions already made.
     if (rows.some((r) => !j.chosen.has(r.key))) {
       const seed = String(j.id)
-      const sampled = sample(text, language, prefs(), state, {
+      const sampled = sampleCandidates(eligible, text, preferences, state, {
         seed,
         automatic: true,
         battery: savings(),
       })
-      const selected = new Set(sampled.map(rejectionKey))
+      const selected = new Set(sampled)
       const prompts = recallOpportunities(sampled, state, seed)
       for (const { match, key } of rows) {
         if (j.chosen.has(key)) continue
-        j.chosen.set(key, selected.has(rejectionKey(match)))
+        j.chosen.set(key, selected.has(match))
         if (prompts.has(match.start)) {
           j.recall.add(key)
           j.originals.add(key)
@@ -339,6 +379,21 @@ function install() {
         block.matches.push(match)
         keys.set(match, key)
         chosen.push(row)
+      }
+    }
+    // Some feeds replace the contents of one long-lived paragraph forever.
+    // Bound its journal without dropping any currently visible decision.
+    if (j.sentences.size > 4096) {
+      const live = new Set(rows.map((row) => row.key))
+      for (const key of j.sentences.keys()) {
+        if (live.has(key)) continue
+        j.sentences.delete(key)
+        j.chosen.delete(key)
+        j.displayed.delete(key)
+        j.originals.delete(key)
+        j.recall.delete(key)
+        j.rejected.delete(key)
+        if (j.sentences.size <= 3072) break
       }
     }
     return { block, chosen }
@@ -380,22 +435,28 @@ function install() {
     if (!manual) return
     counter.textContent = count(manual.unit) + ' / ' + (prefs().limit ?? '∞') + ' unfamiliar sentences'
   }
+  function stillPlaced(token: Token) {
+    if (!token.anchor) return true
+    const { node, offset } = token.anchor
+    const pos = placement(node, offset, offset + token.source.length, token.match.entry.ja, host)
+    if (!pos || node.substringData(offset, token.source.length) !== token.source) return false
+    // Markers are fixed to viewport coordinates. A sibling's text can push
+    // the article down without changing a single node inside the article.
+    const box = token.button.getBoundingClientRect()
+    return (
+      Math.abs(pos.rect.left - box.left) < 0.5 &&
+      Math.abs(pos.rect.top - box.top) < 0.5 &&
+      Math.abs(pos.rect.width - box.width) < 0.5 &&
+      Math.abs(pos.rect.height - box.height) < 0.5
+    )
+  }
   function valid(token: Token) {
     return (
       eligible() &&
       (!captions || captions.valid()) &&
       token.button.isConnected &&
       !state.easy[token.match.entry.id] &&
-      (!token.anchor ||
-        (token.anchor.node.isConnected &&
-          !!placement(
-            token.anchor.node,
-            token.anchor.offset,
-            token.anchor.offset + token.source.length,
-            token.match.entry.ja,
-            host,
-          ) &&
-          token.anchor.node.substringData(token.anchor.offset, token.source.length) === token.source))
+      stillPlaced(token)
     )
   }
   async function explain(token: Token) {
@@ -662,24 +723,63 @@ function install() {
   }
   function startCaptions() {
     closePanel()
-    const blocks = new WeakMap<Frame, Block>()
+    // The player can own every VTTCue until the video closes. Weak keys
+    // alone would keep a fully populated reading panel for each visited cue.
+    const blocks = new Map<Frame, Block>()
+    const saved = new WeakMap<Frame, SavedCaption>()
     const sessions = new Map<string, Unit>()
     const empty = manualBlock('')
     manual = empty
-    function update(frame?: Frame, interrupt = false) {
-      let block = empty
-      if (frame) {
-        block = blocks.get(frame) ?? {
-          ...progress(unit()),
+    function readFrame(frame: Frame) {
+      let block = blocks.get(frame)
+      blocks.delete(frame)
+      if (!block) {
+        const old = saved.get(frame)
+        saved.delete(frame)
+        block = {
+          ...progress(empty.unit, ''),
           text: frame.text,
           language: state.language,
-          signature: '',
           matches: [],
           caption: frame.caption,
           sessions,
         }
-        blocks.set(frame, block)
+        if (old) {
+          block.id = old.id
+          block.signature = old.signature
+          block.language = old.language
+          block.matches = old.matches
+          if (old.matches.length) block.unit = session(block, old.matches[0])
+          if (old.displayed) block.displayed = new Set(old.displayed)
+          if (old.originals) block.originals = new Set(old.originals)
+          if (old.recall) block.recall = new Set(old.recall)
+          if (old.rejected) block.rejected = old.rejected
+          if (old.hidden) block.hidden = old.hidden
+        }
       }
+      blocks.set(frame, block)
+      if (blocks.size > 64) {
+        for (const [prior, b] of blocks) {
+          if (b === manual || b === deferred) continue
+          blocks.delete(prior)
+          saved.set(prior, {
+            id: b.id,
+            signature: b.signature,
+            language: b.language,
+            matches: b.matches.slice(),
+            displayed: b.displayed.size ? [...b.displayed] : undefined,
+            originals: b.originals.size ? [...b.originals] : undefined,
+            recall: b.recall.size ? [...b.recall] : undefined,
+            rejected: b.rejected.size ? b.rejected : undefined,
+            hidden: b.hidden.size ? b.hidden : undefined,
+          })
+          break
+        }
+      }
+      return block
+    }
+    function update(frame?: Frame, interrupt = false) {
+      const block = frame ? readFrame(frame) : empty
       // The host remains in control. While the reader examines a word, freeze
       // the panel only. A seek or track change invalidates even a pinned cue.
       if (pinned && !interrupt) deferred = block
@@ -792,8 +892,9 @@ function install() {
     const model = overlayModel(state, batteryLow)
     const scopes = new Set<string>()
     const preferences = prefs()
+    const plan = signature()
     for (const paragraph of visibleParagraphs()) {
-      const { block, chosen } = automaticBlock(paragraph)
+      const { block, chosen } = automaticBlock(paragraph, plan, preferences)
       for (const { match, piece } of chosen) {
         if (!available(block, match)) continue
         const { node, bg, start } = piece
@@ -837,6 +938,20 @@ function install() {
     tokens.length = 0
     content.replaceChildren()
   }
+  let dormant: number | undefined
+  function releaseLookups() {
+    clearTimeout(dormant)
+    clearCache()
+  }
+  function releaseProfile() {
+    // Visibility and explicit popup actions always read the latest profile.
+    // Keep enough information to invalidate the journal and model decisions
+    // on return, without a copy of the user's vocabulary in every idle tab.
+    ready = false
+    if (!state) return
+    const { eraseRevision, overlayCacheRevision, overlayModel } = state
+    state = normalizeState({ eraseRevision, overlayCacheRevision, overlayModel })
+  }
   function forget() {
     cancelChecks(true)
     clearTimeout(debounce)
@@ -857,7 +972,10 @@ function install() {
     if (captions && !captions.valid()) closePanel()
     if (!eligible()) {
       cancelChecks(true)
-      if (!document.hidden) closePanel()
+      if (!document.hidden) {
+        closePanel()
+        releaseLookups()
+      }
       host.remove()
       return
     }
@@ -999,14 +1117,28 @@ function install() {
   window.addEventListener('hashchange', settle)
   window.navigation?.addEventListener('currententrychange', settle)
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) settle()
-    else reload()
+    clearTimeout(dormant)
+    if (document.hidden) {
+      // A read already in flight must not reattach a profile after hiding.
+      generation++
+      clearTimeout(debounce)
+      cancelChecks()
+      if (captions) closePanel()
+      reset()
+      reveal = false
+      host.remove()
+      releaseProfile()
+      // A quick tab switch should stay warm. Keep the journal but discard
+      // the shared lookup tables when the user is reading elsewhere.
+      dormant = window.setTimeout(releaseLookups, 60_000)
+    } else reload()
   })
   window.addEventListener('pagehide', () => {
     generation++
-    ready = false
+    releaseProfile()
     observer.disconnect()
     forget()
+    releaseLookups()
     host.remove()
   })
   window.addEventListener('pageshow', (event) => {
@@ -1014,14 +1146,33 @@ function install() {
   })
   const observer = new MutationObserver((records) => {
     let changed = false
+    let hiddenOnly = true
+    let outsideTextOnly = !manual && tokens.length > 0 && !checks.pending && !translate.visible
     for (const record of records) {
       if (record.target === host || record.addedNodes[0] === host || record.removedNodes[0] === host) continue
       changed = true
       const parent = record.target instanceof Element ? record.target : record.target.parentElement
-      if (!parent) continue
+      if (!parent) {
+        hiddenOnly = outsideTextOnly = false
+        continue
+      }
+      // A hidden clock nested inside a paragraph must not reset its toggles
+      // or counters. Still retire a previously sampled text node if edited.
+      const sampled = (node: Node) => node instanceof Text && nodeIds.has(node)
+      if (hiddenUpdate(record, parent) && !sampled(record.target) && ![...record.removedNodes].some(sampled))
+        continue
+      hiddenOnly = false
+      const p = parent.closest('p, blockquote, li, dd, [role=listitem], article, [role=article]')
+      if (outsideTextOnly) {
+        const article = parent.closest('article,[role=article]') ?? p
+        outsideTextOnly =
+          record.type !== 'attributes' &&
+          !parent.closest('style,link') &&
+          [...record.removedNodes, ...record.addedNodes].every((node) => node instanceof Text) &&
+          !tokens.some((token) => token.anchor && article?.contains(token.anchor.node))
+      }
       if (record.type === 'characterData' && record.target instanceof Text) nodeIds.delete(record.target)
       if (record.type === 'characterData' || record.removedNodes.length) {
-        const p = parent.closest('p, blockquote, li, dd, [role=listitem], article, [role=article]')
         const journal = p && cache.get(p)
         if (p && journal) {
           // Recycled containers represent a new revision. Remove only the
@@ -1040,7 +1191,16 @@ function install() {
         }
       }
     }
-    if (changed) settle()
+    // Even a hidden subtree can introduce a protected field. Recheck access
+    // before taking the fast path, and scan again when protection is removed.
+    if (!changed) return
+    if (host.isConnected && currentUrl === location.href && eligible()) {
+      if (hiddenOnly) return
+      // Leave an open card alone on unrelated text ticks. Rescan once the
+      // page settles and the reader finishes the current interaction.
+      if (outsideTextOnly && tokens.every(stillPlaced)) return updateChecks()
+    }
+    settle()
   })
   const battery = (
     navigator as Navigator & {
@@ -1062,6 +1222,7 @@ function install() {
     .catch(() => {})
   let generation = 0
   async function load(selection = false, direct = false, video = false) {
+    if (document.hidden) return { error: 'Reading is disabled on this page.' }
     const ticket = ++generation
     const origin = location.href
     // Keep only boundary metadata until permission and pause checks complete.
@@ -1078,8 +1239,10 @@ function install() {
     if (
       state &&
       (state.overlayCacheRevision !== next.overlayCacheRevision || state.overlayModel !== next.overlayModel)
-    )
+    ) {
       cancelChecks(true)
+      if (state.overlayCacheRevision !== next.overlayCacheRevision) clearCache()
+    }
     const erased = state && state.eraseRevision !== next.eraseRevision
     const selectionText = !captions && erased && currentUrl === origin ? manual?.text : undefined
     if (
@@ -1114,10 +1277,10 @@ function install() {
         return { error: 'The selection changed. Select the text again.' }
       }
       if (selection) {
-        const text = selectedText()
-        if (!text.trim()) return { error: 'Select ordinary page text outside forms and private areas first.' }
+        const result = selectedText()
+        if ('error' in result) return result
         closePanel()
-        manual = manualBlock(text)
+        manual = manualBlock(result.text)
       } else if (video && !startCaptions()) {
         render()
         return { error: 'Show captions on one visible, unprotected video first.' }
@@ -1160,7 +1323,7 @@ function install() {
           'draggable',
         ],
       })
-    }
+    } else releaseProfile()
     return {}
   }
   function disconnected() {
@@ -1168,6 +1331,8 @@ function install() {
     permission = false
     observer.disconnect()
     forget()
+    releaseProfile()
+    releaseLookups()
     host.remove()
   }
   function reload() {
@@ -1185,6 +1350,20 @@ function install() {
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local' || !(key in changes || 'grantChanged' in changes)) return
     const { oldValue: old, newValue: next } = (changes[key] ?? {}) as { oldValue?: State; newValue?: State }
+    if (document.hidden) {
+      // Do not wake background tabs on every lookup in another document.
+      // Invalidate private state immediately even if access is later restored.
+      if (
+        changes.grantChanged ||
+        !next?.sites ||
+        (next.eraseRevision ?? 0) !== state?.eraseRevision ||
+        !allowed(next, new URL(location.href), true)
+      )
+        forget()
+      if (changes.grantChanged || (next?.overlayCacheRevision ?? 0) !== state?.overlayCacheRevision)
+        releaseLookups()
+      return
+    }
     if (!changes.grantChanged && next && ready) {
       // History-only changes must not disturb the current explanation or preview.
       const stable = (value: State) =>

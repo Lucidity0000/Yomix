@@ -1,5 +1,5 @@
 import { candidates, rejectionKey } from './engine'
-import { wasRejected } from './learning'
+import { passageCorrections } from './learning'
 import type { Lang, Match, State } from './types'
 import type { Sections } from './sections'
 
@@ -62,6 +62,7 @@ export class Immersion {
   constructor(
     private text: string,
     private lang: Lang,
+    private corrected = passageCorrections(text, lang),
   ) {}
   setFrequency(rate: Frequency) {
     this.frequency = rate
@@ -80,17 +81,23 @@ export class Immersion {
     for (const [at, value] of this.hidden)
       if (value.id === sense && value.date === revision) this.hidden.delete(at)
   }
-  eligible(s: State, rejected: Set<string>) {
+  prepare(s: State, scanned?: Match[]) {
     if (s.paused || s.sites.reader?.status !== 'enabled' || !['neutral', 'casual'].includes(s.prefs.register))
       return []
     const key = JSON.stringify([s.prefs.min, s.prefs.max, s.prefs.kinds, s.prefs.register])
     if (this.cache?.key !== key) {
       const plans: FullSentence[] = []
-      let all: Match[] | undefined
+      let all = scanned
       let first = 0
-      for (const part of this.text.matchAll(/[^。！？.!?\r\n]+[。！？.!?]+/gu)) {
-        const source = part[0].trimStart()
-        const end = part.index + part[0].length
+      let from = 0
+      // Scan delimiters once. Searching for a nonempty run followed by
+      // punctuation retries every suffix of a long, unterminated line.
+      for (const boundary of this.text.matchAll(/[。！？.!?]+|[\r\n]+/gu)) {
+        const end = boundary.index + boundary[0].length
+        const previous = from
+        from = end
+        if (/^[\r\n]/.test(boundary[0])) continue
+        const source = this.text.slice(previous, end).trimStart()
         const start = end - source.length
         const pair = pairs[this.lang].find((p) => p[0] === source)
         if (!pair || !pair[1].includes(pair[2])) continue
@@ -105,11 +112,15 @@ export class Immersion {
       }
       this.cache = { key, pairs: plans }
     }
-    return this.cache.pairs.filter((m) => {
-      const id = rejectionKey(m.target)
+    return this.cache.pairs
+  }
+  eligible(s: State, rejected: Set<string>) {
+    return this.prepare(s).filter((m) => {
       const mark = s.easy[m.entry.id]
+      if (!mark && !this.hidden.size && !rejected.size) return !this.corrected(m.target)
+      const id = rejectionKey(m.target)
       if (mark && !this.hidden.has(id)) this.hidden.set(id, { id: m.entry.id, date: mark.date })
-      return !this.hidden.has(id) && !rejected.has(id) && !wasRejected(this.text, m.target, this.lang)
+      return !this.hidden.has(id) && !rejected.has(id) && !this.corrected(m.target)
     })
   }
   apply(

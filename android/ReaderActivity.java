@@ -7,6 +7,8 @@ import android.content.res.Configuration;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.TextUtils;
+import android.view.Gravity;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -15,6 +17,9 @@ import android.webkit.WebMessage;
 import android.webkit.WebMessagePort;
 import org.json.JSONObject;
 import org.json.JSONException;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 import android.widget.Toast;
 import java.io.IOException;
 
@@ -43,9 +48,6 @@ public final class ReaderActivity extends Activity {
         deviceTheme(getResources().getConfiguration());
         super.onCreate(bundle);
         voice = new LocalVoice(this);
-        reader = LocalPage.make(this, new LocalClient());
-        reader.setWebChromeClient(new FilePicker());
-        setContentView(reader);
         display(getIntent());
     }
 
@@ -72,6 +74,11 @@ public final class ReaderActivity extends Activity {
     }
 
     private void display(Intent intent) {
+        if (reader == null) {
+            reader = LocalPage.make(this, new LocalClient());
+            reader.setWebChromeClient(new FilePicker());
+            setContentView(reader);
+        }
         closeSpeech();
         String text = selection(intent);
         setIntent(new Intent(Intent.ACTION_MAIN));
@@ -92,8 +99,12 @@ public final class ReaderActivity extends Activity {
 
     private void closeSpeech() {
         voice.stop();
-        if (speech != null) speech.close();
+        WebMessagePort previous = speech;
         speech = null;
+        if (previous != null) {
+            try { previous.close(); }
+            catch (IllegalStateException gone) { /* The renderer closed the channel first. */ }
+        }
     }
 
     // The reader is a single bundled document. No general JavaScript interface
@@ -126,6 +137,37 @@ public final class ReaderActivity extends Activity {
     }
 
     private final class LocalClient extends LocalPage {
+        @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+            if (view != reader) return true;
+            // Android can reclaim the renderer independently of the Activity.
+            // Do not reuse its picker, voice port, share intent or navigation.
+            reader = null;
+            selectedFile = null;
+            clearPrevious = false;
+            closeSpeech();
+            LinearLayout panel = new LinearLayout(ReaderActivity.this);
+            panel.setOrientation(LinearLayout.VERTICAL);
+            panel.setGravity(Gravity.CENTER);
+            int padding = Math.round(24 * getResources().getDisplayMetrics().density);
+            panel.setPadding(padding, padding, padding, padding);
+            TextView message = new TextView(ReaderActivity.this);
+            message.setText(detail.didCrash()
+                ? "The reading session stopped. Reopen the reader to continue."
+                : "Android closed this reading session to free memory. Reopen the reader to continue.");
+            message.setGravity(Gravity.CENTER);
+            message.setTextSize(18);
+            panel.addView(message);
+            Button retry = new Button(ReaderActivity.this);
+            retry.setText("Reopen reader");
+            retry.setOnClickListener(v -> {
+                if (reader == null && !isFinishing() && !isDestroyed()) display(new Intent(Intent.ACTION_MAIN));
+            });
+            panel.addView(retry);
+            setContentView(panel);
+            view.destroy();
+            return true;
+        }
+
         @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
             if (request.isForMainFrame() && request.hasGesture() && (BASE + "overlays").equals(request.getUrl().toString())) {
                 startActivity(new Intent(ReaderActivity.this, OverlaySettingsActivity.class));
@@ -134,7 +176,7 @@ public final class ReaderActivity extends Activity {
         }
 
         @Override public void onPageFinished(WebView view, String url) {
-            if (clearPrevious) {
+            if (view == reader && clearPrevious) {
                 view.clearHistory();
                 clearPrevious = false;
                 enableSpeech(view);
@@ -145,7 +187,7 @@ public final class ReaderActivity extends Activity {
     private final class FilePicker extends WebChromeClient {
         @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
                                                     FileChooserParams params) {
-            if (selectedFile != null || params.getMode() != FileChooserParams.MODE_OPEN) return false;
+            if (view != reader || selectedFile != null || params.getMode() != FileChooserParams.MODE_OPEN) return false;
             String accept = TextUtils.join(",", params.getAcceptTypes()).toLowerCase(java.util.Locale.ROOT);
             imageOnly = accept.contains("image/") || accept.contains(".png") || accept.contains(".jpg");
             boolean media = accept.contains("video/") || accept.contains(".pdf") || accept.contains(".epub")
@@ -197,21 +239,21 @@ public final class ReaderActivity extends Activity {
 
     @SuppressWarnings("deprecation")
     @Override public void onBackPressed() {
-        if (reader.canGoBack()) reader.goBack();
+        if (reader != null && reader.canGoBack()) reader.goBack();
         else super.onBackPressed();
     }
 
     @Override protected void onPause() {
         resumed = false;
         voice.stop();
-        reader.onPause();
+        if (reader != null) reader.onPause();
         super.onPause();
     }
 
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
-        reader.onResume();
+        if (reader != null) reader.onResume();
     }
 
     @Override protected void onDestroy() {
@@ -219,7 +261,9 @@ public final class ReaderActivity extends Activity {
         setContentView(new android.view.View(this));
         closeSpeech();
         voice.release();
-        reader.destroy();
+        WebView previous = reader;
+        reader = null;
+        if (previous != null) previous.destroy();
         super.onDestroy();
     }
 }

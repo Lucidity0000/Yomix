@@ -2,6 +2,7 @@
 import { chromium } from 'playwright'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { dictionary } from '../src/dictionary.ts'
 import { samples } from '../src/stories.ts'
 const url = process.env.TEST_URL ?? 'http://localhost:3000/'
 const browser = await chromium.launch({
@@ -16,6 +17,9 @@ function listen(p) {
     if (m.type() === 'error') errors.push(m.text())
   })
   p.setDefaultTimeout(3500)
+  // A cold production load and the 15 MB portable fixture can take longer
+  // on shared CI machines. Keep the tighter timeout for reader interactions.
+  p.setDefaultNavigationTimeout(20000)
 }
 const text = (p, txt) => p.getByText(txt, { exact: true })
 const btn = (p, name) => p.getByRole('button', { name, exact: true })
@@ -25,12 +29,76 @@ const idle = (p) => p.waitForTimeout(120)
 async function visit(p) {
   listen(p)
   await p.goto(url)
-  await p.locator('.word').first().waitFor()
+  await p.locator('.word').first().waitFor({ timeout: 20000 })
   await p.evaluate(() => navigator.serviceWorker.ready)
   await p.waitForFunction(() => !!navigator.serviceWorker.controller)
 }
 async function tab(p, t) {
   await btn(p.locator('nav'), t).click()
+}
+async function vocabularyForms() {
+  // Seed every sense for which the dictionary has no standalone headword.
+  // A row must never attach its inflected gloss to a different base form.
+  const headwords = new Set(dictionary.filter((e) => e.ja === e.base).map((e) => e.id))
+  const entries = new Map()
+  for (const e of dictionary) if (!headwords.has(e.id) && !entries.has(e.id)) entries.set(e.id, e)
+  const forms = [...entries.values()]
+  assert.ok(forms.some((e) => e.ja === '悪くない'))
+  assert.ok(forms.some((e) => e.ja === '気にしないで'))
+  const history = Object.fromEntries(
+    forms.map(({ id }, i) => [id, { count: 1, posts: 1, last: i + 1, due: i + 2 }]),
+  )
+  const saved = Object.fromEntries(forms.map(({ id }, i) => [id, i + 1]))
+  const p = await browser.newPage()
+  await visit(p)
+  for (const explainLang of ['en', 'zh']) {
+    await p.evaluate((seed) => localStorage.setItem('yomu-v1', JSON.stringify(seed)), {
+      history,
+      saved,
+      explainLang,
+    })
+    await p.reload()
+    await p.locator('.prose .word').first().waitFor({ timeout: 20000 })
+    await tab(p, 'Vocabulary')
+    for (const view of ['Saved', 'History']) {
+      await btn(p.locator('.tabs'), view).click()
+      while (await p.locator('.more-words').count()) await p.locator('.more-words').click()
+      const rows = await p
+        .locator('.collection-row .item')
+        .evaluateAll((items) =>
+          items.map((item) => [
+            item.querySelector('.jp-row b').textContent,
+            item.querySelector('.jp-row span[lang="ja"]').textContent,
+            item.children[1].textContent,
+            item.querySelector('small span[lang="ja"]')?.textContent,
+          ]),
+        )
+      const expected = forms.map((e) => [
+        e.ja,
+        e.kana,
+        e.meaning[explainLang],
+        e.base + '（' + e.reading + '）',
+      ])
+      assert.deepEqual(rows, expected.reverse(), view + ' in ' + explainLang)
+    }
+  }
+  await p.close()
+  console.log(
+    '✓ Matched Japanese, kana, glosses and dictionary forms in Saved and History for both languages',
+    forms.length,
+  )
+}
+async function copyArticle(p, article) {
+  await article.evaluate((el) => {
+    const range = document.createRange()
+    range.selectNodeContents(el)
+    const s = getSelection()
+    s.removeAllRanges()
+    s.addRange(range)
+    document.execCommand('copy')
+    s.removeAllRanges()
+  })
+  return p.evaluate(() => navigator.clipboard.readText())
 }
 async function desktop() {
   const ctx = await browser.newContext({
@@ -61,16 +129,7 @@ async function desktop() {
   await p.keyboard.press('Escape')
   await p.mouse.move(1, 1)
   assert.equal((await state(p)).history, undefined)
-  await article.evaluate((el) => {
-    const range = document.createRange()
-    range.selectNodeContents(el)
-    const s = getSelection()
-    s.removeAllRanges()
-    s.addRange(range)
-    document.execCommand('copy')
-    s.removeAllRanges()
-  })
-  assert.equal(await p.evaluate(() => navigator.clipboard.readText()), original)
+  assert.equal(await copyArticle(p, article), original)
   console.log('✓ toggle, keyboard, reveal mix and original copy')
   // Measure browser time independently of Playwright polling and CPU load.
   await p.clock.pauseAt(new Date((await p.evaluate(() => Date.now())) + 500))
@@ -206,8 +265,82 @@ async function desktop() {
   await btn(p, 'Sample texts').click()
   await text(p, 'A Day in Kamakura').click()
   await capture(p, 'dark')
-  await ctx.close()
   console.log('✓ offline pasted text, bookmark, clear cache and dark theme')
+  const long = Array.from(
+    { length: 135 },
+    (_, i) => '🎫 ' + i + '. I made it in time for the train. My friend is a doctor at the hospital.',
+  ).join('\n\n')
+  await btn(p, 'New text').click()
+  await p.locator('#article').fill(long)
+  await btn(p, 'Start reading').click()
+  const last = words.last()
+  assert.ok(Number(await last.getAttribute('data-at')) > 8192)
+  const initial = await article.textContent()
+  const lastSource = await last.getAttribute('data-source')
+  await last.press('Enter')
+  assert.equal(await last.textContent(), lastSource)
+  const flipped = await article.textContent()
+  assert.notEqual(flipped, initial)
+  await p.keyboard.down('Alt')
+  assert.equal(await article.textContent(), long)
+  await p.keyboard.up('Alt')
+  assert.equal(await article.textContent(), flipped)
+  await last.press('Enter')
+  assert.equal(await article.textContent(), initial)
+  await p.keyboard.press('Escape')
+  assert.equal(await copyArticle(p, article), long)
+  await first.press('ArrowDown')
+  await p.locator('.gloss-title').waitFor()
+  assert.equal(await first.getAttribute('aria-expanded'), 'true')
+  assert.equal(await last.getAttribute('aria-expanded'), 'false')
+  await p.keyboard.press('Escape')
+  console.log('✓ long article keyboard controls, reveal, focus and original copy across paragraph breaks')
+
+  const diverse = new Set(
+    dictionary.map((entry) => entry.source.en[0]).filter((word) => /^[a-z][a-z -]{1,20}$/.test(word)),
+  )
+  const passage = [...diverse].slice(0, 1200).join('. ') + '.'
+  await btn(p, 'New text').click()
+  await p.locator('#article').fill(passage)
+  await btn(p, 'Start reading').click()
+  const total = Number(await p.locator('.words-card .pill').textContent())
+  assert.ok(total > 80)
+  const rows = p.locator('.word-list .vocab-line')
+  const visible = await words.allTextContents()
+  assert.ok(visible.length >= total)
+  for (let n = 40; n < total; n += 40) {
+    assert.equal(await rows.count(), n)
+    await btn(p, 'Show more · ' + (total - n) + ' left').press('Enter')
+    assert.ok(
+      await rows
+        .nth(n)
+        .locator('.vocab')
+        .evaluate((el) => el === document.activeElement),
+    )
+  }
+  assert.equal(await rows.count(), total)
+  assert.equal(await p.locator('.word-list .more-words').count(), 0)
+  assert.deepEqual(await words.allTextContents(), visible)
+  await rows.last().locator('.vocab').click()
+  await p.locator('.gloss-title').waitFor()
+  await p.keyboard.press('Escape')
+  assert.equal(await copyArticle(p, article), passage)
+  // The phone layout has fixed navigation. The list must be tall enough
+  // to restore the last visible word when returning from another page.
+  await p.setViewportSize({ width: 390, height: 800 })
+  await rows.last().scrollIntoViewIfNeeded()
+  const previous = await p.evaluate(() => scrollY)
+  assert.ok(previous > 3000)
+  await tab(p, 'Vocabulary')
+  await tab(p, 'Reader')
+  assert.equal(await rows.count(), total)
+  await p.waitForFunction((top) => Math.abs(scrollY - top) < 30, previous)
+  await btn(p, 'New text').click()
+  await p.locator('#article').fill(passage)
+  await btn(p, 'Start reading').click()
+  assert.equal(await rows.count(), 40)
+  await ctx.close()
+  console.log('✓ vocabulary panel keeps all highlights and keyboard focus while showing more words')
 }
 async function portable() {
   const ctx = await browser.newContext({ offline: true })
@@ -321,6 +454,19 @@ async function mobile() {
   const p = await ctx.newPage()
   await visit(p)
   const w = p.locator('.word').first()
+  const eye = btn(p, 'Hold to show originals')
+  const box = await eye.boundingBox()
+  const touch = await ctx.newCDPSession(p)
+  const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+  for (const end of ['touchEnd', 'touchCancel']) {
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] })
+    await p.waitForFunction(() => document.querySelector('.prose .word')?.textContent === 'train')
+    assert.equal(await eye.getAttribute('aria-pressed'), 'true')
+    await touch.send('Input.dispatchTouchEvent', { type: end, touchPoints: [] })
+    await p.waitForFunction(() => document.querySelector('.prose .word')?.textContent === '電車')
+    assert.equal(await eye.getAttribute('aria-pressed'), 'false')
+  }
+  await touch.detach()
   await w.tap()
   const orig = await w.getAttribute('data-source')
   assert.equal(await w.textContent(), orig)
@@ -357,7 +503,7 @@ async function mobile() {
   assert.equal((await state(p)).prefs.min, 'N3')
   assert.equal((await state(p)).prefs.max, 'N1')
   await btn(p, 'Close').click()
-  for (const width of [320, 390, 540, 760, 820, 1024]) {
+  for (const width of [320, 390, 540, 680, 681, 760, 800, 820, 1024]) {
     await p.setViewportSize({ width, height: 768 })
     for (const name of ['Reader', 'Vocabulary', 'Settings']) {
       await tab(p, name)
@@ -365,10 +511,46 @@ async function mobile() {
         await p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
         name + ' at ' + width,
       )
+      const visible = name === 'Reader' && width <= 800
+      assert.equal(await eye.isVisible(), visible)
+      if (name === 'Reader' && [320, 390, 680, 681, 820].includes(width)) {
+        for (const label of [/^Reading languages/, 'Sample texts', 'Open file', 'Reading appearance']) {
+          await btn(p, label).tap()
+          const menu = p.locator('.dropdown')
+          await menu.waitFor()
+          assert.ok(
+            await menu.evaluate((panel) =>
+              [panel, ...panel.querySelectorAll('button')].every((el) => {
+                const rect = el.getBoundingClientRect()
+                return rect.left >= 0 && rect.right <= innerWidth && el.scrollWidth <= el.clientWidth + 1
+              }),
+            ),
+            String(label) + ' must fit the screen at ' + width,
+          )
+          await p.keyboard.press('Escape')
+          await menu.waitFor({ state: 'hidden' })
+        }
+      }
+      if (visible)
+        assert.ok(
+          await eye.evaluate((button) => {
+            const rect = button.getBoundingClientRect()
+            const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
+            if (!button.contains(hit) || rect.width < 44 || rect.height < 44) return false
+            const nav = document.querySelector('nav')
+            if (getComputedStyle(nav).position === 'fixed')
+              return (
+                rect.top >= nav.getBoundingClientRect().top &&
+                [...nav.querySelectorAll('button')].every((b) => b.getBoundingClientRect().right <= rect.left)
+              )
+            return rect.left >= document.querySelector('.prose').getBoundingClientRect().right
+          }),
+          'Reveal must be reachable without covering text or navigation at ' + width,
+        )
     }
   }
   await capture(p, 'tablet-settings')
-  console.log('✓ touch toggles, Back, single-level and range choices, 18 viewport checks')
+  console.log('✓ touch reveal, release, cancellation, Back, levels and 27 viewport checks')
   await ctx.close()
 }
 
@@ -377,6 +559,7 @@ try {
   await session()
   await desktop()
   await mobile()
+  await vocabularyForms()
   assert.deepEqual(errors, [])
 } finally {
   if (errors.length) console.error(errors)

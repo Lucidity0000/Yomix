@@ -1,5 +1,5 @@
 import { AddToCollection, CollectionFilter } from './Collections'
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   BookOpen,
   CalendarDays,
@@ -14,35 +14,23 @@ import {
   Undo2,
   X,
 } from 'lucide-react'
-import { dictionary } from './dictionary'
+import { foldSearch, vocabulary } from './catalog'
+import { displayed, releaseDetails, searchValues, type Listing } from './lexicon'
 import { levels, type Entry } from './types'
-import { BookmarkButton, Dialog } from './ui'
+import { BookmarkButton, Dialog, useWordPage } from './ui'
 import { useData, change, notify, restore } from './store'
 import { StudyPath } from './StudyPath'
 import { parseLesson, reviewLater } from './learning'
 import { Gloss } from './Gloss'
 
-const forms = new Map<string, Entry>()
-for (const e of dictionary) {
-  if (!forms.has(e.id) || (e.ja === e.base && !e.register)) forms.set(e.id, e)
+function aliases(e: Listing) {
+  return { e, values: searchValues(e).map(foldSearch) }
 }
-const unique = [...forms.values()]
-const fold = (s: string) =>
-  s
-    .normalize('NFKC')
-    .toLowerCase()
-    .replace(/[ァ-ヶ]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 96))
-let searchIndex: { e: Entry; values: string[] }[] | undefined
-const aliases = () =>
-  (searchIndex ??= dictionary.map((e) => ({
-    e,
-    values: [e.base, e.ja, e.kana, e.reading, e.meaning.en, e.meaning.zh, ...e.source.en, ...e.source.zh].map(
-      fold,
-    ),
-  })))
 type View = 'Saved' | 'History' | 'Dictionary' | 'Review' | 'Too easy'
+let formatter: Intl.DateTimeFormat | undefined
 function date(ts: number) {
-  return new Date(ts).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
+  formatter ??= new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
+  return Number.isFinite(ts) ? formatter.format(ts) : ''
 }
 export function WordCollection({ view }: { view: View }) {
   const s = useData()
@@ -58,39 +46,65 @@ export function WordCollection({ view }: { view: View }) {
   const when = (id: string) =>
     easy ? s.easy[id]?.date : view === 'Saved' ? s.saved[id] : s.history[id]?.last
   const lang = s.explainLang === 'source' ? s.language : s.explainLang
-  const [page, display] = useState({ key: '', n: 40 })
-  const pageKey = JSON.stringify([query, level, kind, group])
-  const n = page.key === pageKey ? page.n : 40
   const browse = view === 'Dictionary'
+  useEffect(() => releaseDetails, [])
   const due = view === 'Review'
-  const term = fold(query.trim())
-  const hits = new Map<string, number>()
-  if (term)
-    for (const { e, values } of aliases()) {
-      if (values.includes(term)) hits.set(e.id, 2)
-      else if (!hits.has(e.id) && values.some((v) => v.includes(term))) hits.set(e.id, 1)
+  const term = foldSearch(query.trim())
+  const { headwords, forms } = vocabulary()
+  const records = browse ? undefined : easy ? s.easy : view === 'Saved' ? s.saved : s.history
+  const all = useMemo(() => {
+    if (!records) return [...headwords.values()]
+    const list: Listing[] = []
+    for (const id of Object.keys(records)) {
+      const e = headwords.listing(id)
+      if (e) list.push(e)
     }
+    return list
+  }, [headwords, records])
+  // Search only the active collection. Reuse its normalized aliases between
+  // keystrokes, then release them on clearing the field or leaving this view.
+  const searching = !!term
+  const searchIndex = useMemo(() => {
+    if (!searching) return []
+    return all.flatMap((e) => forms.get(e.id)?.map(aliases) ?? aliases(e))
+  }, [all, forms, searching])
+  const hits = useMemo(() => {
+    if (!term) return
+    // Keep the matching inflection for exact searches, or null for a partial
+    // match. Shared aliases such as readings prefer the headword.
+    const found = new Map<string, Listing | null>()
+    for (const { e, values } of searchIndex) {
+      if (values.includes(term)) {
+        if (!found.get(e.id) || e === headwords.get(e.id)) found.set(e.id, e)
+      } else if (!found.has(e.id) && values.some((v) => v.includes(term))) found.set(e.id, null)
+    }
+    return found
+  }, [term, searchIndex, headwords])
   const now = Date.now()
-  const all = unique.filter(
-    (e) => browse || (due ? !s.easy[e.id] && s.history[e.id]?.due <= now : when(e.id) !== undefined),
-  )
-  const items = all
-    .filter(
-      (e) =>
-        (!filter || filter.ids.includes(e.id)) &&
-        (!term || hits.has(e.id)) &&
-        (!level || e.level === level) &&
-        (!kind || (kind === 'word' ? e.kind === 'word' : e.kind !== 'word')),
-    )
-    .sort((a, b) =>
-      browse
-        ? (hits.get(b.id) ?? 0) - (hits.get(a.id) ?? 0)
-        : due
-          ? s.history[a.id].due - s.history[b.id].due
-          : when(b.id) - when(a.id),
-    )
-  const ids = items.map((e) => e.id)
-  const active = ids.filter((id) => checked.includes(id))
+  const eligible = due ? all.filter((e) => !s.easy[e.id] && s.history[e.id]?.due <= now) : all
+  const members = filter ? new Set(filter.ids) : undefined
+  // Dictionary order is already stable. Collect exact matches first without
+  // sorting or making a mapped copy of the entire dictionary per keystroke.
+  const exact: Listing[] = []
+  const rest: Listing[] = []
+  for (const entry of eligible) {
+    if (members && !members.has(entry.id)) continue
+    const match = hits?.get(entry.id)
+    if (hits && match === undefined) continue
+    const e = browse && match ? match : entry
+    if (level && e.level !== level) continue
+    if (kind && (kind === 'word') !== (e.kind === 'word')) continue
+    if (browse && match) exact.push(e)
+    else rest.push(e)
+  }
+  const items = exact.length ? exact.concat(rest) : rest
+  if (!browse)
+    items.sort((a, b) => (due ? s.history[a.id].due - s.history[b.id].due : when(b.id) - when(a.id)))
+  const { count, more } = useWordPage(items.length, JSON.stringify([view, query, level, kind, group]))
+  const currentPage = items.slice(0, count).map(displayed)
+  const ids = easy ? items.map((e) => e.id) : []
+  const selection = new Set(checked)
+  const active = ids.filter((id) => selection.has(id))
   return (
     <div className="collection">
       {view === 'Saved' && <CollectionFilter group={group} set={setGroup} />}
@@ -139,15 +153,15 @@ export function WordCollection({ view }: { view: View }) {
           <small>These items also get priority in new passages. Open one to check your recall.</small>
         </div>
       )}
-      {items.slice(0, n).map((e) => (
+      {currentPage.map((e) => (
         <div className="collection-row" key={e.id}>
           {easy && (
             <input
               type="checkbox"
-              aria-label={'Select ' + e.base}
-              checked={active.includes(e.id)}
+              aria-label={'Select ' + e.ja}
+              checked={selection.has(e.id)}
               onChange={() =>
-                check(active.includes(e.id) ? active.filter((id) => id !== e.id) : [...active, e.id])
+                check(selection.has(e.id) ? active.filter((id) => id !== e.id) : [...active, e.id])
               }
             />
           )}
@@ -157,15 +171,23 @@ export function WordCollection({ view }: { view: View }) {
                 <b>{e.meaning[lang]}</b>
               ) : (
                 <>
-                  <b lang="ja">{e.base}</b>
-                  <span lang="ja">{e.reading}</span>
+                  <b lang="ja">{e.ja}</b>
+                  <span lang="ja">{e.kana}</span>
                 </>
               )}
               <span className="level-tag">{e.level}</span>
             </span>
             <span>{due ? 'Reveal Japanese' : e.meaning[lang]}</span>
-            {view === 'Saved' && !!s.forms?.[e.id]?.some((f) => f !== e.base) && (
-              <small lang="ja">{s.forms[e.id].join(' · ')}</small>
+            {!due && e.ja !== e.base && (
+              <small>
+                {lang === 'en' ? 'Dictionary form' : '辭書形'} ·{' '}
+                <span lang="ja">
+                  {e.base}（{e.reading}）
+                </span>
+              </small>
+            )}
+            {view === 'Saved' && !!s.forms?.[e.id]?.some((f) => f !== e.ja) && (
+              <small lang="ja">{s.forms[e.id].filter((f) => f !== e.ja).join(' · ')}</small>
             )}
             {!browse && !due && (
               <small>
@@ -189,17 +211,13 @@ export function WordCollection({ view }: { view: View }) {
           )}
         </div>
       ))}
-      {items.length > n && (
-        <button className="outline more-words" onClick={() => display({ key: pageKey, n: n + 40 })}>
-          Show more · {items.length - n} left
-        </button>
-      )}
+      {more}
       {items.length === 0 && (
         <div className="empty">
           {easy ? <Check size={32} /> : view === 'Saved' ? <Bookmark size={32} /> : <History size={32} />}
           {filter && !filter.ids.length
             ? 'Open an entry in All saved and choose Collections to add it here.'
-            : all.length
+            : eligible.length
               ? 'No words match these filters.'
               : easy
                 ? 'Words and phrases you mark Too easy will appear here.'
@@ -387,7 +405,7 @@ export function Library({ learning }: { learning: () => void }) {
                 <button
                   key={t}
                   aria-label={'Remove ' + t}
-                  onClick={() => change({ wishlist: s.wishlist.filter((w) => w !== t) })}
+                  onClick={() => change((state) => ({ wishlist: state.wishlist.filter((w) => w !== t) }))}
                 >
                   {t}
                   <X size={14} />

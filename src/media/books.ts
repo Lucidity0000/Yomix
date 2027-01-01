@@ -1,4 +1,4 @@
-import { unzipSync } from 'fflate'
+import { epubFiles } from './epub'
 import type { PDFDocumentProxy, PDFDocumentLoadingTask, PDFWorker } from 'pdfjs-dist'
 import { assetURL } from '../assets'
 
@@ -80,22 +80,13 @@ function* proseBlocks(body: Element) {
   if (block && text.trim()) yield { node: block, text: text.trim() }
 }
 
-export function readEpub(bytes: Uint8Array): BookData {
-  let size = 0,
-    items = 0
-  const files = unzipSync(bytes, {
-    filter(file) {
-      if (!/\.(xml|opf|xhtml|html|htm)$/i.test(file.name)) return false
-      size += file.originalSize
-      if (file.originalSize > 8 * 1024 * 1024 || size > 32 * 1024 * 1024 || ++items > 4096)
-        throw new Error('This EPUB is too large for the reader.')
-      return true
-    },
-  })
-  if (files['META-INF/encryption.xml']) throw new Error('This EPUB is encrypted. Choose an unprotected book.')
-  const root = xml(files['META-INF/container.xml']).querySelector('rootfile')?.getAttribute('full-path')
+export async function readEpub(file: Blob, closed: () => boolean): Promise<BookData> {
+  const read = await epubFiles(file, closed)
+  const root = xml(await read('META-INF/container.xml'))
+    .querySelector('rootfile')
+    ?.getAttribute('full-path')
   if (!root) throw new Error(unsupported)
-  const opf = xml(files[root])
+  const opf = xml(await read(root))
   if (opf.querySelector('meta[property="rendition:layout"]')?.textContent?.trim() === 'pre-paginated')
     throw new Error(unsupported)
   const manifest = new Map(
@@ -106,13 +97,19 @@ export function readEpub(bytes: Uint8Array): BookData {
   let spineBytes = 0
   const spine = opf.querySelectorAll('spine itemref')
   if (spine.length > 4096) throw new Error(unsupported)
+  let lastYield = performance.now()
   for (const item of spine) {
+    if (performance.now() - lastYield > 16) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0))
+      if (closed()) throw new Error('Closed')
+      lastYield = performance.now()
+    }
     if (item.getAttribute('linear') === 'no') continue
     if (item.getAttribute('properties')?.split(/\s+/).includes('rendition:layout-pre-paginated'))
       throw new Error(unsupported)
     const href = manifest.get(item.getAttribute('idref') ?? '')
     if (!href) throw new Error(unsupported)
-    const data = files[pathFor(root, href)]
+    const data = await read(pathFor(root, href))
     spineBytes += data?.length ?? 0
     if (spineBytes > 32 * 1024 * 1024) throw new Error(unsupported)
     const doc = xml(data)
@@ -167,37 +164,87 @@ async function outline(pdf: PDFDocumentProxy) {
 let pdfLibrary: Promise<typeof import('pdfjs-dist')> | undefined
 function library() {
   if (!pdfLibrary) {
-    const path = assetURL('ocr/pdf.js', 'text/javascript')
-    pdfLibrary = import(/* @vite-ignore */ path)
+    pdfLibrary = assetURL('ocr/pdf.js', 'text/javascript')
+      .then(async (path) => {
+        try {
+          return await import(/* @vite-ignore */ path)
+        } finally {
+          if (path.startsWith('blob:')) URL.revokeObjectURL(path)
+        }
+      })
       .catch((error) => {
         pdfLibrary = undefined
         throw error
       })
-      .finally(() => {
-        if (path.startsWith('blob:')) URL.revokeObjectURL(path)
-      })
   }
   return pdfLibrary
 }
-export function pdfLoader() {
+
+// PDF.js owns transferred buffers. Supply only the requested file ranges so
+// large image and font streams on unread pages need not become resident.
+function pdfSource(
+  lib: typeof import('pdfjs-dist'),
+  file: Blob,
+  header: Uint8Array,
+  interrupt: (message: string) => void,
+) {
+  if (file.size === header.length) return { data: header }
+  class FileRanges extends lib.PDFDataRangeTransport {
+    stopped = false
+    override abort() {
+      this.stopped = true
+    }
+    override async requestDataRange(begin: number, end: number) {
+      try {
+        const part = await file.slice(begin, end).arrayBuffer()
+        if (this.stopped) return
+        if (part.byteLength !== end - begin) throw new Error('Incomplete PDF range')
+        this.onDataRange(begin, new Uint8Array(part))
+      } catch {
+        // PDFDataRangeTransport has no error channel. Terminate the whole
+        // document if the source disappears, even after the first render.
+        if (!this.stopped) interrupt('Could not read this PDF. Reopen the file to continue.')
+      }
+    }
+  }
+  return {
+    range: new FileRanges(file.size, header, true),
+    rangeChunkSize: header.length,
+    disableStream: true,
+  }
+}
+
+export function pdfLoader(onError: (message: string) => void) {
   let task: PDFDocumentLoadingTask | undefined
   let worker: Worker | undefined, pdfWorker: PDFWorker | undefined
   let closed = false
   let path = ''
-  async function load(data: Uint8Array): Promise<BookData> {
+  const controller = new AbortController()
+  async function load(file: Blob, header: Uint8Array): Promise<BookData> {
     const lib = await library()
     if (closed) throw new Error('Closed')
-    path = assetURL('ocr/pdf.worker.js', 'text/javascript')
+    path = await assetURL('ocr/pdf.worker.js', 'text/javascript', controller.signal)
+    if (closed) {
+      if (path.startsWith('blob:')) URL.revokeObjectURL(path)
+      throw new Error('Closed')
+    }
     worker = new Worker(path, { type: 'module' })
-    // A failed worker import never resolves the PDF.js document promise.
+    // A failed worker import or lost file never resolves the PDF.js promise.
+    let interrupt!: (message: string) => void
     const unavailable = new Promise<never>((_, reject) => {
-      worker!.addEventListener('error', () => reject(new Error('Unable to start the local PDF reader.')), {
-        once: true,
-      })
+      interrupt = (message) => {
+        if (closed) return
+        reject(new Error(message))
+        close()
+        onError(message)
+      }
+    })
+    worker.addEventListener('error', () => interrupt('Unable to run the local PDF reader.'), {
+      once: true,
     })
     pdfWorker = lib.PDFWorker.create({ port: worker })
     task = lib.getDocument({
-      data,
+      ...pdfSource(lib, file, header, interrupt),
       worker: pdfWorker,
       useWorkerFetch: false,
       useWasm: false,
@@ -224,6 +271,7 @@ export function pdfLoader() {
   function close() {
     if (closed) return
     closed = true
+    controller.abort()
     if (path.startsWith('blob:')) URL.revokeObjectURL(path)
     // The transport must finish removing the document's loaded fonts and
     // page cache before we terminate its worker. Still close a failed worker.

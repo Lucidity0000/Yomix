@@ -164,6 +164,127 @@ try {
     await page.evaluate(() => settings({ type: 'language', lang: 'zh' }))
   }
   await freshDocument()
+  await page.evaluate(async () => {
+    const counter = document.createElement('div')
+    counter.style.whiteSpace = 'pre'
+    counter.id = 'counter'
+    counter.textContent = '0'
+    document.body.prepend(counter)
+    await settings({ type: 'language', lang: 'en' })
+    await settings({ type: 'site', host: 'localhost', status: 'enabled', auto: true })
+  })
+  const marker = page.locator('.marker').first()
+  await marker.waitFor()
+  await marker.press('Enter')
+  await page.getByRole('button', { name: 'Explain', exact: true }).click()
+  const pinned = await page.locator('.card').elementHandle()
+  await page.evaluate(async () => {
+    const clock = document.createElement('span')
+    clock.id = 'ticker'
+    clock.hidden = true
+    document.querySelector('article p').append(clock)
+    for (let i = 0; i < 6; i++) {
+      clock.textContent = String(i)
+      document.querySelector('#counter').textContent = String(i)
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+  })
+  assert.equal(await pinned.evaluate((card) => card.isConnected), true)
+  assert.ok(await marker.isVisible())
+  // An otherwise unrelated text change that moves the article must tear
+  // down the card. A rescan should preserve this occurrence's toggle.
+  await page.evaluate(() => {
+    document.querySelector('#counter').textContent = 'one\ntwo'
+  })
+  assert.equal(await pinned.evaluate((card) => card.isConnected), false)
+  await marker.waitFor()
+  assert.equal(await marker.innerText(), await marker.getAttribute('data-source'))
+  await marker.press('Enter')
+  await page.locator('.card').waitFor()
+  // Hidden fields can still signal a sensitive page. A hidden timer must
+  // never hide a permission or protection change from the observer.
+  await page.evaluate(() => {
+    const field = document.createElement('input')
+    field.type = 'password'
+    document.querySelector('#ticker').append(field)
+  })
+  await marker.waitFor({ state: 'hidden' })
+  assert.equal(await page.locator('.card').count(), 0)
+  await page.evaluate(() => document.querySelector('#ticker').remove())
+  await marker.waitFor()
+  await page.evaluate((text) => {
+    document.querySelector('article p').textContent = 'In 2024, ' + text
+  }, original)
+  await marker.waitFor()
+  assert.deepEqual(await page.evaluate(() => readSelection('article p')), {})
+  await page.locator('.reader').waitFor()
+  await page.keyboard.press('Escape')
+  await page.evaluate((text) => {
+    document.querySelector('article p').textContent = 'PIN: 2024. ' + text
+  }, original)
+  await marker.waitFor({ state: 'hidden' })
+  assert.match((await page.evaluate(() => readSelection('article p'))).error, /Skipped for privacy/)
+  console.log('PASS — hidden ticker stability, protected fields, prose years and PINs')
+  await freshDocument()
+  await page.evaluate(() => {
+    window.visibility = (hidden) => {
+      Object.defineProperty(document, 'hidden', { value: hidden, configurable: true })
+      document.dispatchEvent(new Event('visibilitychange'))
+    }
+    const send = chrome.runtime.sendMessage
+    window.hiddenRequests = 0
+    chrome.runtime.sendMessage = (request) => {
+      if (document.hidden && request.type === 'grant') window.hiddenRequests++
+      return send(request)
+    }
+  })
+  assert.deepEqual(await page.evaluate(() => readSelection('#zh')), {})
+  const selected = page.locator('.token').first()
+  await selected.click()
+  assert.equal(await selected.innerText(), '趕上了')
+  await page.evaluate(async () => {
+    visibility(true)
+    const profile = state()
+    profile.history.train = { count: 1, posts: 1, last: 1, due: 2 }
+    await chrome.storage.local.set({ 'yomu-v1': profile })
+  })
+  assert.equal(await selected.count(), 0)
+  await page.evaluate(() => visibility(false))
+  await selected.waitFor()
+  assert.equal(await selected.innerText(), '趕上了')
+  await page.evaluate(async () => {
+    visibility(true)
+    await chrome.storage.local.set({ 'yomu-v1': { ...state(), eraseRevision: 1, history: {} } })
+    visibility(false)
+    await requestOverlay({})
+  })
+  assert.equal(await page.locator('.reader').count(), 0)
+  await page.evaluate(async () => {
+    getSelection().removeAllRanges()
+    await settings({ type: 'language', lang: 'en' })
+    await settings({ type: 'site', host: 'localhost', status: 'enabled', auto: true })
+  })
+  await marker.waitFor()
+  await page.evaluate(async () => {
+    visibility(true)
+    await settings({ type: 'pause', paused: true })
+    visibility(false)
+    await requestOverlay({})
+  })
+  assert.equal(await marker.count(), 0)
+  await page.evaluate(() => settings({ type: 'pause', paused: false }))
+  await marker.waitFor()
+  await page.evaluate(async () => {
+    visibility(true)
+    granted = false
+    await chrome.storage.local.set({ grantChanged: 1 })
+    visibility(false)
+    await requestOverlay({})
+  })
+  assert.equal(await marker.count(), 0)
+  assert.equal(await page.evaluate(() => hiddenRequests), 0)
+  console.log('PASS — hidden tabs preserve toggles and recheck erasure, pause and site access on return')
+  await freshDocument()
   await checkLanguages(page)
   await freshDocument()
   await checkCards(page)

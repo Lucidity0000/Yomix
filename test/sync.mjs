@@ -32,6 +32,8 @@ async function launch(kind) {
     colorScheme: android ? 'dark' : 'light',
   })
   page.setDefaultTimeout(10000)
+  // Replaying the full portable document is slower than a control interaction.
+  page.setDefaultNavigationTimeout(20000)
   page.on('pageerror', (e) => errors.push(e.message))
   const url = android ? 'https://appassets.androidplatform.net/index.html' : 'https://yomu.local/index.html'
   const source =
@@ -139,8 +141,46 @@ try {
   assert.equal((await state(mobile)).history['in-time'].count, 1)
   assert.deepEqual((await state(mobile)).collections, { trip: { name: 'Travel', ids: ['in-time'] } })
   assert.ok(!JSON.stringify(network).includes(code))
+
+  // Copy a new lookup to the paired device before either side has synced it.
+  await button(desktop.locator('nav'), 'Reader').click()
+  await desktop.locator('.prose .word[data-source="train"]').first().press('ArrowDown')
+  await desktop.waitForFunction(() => JSON.parse(localStorage.getItem('yomu-v1')).history.train?.count === 1)
+  await desktop.keyboard.press('Escape')
+  await settings(desktop)
+  await button(desktop, 'Back up').click()
+  const backup = await desktop.getByLabel('Vocabulary backup', { exact: true }).inputValue()
+  await desktop.keyboard.press('Escape')
+  await button(mobile, 'Import backup').click()
+  await mobile.getByLabel('Paste backup').fill(backup)
+  await button(mobile, 'Review backup').click()
+  await button(mobile, 'Merge vocabulary').click()
+  await dialog(mobile).waitFor({ state: 'hidden' })
+  assert.equal((await state(mobile)).history.train.count, 1)
+  await sync(desktop)
+
+  // The import decision must survive a restart and prevent an automatic write.
   await mobile.reload()
   await settings(mobile)
+  const writes = network.filter((m) => m.op === 'write').length
+  await button(mobile, 'Sync now').click()
+  const apply = button(mobile, 'Apply choices and sync')
+  await apply.waitFor()
+  assert.ok(await apply.isDisabled())
+  assert.equal(network.filter((m) => m.op === 'write').length, writes)
+  await button(mobile, 'Paired device · Count the imported activity once').click()
+  await apply.click()
+  await dialog(mobile).waitFor({ state: 'hidden' })
+  await sync(desktop)
+  await sync(mobile)
+  for (const page of [desktop, mobile]) {
+    const data = await state(page)
+    assert.equal(data.history.train.count, 1)
+    assert.equal(data.history.train.posts, 1)
+    assert.equal(data.sync.importedHistory, undefined)
+  }
+  console.log('PASS — Paired backup import survives restart and counts the copied lookup once')
+
   await button(mobile, 'Manage sync').click()
   await fits(mobile)
   await button(mobile, 'Erase shared learning data').click()

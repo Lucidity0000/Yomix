@@ -1,4 +1,5 @@
-import { dictionary } from './dictionary'
+import { entryById, visitDictionary } from './dictionary'
+import { extendedEntry } from './lexicon'
 import type { Entry, Lang } from './types'
 
 const normalize = (s: string) => s.trim().normalize('NFKC').toLowerCase().replaceAll('’', "'")
@@ -8,15 +9,16 @@ export function manualMatches(text: string, lang: Lang): Entry[] {
   const query = normalize(text)
   if (!query || query.length > 96) return []
   const found = new Map<string, Entry>()
-  for (const entry of dictionary) {
-    if (found.has(entry.id) || (lang === 'zh' && entry.uncertainChinese)) continue
-    if (
-      (lang === 'en' && query === 'bank' && entry.id === 'jm-1390060-1') ||
-      entry.source[lang].some((s) => normalize(s) === query)
-    ) {
-      found.set(entry.id, entry)
-    }
+  if (lang === 'en' && query === 'bank') {
+    const riverbank = entryById('jm-1390060-1')
+    if (riverbank) found.set(riverbank.id, riverbank)
   }
+  visitDictionary(lang, (spelling, ref) => {
+    if (normalize(spelling) !== query) return
+    const entry = typeof ref === 'number' ? extendedEntry(ref) : ref
+    if (found.has(entry.id) || (lang === 'zh' && entry.uncertainChinese)) return
+    found.set(entry.id, entry)
+  })
   return [...found.values()]
 }
 

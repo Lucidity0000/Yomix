@@ -166,6 +166,8 @@ export async function checkCards(page) {
     player.dispatchEvent(new Event('seeked'))
   })
   await token.waitFor()
+  const revisited = await panel.innerText()
+  assert.match(revisited, /A: The train/, 'the reader revealed this original')
   assert.match(await panel.locator('small').innerText(), /^1 /)
   await page.evaluate(() => {
     frames.push(new VTTCue(303, 306, '<v Train>Hello!\n<v Station>Bye.'))
@@ -180,6 +182,16 @@ export async function checkCards(page) {
     cue(3)
   })
   assert.equal(await token.innerText(), '間に合った')
+  await page.evaluate(() => {
+    for (let i = 0; i < 75; i++) {
+      frames.push(new VTTCue(310 + i, 311 + i, 'The train.'))
+      cue(frames.length - 1)
+    }
+    cue(0)
+  })
+  await token.waitFor()
+  assert.equal(await panel.innerText(), revisited, 'evicting a cue keeps its reveal state and count')
+  assert.match(await panel.locator('small').innerText(), /^1 /)
   await page.evaluate(() => {
     track.mode = 'disabled'
   })

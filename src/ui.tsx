@@ -147,10 +147,45 @@ export function Info({ text }: { text: string }) {
     </span>
   )
 }
+// Keep the full word count and order without rendering every entry's
+// controls up front. Move focus to the first new row, even on the last page
+// where the Show more button disappears.
+const pageSize = 40
+// A document can outlive the Reader view while the user visits Vocabulary.
+// Remember its expanded height without keeping a discarded document alive.
+const expandedPages = new WeakMap<object, number>()
+export function useWordPage(total: number, key: string | object = '') {
+  const [page, display] = useState<{ key: string | object; count: number }>()
+  const saved = typeof key === 'object' ? expandedPages.get(key) : undefined
+  const count = page?.key === key ? page.count : (saved ?? pageSize)
+  const last = useRef<Element | null>(null)
+  useLayoutEffect(() => {
+    last.current?.nextElementSibling?.querySelector<HTMLElement>('input, button')?.focus()
+    last.current = null
+  }, [count])
+  const more = total > count && (
+    <button
+      className="outline more-words"
+      onClick={(event) => {
+        last.current = event.currentTarget.previousElementSibling
+        if (typeof key === 'object') expandedPages.set(key, count + pageSize)
+        display({ key, count: count + pageSize })
+      }}
+    >
+      Show more · {total - count} left
+    </button>
+  )
+  return { count, more }
+}
+
 export function BookmarkButton({ entry, wholeSense }: { entry: Entry; wholeSense?: boolean }) {
   const s = useData()
   const saved = hasBookmark(s, entry, wholeSense)
-  const name = (saved ? 'Unsave ' : 'Save ') + entry.ja
+  const forms = wholeSense && saved ? s.forms?.[entry.id] : undefined
+  const name =
+    forms && forms.length > 1
+      ? 'Unsave all forms of ' + entry.base
+      : (saved ? 'Unsave ' : 'Save ') + (forms?.[0] ?? entry.ja)
   return (
     <button
       className={'icon save ' + (saved ? 'blue' : '')}

@@ -1,10 +1,35 @@
 import { Immersion } from './immersion'
-import { recallOpportunities, rememberRejection, wasRejected } from './learning'
+import { passageCorrections, recallOpportunities, rememberRejection } from './learning'
 import type { Match, Lang, State } from './types'
-import { lookup, rejectionKey, sample } from './engine'
+import { candidates, lookup, rejectionKey, sampleCandidates, wishlistKey } from './engine'
 import { change, notify } from './store'
 
 import { Sections } from './sections'
+
+// Most subtitle cues have just one highlighted span. Avoid retaining a
+// separate array for each one, including when the first word starts at 0.
+type Offsets = number | number[]
+function offsets(values: Set<number>): Offsets | undefined {
+  return values.size > 1 ? [...values] : values.values().next().value
+}
+function restoreOffsets(target: Set<number>, saved?: Offsets) {
+  target.clear()
+  if (typeof saved === 'number') target.add(saved)
+  else if (saved) for (const offset of saved) target.add(offset)
+}
+
+// A media passage can leave the working set and return after history or
+// review dates change. Keep the exact selection without retaining its text,
+// progress controller, immersion plans or sets for untouched actions.
+export type UnitSnapshot = {
+  plan: string
+  selected: Match | Match[]
+  recall?: Offsets
+  appeared?: Offsets
+  revealed?: Offsets
+  rejected?: Set<string>
+  hidden?: Set<string>
+}
 
 export class Unit {
   private plan = ''
@@ -16,6 +41,7 @@ export class Unit {
   rejected = new Set<string>()
   readonly sections: Sections
   readonly immersion: Immersion
+  private readonly corrected: ReturnType<typeof passageCorrections>
   constructor(
     readonly text: string,
     readonly lang: Lang,
@@ -23,13 +49,36 @@ export class Unit {
     article = false,
     sections?: Sections,
   ) {
-    this.immersion = new Immersion(text, lang)
+    this.corrected = passageCorrections(text, lang)
+    this.immersion = new Immersion(text, lang, this.corrected)
     this.sections = sections ?? new Sections(text, article)
   }
   get count() {
     return this.sections.count
   }
-  getMatches(state: State, contextual = false) {
+  snapshot(): UnitSnapshot | undefined {
+    if (!this.appeared.size && !this.revealed.size && !this.rejected.size && !this.hidden.size) return
+    return {
+      plan: this.plan,
+      selected: this.matches.length === 1 ? this.matches[0] : this.matches.slice(),
+      recall: offsets(this.recall),
+      appeared: offsets(this.appeared),
+      revealed: offsets(this.revealed),
+      rejected: this.rejected.size ? this.rejected : undefined,
+      // A pending Too easy undo can still remove the hidden mark.
+      hidden: this.hidden.size ? this.hidden : undefined,
+    }
+  }
+  restore(saved: UnitSnapshot) {
+    this.plan = saved.plan
+    this.matches = Array.isArray(saved.selected) ? saved.selected : [saved.selected]
+    restoreOffsets(this.recall, saved.recall)
+    restoreOffsets(this.appeared, saved.appeared)
+    restoreOffsets(this.revealed, saved.revealed)
+    if (saved.hidden) this.hidden = saved.hidden
+    if (saved.rejected) this.rejected = saved.rejected
+  }
+  getMatches(state: State, contextual = false, prepareSentences = false) {
     if (state.paused || state.sites.reader?.status !== 'enabled') return []
     const { min, max, kinds, topics, density, register } = state.prefs
     const next = JSON.stringify([
@@ -39,35 +88,44 @@ export class Unit {
       topics,
       density,
       register,
-      state.wishlist,
+      wishlistKey(state.wishlist),
       state.reverse,
       contextual,
     ])
     if (next !== this.plan) {
       this.plan = next
-      this.matches = sample(this.text, this.lang, state.prefs, state, {
-        seed: this.id,
-        contextual,
-        rejected: this.rejected,
-      })
+      const options = { seed: this.id, contextual, rejected: this.rejected }
+      const pool = candidates(this.text, this.lang, state.prefs, state, options)
+      this.matches = sampleCandidates(pool, this.text, state.prefs, state, options)
+      // Sentence trials use ordinary matching, before local suppressions.
+      // Share the scan only when the two sets of rules agree.
+      if (prepareSentences && !contextual && !this.rejected.size && !Object.keys(state.easy).length)
+        this.immersion.prepare(state, pool)
       this.recall = recallOpportunities(this.matches, state, this.id)
     }
     // A new override also wins against an already sampled result. Restoring
     // from Settings only affects later matches, never the current paragraph.
     return this.matches.filter((m) => {
+      if (!state.easy[m.entry.id] && !this.rejected.size && !this.hidden.size) return !this.corrected(m)
       const key = rejectionKey(m)
       if (state.easy[m.entry.id]) this.hidden.add(key)
-      return !wasRejected(this.text, m, this.lang) && !this.rejected.has(key) && !this.hidden.has(key)
+      return !this.rejected.has(key) && !this.hidden.has(key) && !this.corrected(m)
     })
   }
   resolve(m: Match, entry: Match['entry']) {
     if (m.entry === entry) return true
+    const alternatives = m.alternatives
+    if (!alternatives) return false
+    const at = alternatives.indexOf(entry)
+    if (at < 0) return false
     const replacement = { ...m, entry }
     const key = rejectionKey(replacement)
-    if (this.rejected.has(key) || this.hidden.has(key) || wasRejected(this.text, replacement, this.lang))
-      return false
+    if (this.rejected.has(key) || this.hidden.has(key) || this.corrected(replacement)) return false
     // Recall prompts are tied to the original sense.
     this.recall.delete(m.start)
+    // After switching models or clearing checks, the original sense must
+    // still be eligible for exact verification on the same passage.
+    alternatives[at] = m.entry
     m.entry = entry
     return true
   }

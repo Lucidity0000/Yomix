@@ -2,7 +2,10 @@ import { Media, type MediaMode } from './media/Media'
 import { resetCorrections } from './learning'
 import { markReady } from './bench'
 import { runOverlay } from './ai/local'
-import { clearResults } from './ai/service'
+import { release } from './ai/models'
+import { clearCache } from './engine'
+import * as desktopTools from './desktop'
+import { clearTranslationCache } from './ai/service'
 import { useState, useRef, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BookOpen, Bookmark, Moon, Settings as Gear, Sun, X } from 'lucide-react'
@@ -11,6 +14,7 @@ import { Reader, makeDocument, type Document } from './Reader'
 import { LanguageMenu } from './ui'
 import { samples, type Story } from './stories'
 import { Library } from './Library'
+import { OfflineStatus } from './OfflineStatus'
 import { Settings, type Tab } from './Settings'
 import type { Lang } from './types'
 import { detectLanguage, resolveLanguage, type SourceChoice } from './language'
@@ -20,12 +24,36 @@ import '@fontsource/lora/latin-400.css'
 import './style.css'
 import './features.css'
 
-if (location.hostname === 'yomu.local') Object.defineProperty(window, 'yomuLocalCheck', { value: runOverlay })
-const share = document.querySelector<HTMLTemplateElement>('#shared')
-const received = share?.content.textContent
-if (share) {
+let dormant: number | undefined
+function discardLookups() {
+  clearTimeout(dormant)
+  clearCache()
+}
+if (location.hostname === 'yomu.local') {
+  // A minimized desktop window can still be serving another app's overlay.
+  Object.defineProperty(window, 'yomuLocalCheck', { value: runOverlay })
+  Object.defineProperty(window, 'yomuDesktopTools', { value: desktopTools })
+} else {
+  document.addEventListener('visibilitychange', () => {
+    clearTimeout(dormant)
+    if (!document.hidden) return
+    // Keep fast tab switches warm. The open passage retains its highlights.
+    dormant = window.setTimeout(discardLookups, 60_000)
+    // Android can start a separate overlay WebView while the reader is hidden.
+    if (android) void release()
+  })
+}
+window.addEventListener('pagehide', () => {
+  clearTimeout(dormant)
+  clearTranslationCache()
+})
+function takeSharedText() {
+  const share = document.querySelector<HTMLTemplateElement>('#shared')
+  if (!share) return
+  const text = share.content.textContent
   share.remove()
   if (!android) history.replaceState(null, '', './')
+  return text
 }
 const nav = [
   ['Reader', BookOpen],
@@ -67,8 +95,9 @@ function App() {
   const [mediaLanguage, setMediaLanguage] = useState<Lang>()
   const articlePosition = useRef(0)
   const [tab, set] = useState<Tab>('Reading')
-  const [doc, open] = useState<Document>(() =>
-    makeDocument(
+  const [doc, open] = useState<Document>(() => {
+    const received = takeSharedText()
+    return makeDocument(
       received
         ? {
             title: 'Shared text',
@@ -78,8 +107,8 @@ function App() {
             id: 'custom-share',
           }
         : samples[s.language][0],
-    ),
-  )
+    )
+  })
   const units = useRef(new Map<string, Document>())
   const scroll = useRef(0)
   const dark = s.theme === 'system' ? system : s.theme === 'dark'
@@ -136,8 +165,11 @@ function App() {
       load(samples[lang].find((it) => it.id === story.id) ?? { ...story, lang }, autoLanguage)
     else void change({ language: lang, autoLanguage })
   }
+  const previousCache = useRef(s.overlayCacheRevision)
   useEffect(() => {
-    clearResults()
+    if (previousCache.current === s.overlayCacheRevision) return
+    previousCache.current = s.overlayCacheRevision
+    clearTranslationCache()
   }, [s.overlayCacheRevision])
   const previousErase = useRef(s.eraseRevision)
   useEffect(() => {
@@ -145,7 +177,7 @@ function App() {
     previousErase.current = s.eraseRevision
     units.current.clear()
     resetCorrections()
-    clearResults()
+    clearTranslationCache()
     open((current) => makeDocument(current.story))
     notify('Learning data erased')
   }, [s.eraseRevision])
@@ -169,7 +201,7 @@ function App() {
             <img src="./icon.svg" alt="" />
             Yomix
           </button>
-          <nav>
+          <nav className={page === 'Reader' ? 'reading-nav' : undefined}>
             {nav.map(([name, Icon]) => (
               <button key={name} aria-current={name === page ? 'page' : undefined} onClick={() => go(name)}>
                 <Icon size={19} />
@@ -235,20 +267,10 @@ function App() {
           <Settings tab={tab} go={set} erase={erase} setLang={language} />
         )}
       </div>
+      {!extension && !android && import.meta.env.PROD && <OfflineStatus />}
       <Toast />
     </>
   )
 }
 
 void init().then(() => createRoot(document.getElementById('root')!).render(<App />))
-if (
-  document.querySelector('link[rel=manifest]') &&
-  location.protocol !== 'file:' &&
-  !extension &&
-  !android &&
-  import.meta.env.PROD &&
-  'serviceWorker' in navigator
-)
-  navigator.serviceWorker
-    .register('./sw.js')
-    .catch(() => notify('Offline installation unavailable in this browser.'))

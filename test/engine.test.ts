@@ -6,6 +6,25 @@ import { initialState as state, levels } from '../src/types'
 import type { Preferences } from '../src/types'
 
 const prefs = state.prefs
+test('long Chinese passages preserve word boundaries, UTF-16 positions and range checks', () => {
+  const phrase = '🎫 我買了一本書。我看書。這是書。熊貓。學校。熱狗。貓。這是貓。今天很熱。我乘車去學校。狗。車。家。電車。'
+  const repeats = 140
+  const text = phrase.repeat(repeats)
+  const short = candidates(phrase, 'zh', prefs, state)
+  assert.ok(short.some((m) => m.entry.ja === '猫'))
+  const expected = Array.from({ length: repeats }, (_, i) =>
+    short.map((m) => [m.start + i * phrase.length, m.end + i * phrase.length, m.entry.id]),
+  ).flat()
+  const from = 100 * phrase.length
+  for (const offset of [0, from]) {
+    const found = candidates(text, 'zh', prefs, state, { range: [offset, text.length] })
+    assert.deepEqual(
+      found.map((m) => [m.start, m.end, m.entry.id]),
+      expected.filter(([at]) => Number(at) >= offset),
+    )
+  }
+})
+
 const allLevels = {
   en: 'The train. I made it in time! A destination. A detour. An itinerary.',
   zh: '火車。趕上了！目的地。繞路。行程表。',
@@ -217,6 +236,27 @@ test('context guards preserve names, uncertain senses, age and explicit negation
   const affirmative = 'I ordered soup. The soup was hot. I saw a fish. A clear sky. An old house. An apple.'
   const ids = candidates(affirmative, 'en', prefs, state).map((m) => m.entry.id)
   for (const id of ['ordered', 'hot', 'fish', 'clear', 'old', 'apple']) assert.ok(ids.includes(id), id)
+})
+
+test('ambiguous substitutions require the right sense, even for wishlisted words', () => {
+  for (const [lang, wrong, right, ja] of [
+    ['en', 'I sat in the front row.', 'They had a heated row over money.', '口論'],
+    ['en', 'They had a row of chairs.', 'A row broke out between them.', '口論'],
+    ['en', 'She took a bow.', 'We stood at the bow of the ship.', '船首'],
+    ['en', 'She tied a bow on the boat.', 'The boat’s bow was damaged.', '船首'],
+    ['en', 'Could you turn down the music a little?', 'We found a little café.', '小さい'],
+    ['en', 'Wait a little longer.', 'A little green train arrived.', '小さい'],
+    ['zh', '我想吃粉絲。', '我是她的忠實粉絲。', 'ファン'],
+    ['zh', '我想吃熱的粉絲湯。', '粉絲們在排隊。', 'ファン'],
+    ['zh', '這是我煮的粉絲。', '他是我的粉絲。', 'ファン'],
+    ['zh', '他好熱心！', '今天好熱！', '暑い'],
+    ['zh', '這裡很熱鬧。', '天氣很熱。', '暑い'],
+  ] as const) {
+    const contains = (text: string) =>
+      candidates(text, lang, prefs, { ...state, wishlist: [ja] }).some((m) => m.entry.ja === ja)
+    assert.equal(contains(wrong), false, wrong)
+    assert.equal(contains(right), true, right)
+  }
 })
 
 test('avoid Chinese compounds, proper nouns, Japanese text and false friends', () => {

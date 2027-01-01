@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { setTimeout as wait } from 'node:timers/promises'
+import { setImmediate as flush, setTimeout as wait } from 'node:timers/promises'
 import { OverlayChecks, overlayModel } from '../src/ai/overlay'
 import { initialState as s, normalizeState } from '../src/types'
 import { candidates } from '../src/engine'
@@ -147,15 +147,28 @@ test('a rejected identical spelling never counts as a cached inference', () => {
   assert.equal(checks.pending, 0)
   assert.equal(checks.cacheHits, 0)
 })
-test('a stalled runner cannot hold the overlay queue indefinitely', async () => {
+test('a stalled runner cannot hold the overlay queue indefinitely', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let signal: AbortSignal | undefined
   const checks = new OverlayChecks(
-    async () => new Promise(() => {}),
+    async (_model, _ctx, abort) => {
+      signal = abort
+      return new Promise(() => {})
+    },
     () => {},
     0,
     5,
   )
   confirm(checks)
-  await wait(30)
+  // Start the runner before advancing its deadline. On a busy event loop a
+  // single wall-clock sleep can expire before the runner even starts.
+  t.mock.timers.tick(0)
+  t.mock.timers.tick(4)
+  assert.equal(signal?.aborted, false)
+  assert.equal(checks.pending, 1)
+  t.mock.timers.tick(1)
+  await flush()
+  assert.equal(signal?.aborted, true)
   assert.equal(checks.pending, 0)
   assert.equal(confirm(checks), false)
   assert.equal(checks.cacheHits, 1)

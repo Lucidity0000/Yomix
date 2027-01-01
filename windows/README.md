@@ -25,11 +25,15 @@ Hold the reveal shortcut to select and copy the original through a highlight. Th
 
 ## Optional on-device checks
 
+The desktop reader loads the PDF and OCR workers, recognition data and model runtime from the verified local folder when you use them. Keep the entire folder together. The separate portable edition embeds these files so it can still open as a single HTML file.
+
 The dictionary works offline immediately. To ask a local model to verify visible phrases in approved automatic apps, open **Settings → Translation & tutor**. Review the model terms and import or download an authorized model. Under **Automatic overlays**, choose that installed model. This choice persists across restarts. App grants still expire when you quit. Choose **Dictionary only** to turn off checks. Removing the model also turns off its overlay checks.
 
 The desktop toolbar reports pending local checks. Before queuing a check, Yomu verifies the exact source range and checks that the replacement fits its visible screen rectangle. Clipped, overlapping and too-narrow spans skip inference. A phrase stays in the original language while a check runs, when the model is unavailable or when the result fails dictionary alignment. Once a result arrives, Yomu checks the active app, text, position, reading preferences and sentence limit again before showing a replacement. Open explanation cards stay in place while you read them. Scrolling, switching apps, holding reveal, pausing or revoking a grant cancels obsolete requests. Battery saver uses the dictionary. **Settings → Data & privacy → Clear translation cache** discards cached decisions.
 
 Automatic overlays use only the chosen on-device model. They never send passages to cloud translation, a local server or the VoxNexus connector. A separate engine selection in the reader applies to reader tools. See Translation guide.md for model sizes, terms and limitations.
+
+The desktop overlay shares the reader’s dictionary and model runtime. Minimizing Yomu with desktop access paused or no active approvals asks WebView2 to use less memory where the runtime supports it. An active overlay can continue checking phrases while the reader is minimized.
 
 ## Scope
 
@@ -51,6 +55,8 @@ Use Node 24 and a .NET 10 SDK with NuGet access for the first restore. From the 
     node windows/smoke.mjs
 
 The last command uses Playwright Chromium. Set CHROMIUM_PATH if needed. The offline browser fixture simulates the WebView2 channel to test selection, the app picker signal, preferences, stale or missing placement acknowledgements, separate paragraph limits, offline voice selection, comparisons, saved inflections, correction, undo, grant removal, erasure, pause and storage failures. A controlled model fixture exercises aligned and rejected results, shared work and cancellation. To also test real inference, set YOMU_QWEN_FILE to the path of an authorized local Qwen 2.5 0.5B Instruct Q4_0 GGUF and rerun node windows/smoke.mjs. The optional test uses a temporary browser profile and leaves the original file untouched.
+
+Run `node test/media.mjs --desktop` after packaging to verify PDF rendering and OCR from the local reader folder. The fixture blocks unexpected requests and checks that these tools load only when needed.
 
 The packager creates artifacts/Yomu-Desktop-x64.zip and a companion .sha256 file. It accepts only the expected runtime files, guides, tools and reader assets. Use node windows/package.mjs --verify to refresh and check the package contents without writing a ZIP. After changing only web assets, repeat npm run build and node windows/package.mjs.
 

@@ -5,8 +5,9 @@ import { Pronounce, usePlayback, voiceMessage } from './Playback'
 import type { PassageProps } from './Passage'
 import type { MediaMode } from './media/Media'
 import { Clapperboard, PanelsTopLeft, FolderOpen, Blend } from 'lucide-react'
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useReducer } from 'react'
-import type { ReactNode, RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useReducer, useMemo } from 'react'
+import type { RefObject } from 'react'
+import { readingText, type TextRun } from './ReadingText'
 import {
   BookOpen,
   BookOpenText,
@@ -36,7 +37,19 @@ import { change, useData, notify } from './store'
 import { samples, type Story } from './stories'
 import { rejectionKey } from './engine'
 import { Unit } from './session'
-import { BookmarkButton, Density, Dialog, FontSize, Language, Levels, Limit, Menu, Switch, Theme } from './ui'
+import {
+  BookmarkButton,
+  Density,
+  Dialog,
+  FontSize,
+  Language,
+  Levels,
+  Limit,
+  Menu,
+  Switch,
+  Theme,
+  useWordPage,
+} from './ui'
 
 import type { Tab } from './Settings'
 import { suggestion as adapt } from './learning'
@@ -290,13 +303,11 @@ export function useReveal(shortcut: string) {
   return [reveal, hold] as const
 }
 function useVisible(body: RefObject<HTMLDivElement | null>, unit: Unit, matches: Match[]) {
-  const [, update] = useReducer((n) => n + 1, 0)
   const key =
     unit.immersion.frequency + ':' + matches.map((m) => rejectionKey(m) + (m.full ? 'f' : '')).join(',')
   useLayoutEffect(() => {
     if (!body.current) return
     const observer = new IntersectionObserver((items) => {
-      let changed = false
       for (const item of items)
         if (item.isIntersecting) {
           const marker = (item.target as HTMLElement).dataset.plan
@@ -307,13 +318,11 @@ function useVisible(body: RefObject<HTMLDivElement | null>, unit: Unit, matches:
           }
           const start = Number((item.target as HTMLElement).dataset.at)
           if (item.target.classList.contains('sentence-word')) unit.immersion.visit(start, true)
-          if (!unit.appeared.has(start)) {
-            unit.appeared.add(start)
-            changed = true
-          }
+          // Visibility affects future limit checks only. Rerendering the
+          // entire document as each line scrolls into view does no work.
+          unit.appeared.add(start)
           observer.unobserve(item.target)
         }
-      if (changed) update()
     })
     body.current.querySelectorAll('[data-at],[data-plan]').forEach((el) => observer.observe(el))
     return () => observer.disconnect()
@@ -351,8 +360,13 @@ export function Reader({
     if (offer && (!suggestion || !s.adaptive)) suggest(undefined)
   }, [offer, suggestion, s.adaptive])
   const body = useRef<HTMLDivElement>(null)
-  const checking = useAutomaticChecks(s) && !embedded
-  const mixed = unit.getMatches(s, checking)
+  const engine = useAutomaticChecks(s, !embedded)
+  const mixed = unit.getMatches(s, !!engine, !embedded)
+  const minutes = useMemo(() => {
+    if (embedded) return 0
+    const length = story.lang === 'en' ? story.text.split(/\s+/).length : story.text.length
+    return Math.max(1, Math.ceil(length / 180))
+  }, [story.lang, story.text, !!embedded])
   const immersion = unit.immersion
   const plans = embedded ? [] : immersion.eligible(s, unit.rejected)
   const matches = immersion.apply(mixed, plans, unit.sections, unit.appeared, s.prefs.limit)
@@ -361,22 +375,20 @@ export function Reader({
   const eligible = matches.filter(
     (m) => unit.appeared.has(m.start) || !unit.sections.atLimit(m, s.prefs.limit),
   )
-  const checks = useChecks(
-    body,
-    unit,
-    s,
-    eligible.filter((m) => !m.full),
-    !!modal || !!study,
-    checking,
-  )
+  const checks = useChecks(body, unit, s, eligible, !!modal || !!study, engine)
   const busy = checks.busy
   const pending = (m: Match) => !m.full && checks.pending(m)
   const available = eligible.filter((m) => !pending(m))
   const allowed = new Set(eligible)
   useVisible(body, unit, available)
   const byId = new Map<string, Match>()
-  for (const m of available) if (!byId.has(m.entry.id)) byId.set(m.entry.id, m)
-  const list = [...byId.values()]
+  if (!embedded) for (const m of available) if (!byId.has(m.entry.id)) byId.set(m.entry.id, m)
+  const { count, more } = useWordPage(byId.size, doc)
+  const list: Match[] = []
+  for (const m of byId.values()) {
+    list.push(m)
+    if (list.length === count) break
+  }
   const hovering = useRef<number | undefined>(undefined)
   const leaving = useRef<number | undefined>(undefined)
   const previewLogged = useRef<Match | undefined>(undefined)
@@ -448,7 +460,7 @@ export function Reader({
     clear()
     leaving.current = undefined
   }
-  function preview(m: Match, e: React.PointerEvent<HTMLElement>) {
+  function preview(m: Match, el: HTMLButtonElement, e: React.PointerEvent<HTMLElement>) {
     if (
       playing ||
       e.buttons ||
@@ -458,7 +470,6 @@ export function Reader({
       live?.mode === 'strip'
     )
       return
-    const el = e.currentTarget
     if (live?.m === m) {
       enter()
       return
@@ -477,111 +488,60 @@ export function Reader({
     if (previewLogged.current !== m) explain(m)
     previewLogged.current = undefined
   }
-  const parts: ReactNode[] = []
-  const run = (start: number, end?: number) => {
-    story.text
-      .slice(start, end)
-      .split(/(\r?\n\r?\n)/)
-      .forEach((piece, i) => {
-        parts.push(
-          i % 2 ? (
-            <span className="paragraph-break" key={start + '-' + i}>
-              {piece}
-            </span>
-          ) : (
-            piece
-          ),
-        )
-      })
-  }
+  const runs: TextRun[] = []
+  const buttons = new Map<number, Match>()
   const chosen = new Set(matches.filter((m) => m.full).map((m) => m.start))
   const markers = immersion.frequency ? plans.filter((p) => !chosen.has(p.start)) : []
   let marker = 0
-  function originalRun(start: number, end = story.text.length) {
-    while (marker < markers.length && markers[marker].start <= end) {
-      const at = markers[marker++].start
-      if (at < start) continue
-      run(start, at)
-      parts.push(<span className="plan-marker" key={'m-' + at} data-plan={at} />)
-      start = at
-    }
-    run(start, end)
-  }
   let cursor = 0
+  function markPlans(to: number) {
+    while (marker < markers.length && markers[marker].start <= to) {
+      const at = markers[marker++].start
+      if (at >= cursor) runs.push({ kind: 'plan', start: at, end: at })
+    }
+  }
   for (const m of matches) {
     const { entry, start, end } = m
-    const original = story.text.slice(start, end)
-    originalRun(cursor, start)
-    const shown = allowed.has(m)
-    if (shown && pending(m)) {
-      parts.push(
-        <span key={'pending-' + start} data-check={start}>
-          {original}
-        </span>,
-      )
-      cursor = end
+    markPlans(start)
+    cursor = end
+    if (!allowed.has(m)) {
+      runs.push({ kind: 'original', start, end })
       continue
     }
+    if (pending(m)) {
+      runs.push({ kind: 'pending', start, end })
+      continue
+    }
+    buttons.set(start, m)
     const reverse = !m.full && unit.recall.has(start)
     const revealed = m.full ? immersion.revealed : unit.revealed
     const flipped = revealed.has(start) !== reverse
-    const content = flipped || reveal ? original : (m.full ?? entry.ja)
-    parts.push(
-      shown ? (
-        <button
-          className={
-            'word' +
-            (m.full ? ' sentence-word' : '') +
-            (flipped ? ' flipped' : '') +
-            (reverse && flipped ? ' recall' : '') +
-            (live?.m === m ? ' current' : '') +
-            (playing === m ? ' speaking' : '') +
-            (reveal ? ' revealed' : '')
-          }
-          key={rejectionKey(m)}
-          data-at={start}
-          data-source={original}
-          lang={flipped || reveal ? story.lang : 'ja'}
-          aria-expanded={live?.m === m}
-          onPointerEnter={(e) => {
-            if (!reverse || !flipped) preview(m, e)
-          }}
-          onPointerLeave={leave}
-          onClick={(e) => {
-            if (reveal || !window.getSelection()?.isCollapsed) return
-            if (live?.mode !== 'preview') previewLogged.current = undefined
-            clear()
-            unit.appeared.add(start)
-            if (revealed.has(start)) revealed.delete(start)
-            else revealed.add(start)
-            embedded?.onReveal?.(!flipped)
-            activate({ m, el: e.currentTarget, mode: 'strip' })
-          }}
-          onKeyDown={(e) => {
-            if (e.key === 'ArrowDown') {
-              e.preventDefault()
-              pin(m, e.currentTarget)
-            }
-            if (e.key === 'Tab' && !e.shiftKey && live?.m === m) {
-              const action = document.querySelector<HTMLButtonElement>(
-                '.popup .popup-actions .blue, .popup:not(.strip) button',
-              )
-              if (action) {
-                e.preventDefault()
-                action.focus()
-              }
-            }
-          }}
-        >
-          {content}
-        </button>
-      ) : (
-        <span key={start}>{original}</span>
-      ),
-    )
-    cursor = end
+    const current = live?.m === m
+    runs.push({
+      kind: 'word',
+      start,
+      end,
+      key: rejectionKey(m),
+      current,
+      replacement: flipped || reveal ? undefined : (m.full ?? entry.ja),
+      className:
+        'word' +
+        (m.full ? ' sentence-word' : '') +
+        (flipped ? ' flipped' : '') +
+        (reverse && flipped ? ' recall' : '') +
+        (current ? ' current' : '') +
+        (playing === m ? ' speaking' : '') +
+        (reveal ? ' revealed' : ''),
+    })
   }
-  originalRun(cursor)
+  markPlans(story.text.length)
+  // One set of handlers per passage. Resolve actions against the current
+  // matches even when a block's displayed text did not change.
+  function hit(target: EventTarget) {
+    if (!(target instanceof HTMLButtonElement) || target.dataset.at === undefined) return
+    const m = buttons.get(Number(target.dataset.at))
+    if (m) return { m, el: target }
+  }
   const trial =
     live &&
     plans.find(
@@ -706,6 +666,44 @@ export function Reader({
         ref={body}
         lang={story.lang === 'zh' ? 'zh-TW' : 'en'}
         style={{ fontSize: s.size }}
+        onPointerOver={(e) => {
+          const word = hit(e.target)
+          if (word && audible(word.m)) preview(word.m, word.el, e)
+        }}
+        onPointerOut={(e) => {
+          if (hit(e.target)) leave()
+        }}
+        onClick={(e) => {
+          const word = hit(e.target)
+          if (!word || reveal || !window.getSelection()?.isCollapsed) return
+          const { m, el } = word
+          if (live?.mode !== 'preview') previewLogged.current = undefined
+          clear()
+          unit.appeared.add(m.start)
+          const revealed = m.full ? immersion.revealed : unit.revealed
+          if (revealed.has(m.start)) revealed.delete(m.start)
+          else revealed.add(m.start)
+          const reverse = !m.full && unit.recall.has(m.start)
+          embedded?.onReveal?.(revealed.has(m.start) !== reverse)
+          activate({ m, el, mode: 'strip' })
+        }}
+        onKeyDown={(e) => {
+          const word = hit(e.target)
+          if (!word) return
+          if (e.key === 'ArrowDown') {
+            e.preventDefault()
+            pin(word.m, word.el)
+          }
+          if (e.key === 'Tab' && !e.shiftKey && live?.m === word.m) {
+            const action = document.querySelector<HTMLButtonElement>(
+              '.popup .popup-actions .blue, .popup:not(.strip) button',
+            )
+            if (action) {
+              e.preventDefault()
+              action.focus()
+            }
+          }
+        }}
         onCopy={(e) => {
           const text = selectedText(body.current!)
           if (text) {
@@ -715,7 +713,7 @@ export function Reader({
         }}
         tabIndex={-1}
       >
-        {parts}
+        {readingText(story.text, story.lang, runs)}
       </div>
       {enabled && !live && (
         <SelectionTools
@@ -750,10 +748,6 @@ export function Reader({
         {popup}
       </>
     )
-  const minutes = Math.max(
-    1,
-    Math.ceil((story.lang === 'en' ? story.text.split(/\s+/).length : story.text.length) / 180),
-  )
   const custom = story.id.startsWith('custom-')
   return (
     <main className="workspace">
@@ -999,7 +993,7 @@ export function Reader({
           <div className="side-head">
             <h2>
               <Languages size={21} />
-              In this text <span className="pill">{list.length}</span>
+              In this text <span className="pill">{byId.size}</span>
             </h2>
           </div>
           <div className="word-list">
@@ -1054,6 +1048,7 @@ export function Reader({
                 </div>
               ),
             )}
+            {more}
           </div>
         </section>
       </aside>

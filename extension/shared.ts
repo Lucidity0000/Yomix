@@ -1,13 +1,11 @@
 import type { SourceChoice } from '../src/language'
-import { initialState, normalizeState, type State, type Site, type Lang } from '../src/types'
+import { normalizeState, type State, type Site, type Lang } from '../src/types'
 
 export const key = 'yomu-v1'
 export function read(): Promise<State> {
   return chrome.storage.local
     .get(key)
-    .then((result) =>
-      normalizeState((result[key] as Partial<State> | undefined) ?? structuredClone(initialState)),
-    )
+    .then((result) => normalizeState(result[key] as Partial<State> | undefined))
 }
 // Capture the permission and learning context when an action is offered.
 // No source text, URL or page offsets travel with it.

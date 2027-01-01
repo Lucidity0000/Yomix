@@ -20,12 +20,11 @@ import { levels } from './types'
 import { change, extension, android, notify, useData } from './store'
 import { Density, Dialog, FontSize, Language, Limit, Switch, Theme } from './ui'
 import { WordCollection } from './Library'
-import { clearCache } from './engine'
 import { Sync } from './sync/Sync'
 import { Transfer } from './Transfer'
 import { DeviceCheck } from './DeviceCheck'
 import { Engines } from './ai/Engines'
-import { useEngine, engineName, clearResults } from './ai/service'
+import { useEngine, engineName, clearTranslationCache } from './ai/service'
 import { Brain } from 'lucide-react'
 import sources from '../lexicon/NOTICE.txt?raw'
 
@@ -456,17 +455,18 @@ export function Settings({
                 </Row>
                 <Row
                   title="Translation cache"
-                  info="Clear temporary translations and the dictionary index without losing learning records."
+                  info="Clear temporary translations, release the local model and reset dictionary lookups. Installed files and learning records stay on this device."
                 >
                   <button
                     className="outline"
-                    onClick={() => {
-                      clearCache()
-                      clearResults()
-                      void change(
+                    onClick={async () => {
+                      const changed = await change(
                         (old) => ({ overlayCacheRevision: (old.overlayCacheRevision ?? 0) + 1 }),
                         () => notify('Translation cache cleared'),
                       )
+                      // A successful revision also clears the other reader
+                      // windows. Local release still works when storage fails.
+                      if (!changed) clearTranslationCache()
                     }}
                   >
                     Clear translation cache

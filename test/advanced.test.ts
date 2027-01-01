@@ -4,12 +4,13 @@ import assert from 'node:assert/strict'
 import { initialState as state } from '../src/types'
 import { candidates, sample } from '../src/engine'
 import { contextFor, plamoPrompt, hyPrompt, align, endpointUrl } from '../src/ai/context'
-import { selectEngine, basic, translate, clearResults, tutor } from '../src/ai/service'
+import { selectEngine, basic, translate, clearResults, tutor, probeConnection } from '../src/ai/service'
 import {
   reviewLater,
   recallOpportunities,
   suggestion,
   parseLesson,
+  passageCorrections,
   rememberRejection,
   resetCorrections,
   paths,
@@ -34,6 +35,19 @@ test('clip the context, preserve the span and select the requested PLaMo form', 
   const anchored = plamoPrompt({ ...ctx, sentence: 'I made it in time for the train' })
   assert.match(anchored, /glossary/)
   assert.ok(!anchored.includes('間に合った'))
+})
+test('context windows keep whole Unicode characters and exact offsets around the source', () => {
+  const padding = '𠮷'.repeat(46) + ' '
+  const at = '🎫'.length + padding.length
+  const source = 'train'
+  const passage = '🎫' + padding + source + padding + '🚆'
+  const window = contextFor(passage, { ...m, start: at, end: at + source.length }, 'en', 'neutral')
+  assert.equal(window.sentence, (padding + source + padding).trim())
+  assert.equal(window.source, source)
+  for (const prompt of [plamoPrompt(window), hyPrompt(window)]) {
+    assert.doesNotMatch(prompt, /[\uD800-\uDFFF]/u)
+    assert.match(prompt, /𠮷/u)
+  }
 })
 test('only allow aligned grammar, polarity and sense within current user settings', () => {
   assert.equal(align(ctx, '間に合った。', prefs, {}), m.entry)
@@ -69,6 +83,33 @@ test('corrections stick to their original context for this session only', () => 
   assert.ok(candidates('We made it in time!', 'en', prefs, state).length)
   resetCorrections()
   assert.ok(candidates('I made it in time!', 'en', prefs, state).length)
+})
+test('passage decisions follow corrections, changed senses, eviction and reset', () => {
+  const check = passageCorrections(text, 'en')
+  const target = { ...m }
+  const other = { ...m, entry: { ...m.entry, id: 'other' } }
+  try {
+    assert.equal(check(target), false)
+    rememberRejection(text, m, 'en')
+    assert.equal(check(target), true)
+    assert.equal(passageCorrections(text, 'zh')(target), false)
+    rememberRejection(text + '!', other, 'zh')
+    target.entry = other.entry
+    assert.equal(check(target), false)
+    target.entry = m.entry
+    assert.equal(check(target), true)
+    for (let n = 0; n < 254; n++) rememberRejection('item ' + n, { ...m, start: 0, end: 4 }, 'en')
+    rememberRejection(text, m, 'en')
+    assert.equal(check(target), true, 'a duplicate must not evict a correction')
+    rememberRejection('one more item', { ...m, start: 0, end: 3 }, 'en')
+    assert.equal(check(target), false, 'the oldest context expired')
+    rememberRejection(text, m, 'en')
+    assert.equal(check(target), true)
+    resetCorrections()
+    assert.equal(check(target), false)
+  } finally {
+    resetCorrections()
+  }
 })
 test('readers choose adaptations without widening levels or editing records', () => {
   const s = { ...state, history }
@@ -162,6 +203,85 @@ test('a reading is served exactly from the dictionary even if a cloud tutor is a
     /まにあった/,
   )
   selectEngine(basic)
+})
+
+test('VoxNexus shares identical phrase requests across contexts, but separates languages and revalidates each sense', async (t) => {
+  const sent: { source: string; text: string }[] = []
+  t.mock.method(globalThis, 'fetch', async (_url: string, options: RequestInit) => {
+    sent.push(JSON.parse(String(options.body)))
+    return Response.json({ translation: '間に合った' })
+  })
+  t.after(() => selectEngine(basic))
+  selectEngine({ ...basic, mode: 'vox' })
+  const signal = new AbortController().signal
+  const other = { ...ctx, sentence: 'Different context', register: 'polite' as const }
+  const [first, second] = await Promise.all([translate(ctx, signal), translate(other, signal)])
+  assert.equal(first, second)
+  assert.equal(align(other, second, state.prefs, {}), undefined)
+  assert.equal(await translate({ ...ctx, sentence: 'Another paragraph' }, signal), first)
+  assert.deepEqual(sent, [{ source: ctx.lang === 'en' ? 'en' : 'zh-TW', text: ctx.source }])
+  await translate({ ...ctx, lang: ctx.lang === 'en' ? 'zh' : 'en' }, signal)
+  assert.equal(sent.length, 2)
+  clearResults()
+  await translate(ctx, signal)
+  assert.equal(sent.length, 3)
+})
+
+test('provider limits apply to actual streamed bytes, connector replies and error bodies', async (t) => {
+  const signal = new AbortController().signal
+  const tooMuch = new Uint8Array(128 * 1024 + 1)
+  let cancelled = 0
+  const body = () =>
+    new ReadableStream({
+      pull(controller) {
+        controller.enqueue(tooMuch)
+      },
+      cancel() {
+        cancelled++
+      },
+    })
+  const responses = [
+    new Response(body(), { headers: { 'Content-Length': '12' } }),
+    new Response(body(), { headers: { 'Content-Length': '8000000' } }),
+    new Response(body(), { status: 503 }),
+    new Response(body()),
+    Response.json({ translation: '駅'.repeat(600) }),
+    Response.json({ translation: '病院' }),
+  ]
+  t.mock.method(globalThis, 'fetch', async () => responses.shift())
+  t.after(() => selectEngine(basic))
+  selectEngine({ ...basic, mode: 'local', url: 'http://localhost:8080/v1' })
+  await assert.rejects(translate(ctx, signal), /too much data/)
+  await assert.rejects(translate(ctx, signal), /too much data/)
+  await assert.rejects(translate(ctx, signal), /HTTP 503/)
+  selectEngine({ ...basic, mode: 'vox' })
+  await assert.rejects(probeConnection(signal), /too much data/)
+  await assert.rejects(translate(ctx, signal), /Translation unavailable/)
+  assert.equal(cancelled, 4)
+  assert.equal(await probeConnection(signal), true)
+})
+
+test('a multibyte provider response works across chunk boundaries and cancelled questions stay cancelled', async (t) => {
+  const bytes = new TextEncoder().encode(
+    JSON.stringify({ choices: [{ message: { content: '間に合った' } }] }),
+  )
+  const response = new Response(
+    new ReadableStream({
+      start(controller) {
+        for (const b of bytes) controller.enqueue(Uint8Array.of(b))
+        controller.close()
+      },
+    }),
+  )
+  t.mock.method(globalThis, 'fetch', async () => response)
+  t.after(() => selectEngine(basic))
+  selectEngine({ ...basic, mode: 'cloud', url: 'https://example.invalid/v1' })
+  assert.equal(await translate(ctx, new AbortController().signal), '間に合った')
+  assert.equal(response.body?.locked, false)
+  await assert.rejects(
+    tutor(ctx, 'en', [{ role: 'user', content: 'What is the reading?' }], AbortSignal.abort()),
+    { name: 'AbortError' },
+  )
 })
 
 test('skip misleading noun matches, name fragments and weak readings', () => {

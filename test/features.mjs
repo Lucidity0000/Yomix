@@ -28,6 +28,23 @@ async function ocr(portable) {
   const p = await create(portable)
   await p.context().setOffline(true)
   await btn(p, 'New text').click()
+  await p.evaluate(() => {
+    const send = Worker.prototype.postMessage
+    window.ocrTransfers = []
+    Worker.prototype.postMessage = function (packet, ...args) {
+      if (packet?.action === 'loadLanguage')
+        this.addEventListener('message', ({ data }) => {
+          if (data.action === 'loadLanguage' && data.status === 'resolve')
+            window.ocrTransfers.push(['ack', data.data.length])
+        })
+      send.call(this, packet, ...args)
+      // Transferring leaves the original typed arrays detached.
+      if (packet?.action === 'loadLanguage')
+        window.ocrTransfers.push(['packs', ...packet.payload.langs.map(({ data }) => data.byteLength)])
+      if (packet?.action === 'initialize') window.ocrTransfers.push(['init', packet.payload.langs])
+      if (packet?.action === 'recognize') window.ocrTransfers.push(['image', packet.payload.image.byteLength])
+    }
+  })
   for (const [lang, phrase] of [
     ['en', 'The train arrived at the station.'],
     ['zh', '今天早上我搭火車去車站。'],
@@ -53,7 +70,14 @@ async function ocr(portable) {
     const result = await p.getByLabel('Recognized text').inputValue()
     console.log(portable ? 'portable' : 'web', 'OCR', lang, result)
     assert.ok(lang === 'en' ? result.includes('station') : result.includes('火車'))
+    assert.deepEqual(await p.evaluate(() => window.ocrTransfers.splice(0).sort()), [
+      ['ack', 0],
+      ['image', 0],
+      ['init', lang === 'en' ? 'eng' : 'chi_tra+eng'],
+      lang === 'en' ? ['packs', 0] : ['packs', 0, 0],
+    ])
     await btn(p, 'Insert text').click()
+    assert.equal(p.workers().length, 0)
     assert.ok((await p.locator('#article').inputValue()).includes(result))
   }
   await p.context().close()
@@ -82,6 +106,19 @@ async function practice() {
   const train = await p.evaluate(() => JSON.parse(localStorage.getItem('yomu-v1')).history.train)
   assert.ok(train.due > Date.now() && train.count === 2)
   await btn(p, 'Dictionary').click()
+  for (const [query, ja, kana, meaning] of [
+    ['悪くない', '悪くない', 'わるくない', 'Not bad, pretty good'],
+    ['気にしないで', '気にしないで', 'きにしないで', 'Don’t worry about it'],
+    ['食べた', '食べた', 'たべた', 'Ate'],
+    ['まにあわなかった', '間に合わなかった', 'まにあわなかった', 'Didn’t make it in time'],
+    ['間に合う', '間に合う', 'まにあう', 'To make it in time'],
+  ]) {
+    await p.getByLabel('Search words and phrases').fill(query)
+    const item = p.locator('.collection-row .item').first()
+    assert.equal(await item.locator('.jp-row b').innerText(), ja)
+    assert.equal(await item.locator('.jp-row span[lang="ja"]').innerText(), kana)
+    assert.equal(await item.locator(':scope > span').nth(1).innerText(), meaning)
+  }
   await p.locator('[aria-label="Search words and phrases"]').fill('ビョウイン')
   assert.match(await p.locator('.collection-row').first().innerText(), /病院/)
   await p.locator('.item').first().click()
@@ -104,11 +141,21 @@ async function practice() {
 async function chat() {
   const p = await create()
   const requests = []
+  let resume
+  const stalled = new Promise((resolve) => {
+    resume = resolve
+  })
   await p.route('https://fixture.invalid/v1/chat/completions', async (r) => {
     const req = r.request()
     const data = req.postDataJSON()
     requests.push(data)
     assert.equal(req.headers().authorization, 'Bearer ephemeral')
+    if (data.messages.at(-1).content === 'Cancel this example') {
+      await stalled
+      return r.abort().catch(() => {})
+    }
+    if (data.messages.at(-1).content === 'Retry this example' && requests.length === 5)
+      return r.fulfill({ status: 503, body: '{}', headers: { 'Access-Control-Allow-Origin': '*' } })
     const content = data.max_tokens === 36 ? '電車' : 'Example number ' + requests.length
     await r.fulfill({
       json: { choices: [{ message: { content } }] },
@@ -161,6 +208,37 @@ async function chat() {
     ),
   )
   await p.screenshot({ path: 'artifacts/tutor.png' })
+  const input = p.getByLabel('Ask tutor', { exact: true })
+  const send = btn(p, 'Send question')
+  const slow = p.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/chat/completions'))
+  await input.fill('Cancel this example')
+  await send.click()
+  await slow
+  await p.locator('.tutor').getByRole('button', { name: 'Cancel', exact: true }).click()
+  resume()
+  assert.equal(await input.inputValue(), 'Cancel this example')
+  assert.equal(await p.locator('.chat .user').count(), 3)
+  await input.fill('Retry this example')
+  await send.click()
+  await p.locator('.tutor [role=alert]').filter({ hasText: 'HTTP 503' }).waitFor()
+  assert.equal(await input.inputValue(), 'Retry this example')
+  await send.click()
+  await p.getByText('Example number 6').waitFor()
+  assert.equal(requests.length, 6)
+  assert.deepEqual(
+    requests[5].messages.map((m) => m.role),
+    ['system', 'user', 'assistant', 'user', 'assistant', 'user'],
+  )
+  assert.equal(requests[5].messages.filter((m) => m.content === 'Retry this example').length, 1)
+  assert.ok(!JSON.stringify(requests[5]).includes('Cancel this example'))
+  for (let i = 0; i < 18; i++) {
+    await input.fill('What is the reading?')
+    await send.click()
+  }
+  await p.getByText('Showing the last 20 exchanges.').waitFor()
+  assert.equal(await p.locator('.chat .user').count(), 20)
+  assert.equal(await p.locator('.chat .assistant').count(), 20)
+  assert.equal(requests.length, 6)
   await p.reload()
   await btn(p, 'Settings').click()
   await btn(p, 'Translation & tutor').click()

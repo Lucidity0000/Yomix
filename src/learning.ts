@@ -19,7 +19,7 @@ export function nextStep(id: string, s: Learning) {
   const prev = previous.get(id)
   return !!(prev && !s.history[id] && (s.easy[prev] || s.history[prev]))
 }
-function fingerprint(text: string) {
+export function fingerprint(text: string) {
   let a = 2166136261,
     b = 5381
   for (let i = 0; i < text.length; i++) {
@@ -29,7 +29,9 @@ function fingerprint(text: string) {
   return (a >>> 0).toString(36) + '-' + (b >>> 0).toString(36)
 }
 // Bound to this session. No stored posts, URLs, offsets or review penalties.
-const rejected = new Set<string>()
+const rejected = new Map<string, string>()
+const correctedIds = new Set<string>()
+let correctionRevision = 0
 function contextId(text: string, m: Match, lang: Lang) {
   const left = text
     .slice(Math.max(0, m.start - 72), m.start)
@@ -46,13 +48,44 @@ function contextId(text: string, m: Match, lang: Lang) {
   )
 }
 export function rememberRejection(text: string, m: Match, lang: Lang) {
-  if (rejected.size >= 256) rejected.delete(rejected.values().next().value!)
-  rejected.add(contextId(text, m, lang))
+  const key = contextId(text, m, lang)
+  if (rejected.has(key)) return
+  if (rejected.size >= 256) {
+    rejected.delete(rejected.keys().next().value!)
+    correctedIds.clear()
+    for (const id of rejected.values()) correctedIds.add(id)
+  }
+  rejected.set(key, m.entry.id)
+  correctedIds.add(m.entry.id)
+  correctionRevision++
 }
 export const wasRejected = (text: string, m: Match, lang: Lang) =>
-  rejected.size > 0 && rejected.has(contextId(text, m, lang))
+  correctedIds.has(m.entry.id) && rejected.has(contextId(text, m, lang))
 export function resetCorrections() {
   rejected.clear()
+  correctedIds.clear()
+  correctionRevision++
+}
+
+// The passage and its offsets are fixed. Avoid normalizing and hashing
+// every occurrence on each tap after the first correction of a session.
+export function passageCorrections(text: string, lang: Lang) {
+  let revision = -1
+  let checked: WeakMap<Match, { id: string; rejected: boolean }>
+  return (m: Match) => {
+    const id = m.entry.id
+    if (!correctedIds.has(id)) return false
+    if (revision !== correctionRevision) {
+      revision = correctionRevision
+      checked = new WeakMap()
+    }
+    // A verified alternative sense can replace the entry in place.
+    const result = checked.get(m)
+    if (result?.id === id) return result.rejected
+    const ignored = rejected.has(contextId(text, m, lang))
+    checked.set(m, { id, rejected: ignored })
+    return ignored
+  }
 }
 
 export function recallOpportunities(matches: Match[], s: State, seed: string, now = Date.now()) {

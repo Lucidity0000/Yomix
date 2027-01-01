@@ -3,29 +3,22 @@
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { strToU8, zipSync } from 'fflate'
 import { gzipSync } from 'node:zlib'
-const packed = [
-  'ocr/pdf.js',
-  'ocr/pdf.worker.js',
-  'ocr/read.js',
-  'ocr/eng.bin',
-  'ocr/chi_tra.bin',
-  'wasm/wllama.wasm',
-]
-  .map(
-    (path) =>
-      '<script type="application/octet-stream" id="pack-' +
-      path +
-      '">' +
-      gzipSync(readFileSync('dist/' + path)).toString('base64') +
-      '</script>',
-  )
+import { optionalFiles } from './reader-assets.mjs'
+
+const packed = optionalFiles
+  .map((path) => {
+    const file = readFileSync('dist/' + path)
+    // Tesseract consumes the original gzipped language packs directly.
+    const data = path.endsWith('.bin') ? file : gzipSync(file)
+    return `<script type="application/octet-stream" id="pack-${path}">${data.toString('base64')}</script>`
+  })
   .join('')
 
 const asset = (name, type) => 'data:' + type + ';base64,' + readFileSync('dist/' + name).toString('base64')
 const icon = asset('icon.svg', 'image/svg+xml')
 const cover = asset('kamakura.webp', 'image/webp')
 const index = readFileSync('dist/index.html', 'utf8')
-const standalone = index
+const shell = index
   .replace(/<link rel="manifest"[^>]*>/, '')
   .replace(/<link rel="stylesheet"[^>]+href="([^"]+)">/, (_, file) => {
     const css = readFileSync('dist/' + file, 'utf8').replace(
@@ -41,10 +34,11 @@ const standalone = index
     return '<script type="module">const yomuCover="' + cover + '";\n' + code + '</script>'
   })
   .replaceAll('./icon.svg', icon)
-  .replace('</head>', () => packed + '</head>')
+const standalone = shell.replace('</head>', () => packed + '</head>')
 if (standalone.includes('./assets/') || standalone.includes('./kamakura.webp'))
   throw new Error('External assets remain')
 mkdirSync('artifacts', { recursive: true })
+writeFileSync('artifacts/reader-shell.html', shell)
 writeFileSync('artifacts/Yomu.html', standalone)
 const guide = `Yomu for Windows
 

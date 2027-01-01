@@ -42,7 +42,7 @@ try {
           ? process.env.HY_MT3_FILE || 'artifacts/models/hy-mt3-q4.gguf'
           : process.env.MODEL_FILE || 'artifacts/models/qwen.gguf',
       )
-    await row.getByText('Use model').click({ timeout: 120000 })
+    await row.getByText('Use model').click({ timeout: hy ? 300000 : 120000 })
   }
   await btn('Data & privacy').click()
   const stored = await p.evaluate(() => localStorage.getItem('yomu-v1'))
@@ -70,7 +70,7 @@ try {
       .getByText('Check complete')
       .or(dialog.getByRole('alert'))
       .first()
-      .waitFor({ timeout: model ? 1800000 : 40000 })
+      .waitFor({ timeout: model ? (full ? 3600000 : 1800000) : 40000 })
     if (await dialog.getByRole('alert').count()) throw Error(await dialog.getByRole('alert').innerText())
     await p.screenshot({ path: 'artifacts/device-check-' + mode + '.png' })
     assert.equal(await dialog.evaluate((e) => e.scrollWidth <= e.clientWidth), true)

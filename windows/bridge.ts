@@ -11,13 +11,16 @@ import {
   type Register,
   type Lang,
 } from '../src/types'
-import { contrast } from '../src/extras'
 import { resolveLanguage } from '../src/language'
 import { saveForm } from '../src/phrasebook'
 import { readSpeed, setSpeed, speak, stopSpeech } from '../src/speech'
-import { sample, lookup, rejectionKey } from '../src/engine'
 import { recallOpportunities, rememberRejection, resetCorrections, wasRejected } from '../src/learning'
-import { OverlayChecks, overlayModel, type OverlayRunner } from '../src/ai/overlay'
+import type { OverlayRunner } from '../src/ai/overlay'
+import type * as DesktopTools from '../src/desktop'
+
+const tools = (window as Window & { yomuDesktopTools?: typeof DesktopTools }).yomuDesktopTools
+if (!tools) throw new Error('Missing packaged reader')
+const { contrast, sample, lookup, rejectionKey, wishlistKey, OverlayChecks, overlayModel } = tools
 
 type Request = {
   type: 'analyze' | 'action' | 'selection' | 'discard' | 'shown' | 'viewport' | 'placeable' | 'silence'
@@ -116,6 +119,7 @@ function silence() {
   stopSpeech()
 }
 function stop(clear = false) {
+  endScan()
   silence()
   proposals.clear()
   scopes.clear()
@@ -124,16 +128,41 @@ function stop(clear = false) {
 }
 function viewport(q: Request) {
   if (q.page === undefined || !Number.isSafeInteger(q.page) || q.page < page) return
+  endScan()
   if (q.page !== page) stop()
   proposals.clear()
   page = q.page
   units = new Set(q.units)
+  trimSessions()
   retain()
 }
 const store = 'yomu-v1'
 let lifecycle = ''
-function read(): State {
-  const s = normalizeState(JSON.parse(localStorage.getItem(store) || 'null'))
+// WPF asks about each visible paragraph separately. Recheck storage before
+// each one, but parse a large history only once per unchanged viewport.
+// Actions and placement checks always read a fresh, independent state.
+let scan: { raw: string | null; state: State; remaining: number; timer: number } | undefined
+function endScan() {
+  clearTimeout(scan?.timer)
+  scan = undefined
+}
+function scanSettings() {
+  if (units.size <= 1) return read()
+  const raw = localStorage.getItem(store)
+  if (!scan || raw !== scan.raw) {
+    endScan()
+    const state = read(raw)
+    // Native scans expire after 1.2 seconds, including abandoned scans.
+    scan = { raw, state, remaining: units.size, timer: window.setTimeout(endScan, 1200) }
+  }
+  const state = scan.state
+  if (--scan.remaining <= 0) endScan()
+  return state
+}
+function read(raw = localStorage.getItem(store)): State {
+  const value = JSON.parse(raw ?? 'null')
+  if (value != null && (typeof value !== 'object' || Array.isArray(value))) throw new SyntaxError()
+  const s = normalizeState(value)
   const lifecycleKey = JSON.stringify([
     s.eraseRevision,
     s.overlayCacheRevision,
@@ -154,6 +183,19 @@ function read(): State {
   return s
 }
 const sessions = new Map<string, Session>()
+// A UI Automation session can visit thousands of distinct paragraphs.
+// Keep recent progress, and never invalidate an action on the live viewport.
+function trimSessions() {
+  if (sessions.size <= 512) return
+  for (const id of sessions.keys()) {
+    if (units.has(id)) continue
+    sessions.delete(id)
+    proposals.delete(id)
+    scopes.delete(id)
+    if (undo?.unit === id) undo = undefined
+    if (sessions.size <= 512) break
+  }
+}
 let undo: { unit: string; key: string; date: number; sentences: number[]; keys: string[] } | undefined
 let signature = ''
 let epoch: number | undefined
@@ -162,7 +204,7 @@ function config(s: State) {
     s.autoLanguage,
     s.language,
     s.prefs,
-    s.wishlist,
+    wishlistKey(s.wishlist),
     s.reverse,
     s.explainLang,
     s.theme,
@@ -232,7 +274,9 @@ function analyze(q: Request, s: State) {
     lookedUp: new Set(),
     originals: new Set(),
   }
+  sessions.delete(q.unit)
   sessions.set(q.unit, u)
+  trimSessions()
   u.analysis = q.request
   u.eligible.clear()
   u.displayed.clear()
@@ -264,7 +308,7 @@ function analyze(q: Request, s: State) {
     prefs.density,
     prefs.register,
     prefs.topics,
-    s.wishlist,
+    wishlistKey(s.wishlist),
     s.reverse,
     q.battery,
   ])
@@ -480,10 +524,12 @@ desktop.addEventListener('message', async ({ data: q }) => {
       return
     }
     if (q.type === 'shown') {
+      endScan()
       acknowledge(q)
       return
     }
     if (q.type === 'discard') {
+      endScan()
       silence()
       if (q.revoked) {
         const expired = (unit: string) => q.revoked!.some((prefix) => unit.startsWith(prefix))
@@ -509,13 +555,13 @@ desktop.addEventListener('message', async ({ data: q }) => {
     }
     const result =
       q.type === 'analyze'
-        ? analyze(q, read())
+        ? analyze(q, scanSettings())
         : q.type === 'placeable'
           ? placeable(q, read())
           : await action(q)
     desktop.postMessage({ type: 'response', request: q.request, ...result })
-    status()
   } catch {
+    status()
     desktop.postMessage({ type: 'response', request: q.request, error: 'Could not save changes. Try again.' })
   }
 })
@@ -524,4 +570,9 @@ window.addEventListener('storage', (e) => {
   if (e.key === null || e.key === store) status()
 })
 window.addEventListener('pagehide', () => stop(true))
-setInterval(status, 400)
+// Native storage events cover other documents. The reader also signals a
+// successful same-document write, including a pause or a change of model.
+window.addEventListener('yomu-settings-changed', status)
+window.addEventListener('pageshow', status)
+window.addEventListener('focus', status)
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', status)

@@ -7,18 +7,10 @@ import { readSpeed, setSpeed } from '../src/speech'
 import { OverlayChecks, overlayModel } from '../src/ai/overlay'
 import { runOverlay } from '../src/ai/local'
 import { release } from '../src/ai/models'
-import { sample, rejectionKey, lookup, validLimit } from '../src/engine'
+import { sample, rejectionKey, lookup, validLimit, wishlistKey, clearCache } from '../src/engine'
 import { topics } from '../src/dictionary'
 import { recallOpportunities, rememberRejection, resetCorrections, wasRejected } from '../src/learning'
-import {
-  initialState,
-  normalizeState,
-  levels,
-  type State,
-  type Match,
-  type Preferences,
-  type Lang,
-} from '../src/types'
+import { normalizeState, levels, type State, type Match, type Preferences, type Lang } from '../src/types'
 
 type Counter = { seen: Set<string>; explained: Map<string, Set<string>> }
 type Row = {
@@ -27,7 +19,7 @@ type Row = {
   visible: Set<string>
   flipped: Set<string>
   plan: string
-  group?: string
+  paragraphs?: Map<number, Counter>
 }
 type RecordRef = {
   row: Row
@@ -68,10 +60,21 @@ type Request = {
   visible?: number[]
 }
 
-// Long-lived row state stores fingerprints, dictionary references, offsets and
-// learning metadata. The local worker receives only a short-lived sentence.
+// The service can outlive many different articles. Keep recent revisions
+// across rescans and app switches, without retaining every row ever visited.
+// Eviction never changes the persistent vocabulary or lookup history.
+const recentLimit = 512
+function remember<T>(entries: Map<string, T>, id: string, value: T) {
+  entries.delete(id)
+  entries.set(id, value)
+  if (entries.size > recentLimit) entries.delete(entries.keys().next().value!)
+  return value
+}
+function newCounter(): Counter {
+  return { seen: new Set(), explained: new Map() }
+}
 const rows = new Map<string, Row>()
-const counters = new Map<string, Counter>()
+const groups = new Map<string, Counter>()
 const sections = new Map<string, string>()
 let current: RecordRef[] = []
 let activeApp = ''
@@ -99,15 +102,16 @@ let plannedState: string | undefined
 function saved(raw: string | null) {
   const value = JSON.parse(raw ?? 'null')
   if (value != null && (typeof value !== 'object' || Array.isArray(value))) throw new SyntaxError()
-  return normalizeState({ ...structuredClone(initialState), ...value })
+  return normalizeState(value)
 }
 let eraseRevision: number | undefined
 
 function clearSession() {
   cancel(true)
+  clearCache()
   current = []
   rows.clear()
-  counters.clear()
+  groups.clear()
   sections.clear()
   resetCorrections()
   undo = undefined
@@ -121,6 +125,7 @@ window.addEventListener('storage', (e) => {
     else {
       try {
         const state = normalizeState(JSON.parse(e.newValue))
+        if (cacheRevision !== (state.overlayCacheRevision ?? 0)) clearCache()
         if (eraseRevision !== undefined && eraseRevision !== (state.eraseRevision ?? 0)) clearSession()
         else cancel(true)
         eraseRevision = state.eraseRevision ?? 0
@@ -143,7 +148,7 @@ function fingerprint(text: string) {
   return [text.length, a >>> 0, b >>> 0].join('-')
 }
 
-function language(choice?: string) {
+function language(choice?: string): Lang | undefined {
   if (choice === 'English') return 'en'
   if (choice === 'Traditional Chinese') return 'zh'
 }
@@ -182,7 +187,7 @@ function preferences(s: State, app: string, profile: Request['profile'] = {}) {
     const selected = profile.topics.split(',')
     p.topics = topics.filter((topic) => selected.includes(topic))
   }
-  return { p, override, explain }
+  return { p, override, explain } as const
 }
 function count(counter: Counter) {
   return Array.from(counter.explained.values()).filter((set) => set.size).length
@@ -202,7 +207,10 @@ function run(r: Request) {
     if (eraseRevision !== undefined && eraseRevision !== (s.eraseRevision ?? 0)) clearSession()
     eraseRevision = s.eraseRevision ?? 0
     if (cacheRevision !== (s.overlayCacheRevision ?? 0)) {
-      if (cacheRevision !== undefined) cancel(true)
+      if (cacheRevision !== undefined) {
+        clearCache()
+        cancel(true)
+      }
       cacheRevision = s.overlayCacheRevision ?? 0
     }
     const profile = s.sites['android:' + r.app]
@@ -249,7 +257,7 @@ function run(r: Request) {
         p.topics,
         p.register,
         s.reverse,
-        s.wishlist,
+        wishlistKey(s.wishlist),
         r.auto,
         battery,
       ])
@@ -265,7 +273,8 @@ function run(r: Request) {
         // A heading can slide out of the accessibility tree while its content
         // remains visible. Retain that association until a new section is supplied.
         const group = source.unit ? r.app + '/group/' + fingerprint(source.unit) : sections.get(address)
-        if (group && source.unit?.startsWith('heading/')) sections.set(address, group)
+        if (group && (!source.unit || source.unit.startsWith('heading/'))) remember(sections, address, group)
+        else if (source.unit) sections.delete(address)
         const identity = address + '/' + (group ?? '')
         // Also disambiguate providers that repeat a source identifier within one screen.
         const ordinal = occurrences.get(identity) ?? 0
@@ -279,10 +288,9 @@ function run(r: Request) {
             visible: new Set(),
             flipped: new Set(),
             plan: '',
-            group,
           }
-          rows.set(id, row)
         }
+        remember(rows, id, row)
         if (row.plan !== sig) {
           row.candidates = sample(source.text, lang, p, s, { seed: id, automatic: r.auto, battery })
           row.plan = sig
@@ -292,9 +300,10 @@ function run(r: Request) {
             for (const m of row.candidates) if (recall.has(m.start)) row.flipped.add(rejectionKey(m))
           }
         }
-        const breaks = row.group
-          ? []
-          : Array.from(source.text.matchAll(/\r?\n[ \t]*\r?\n+/g), (m) => m.index!)
+        // A post's rows share one counter. Standalone paragraphs live and
+        // expire with their row, including posts split by blank lines.
+        const shared = group && remember(groups, group, groups.get(group) ?? newCounter())
+        const breaks = group ? [] : Array.from(source.text.matchAll(/\r?\n[ \t]*\r?\n+/g), (m) => m.index!)
         let paragraph = 0
         for (const match of row.candidates) {
           const k = rejectionKey(match)
@@ -302,11 +311,11 @@ function run(r: Request) {
           if (s.easy[e.id]) row.hidden.add(k)
           if (wasRejected(source.text, match, lang) || row.hidden.has(k)) continue
           while (paragraph < breaks.length && breaks[paragraph] < match.start) paragraph++
-          const unit = row.group ?? id + '/p' + paragraph
-          let counter = counters.get(unit)
+          let counter = shared || row.paragraphs?.get(paragraph)
           if (!counter) {
-            counter = { seen: new Set(), explained: new Map() }
-            counters.set(unit, counter)
+            counter = newCounter()
+            row.paragraphs ??= new Map()
+            row.paragraphs.set(paragraph, counter)
           }
           if (p.limit !== null && count(counter) >= p.limit && !row.visible.has(k)) continue
           if (model) {

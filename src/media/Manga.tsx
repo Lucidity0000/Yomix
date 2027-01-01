@@ -14,30 +14,42 @@ type Bubble = { id: number; box: Box; text: string }
 
 export function Manga(props: ViewProps) {
   const [file, choose] = useState<File>()
-  const [image, set] = useState<{ file: File; bitmap: ImageBitmap; boxes: Box[] }>()
+  const [image, set] = useState<{ file: File; artwork: HTMLCanvasElement; boxes: Box[] }>()
   const [error, fail] = useState('')
   useEffect(() => {
     if (!file) return
-    let closed = false,
-      bitmap: ImageBitmap | undefined
+    let closed = false
+    let artwork: HTMLCanvasElement | undefined
     async function load(file: File) {
+      let bitmap: ImageBitmap | undefined
       try {
         if (file.size > 24 * 1024 * 1024 || !/^(image\/(png|jpeg|bmp|webp))?$/.test(file.type))
           throw new Error()
         bitmap = await createImageBitmap(file)
-        if (closed || bitmap.width * bitmap.height > 32_000_000) {
-          throw new Error()
-        }
-        set({ file, bitmap, boxes: detect(bitmap) })
+        if (closed) return
+        if (bitmap.width * bitmap.height > 32_000_000) throw new Error()
+        const boxes = detect(bitmap)
+        // Keep a single full-resolution surface for both display and OCR.
+        // Transfer the pixels directly when supported, otherwise draw once.
+        artwork = document.createElement('canvas')
+        artwork.setAttribute('aria-label', 'Original manga page')
+        artwork.width = bitmap.width
+        artwork.height = bitmap.height
+        const renderer = artwork.getContext('bitmaprenderer')
+        if (renderer) renderer.transferFromImageBitmap(bitmap)
+        else artwork.getContext('2d')!.drawImage(bitmap, 0, 0)
+        set({ file, artwork, boxes })
       } catch {
-        bitmap?.close()
+        if (artwork) artwork.width = 0
         if (!closed) fail('Choose a readable PNG, JPEG, WebP or BMP under 24 MB and 32 megapixels.')
+      } finally {
+        bitmap?.close()
       }
     }
     void load(file)
     return () => {
       closed = true
-      bitmap?.close()
+      if (artwork) artwork.width = 0
     }
   }, [file])
   const open = (
@@ -70,7 +82,7 @@ export function Manga(props: ViewProps) {
       {error ? (
         <p role="alert">{error}</p>
       ) : image?.file === file ? (
-        <Board {...props} bitmap={image.bitmap} boxes={image.boxes} />
+        <Board {...props} artwork={image.artwork} boxes={image.boxes} />
       ) : (
         <p role="status">Finding speech bubbles…</p>
       )}
@@ -79,13 +91,13 @@ export function Manga(props: ViewProps) {
 }
 
 function Board({
-  bitmap,
+  artwork,
   boxes,
   lang,
   autoLanguage,
   onLanguage,
   reveal,
-}: ViewProps & { bitmap: ImageBitmap; boxes: Box[] }) {
+}: ViewProps & { artwork: HTMLCanvasElement; boxes: Box[] }) {
   const [bubbles, set] = useState<Bubble[]>(() => boxes.map((box, i) => ({ id: i + 1, box, text: '' })))
   const [selected, select] = useState<number | undefined>(bubbles[0]?.id)
   const [zoom, scale] = useState(1)
@@ -95,23 +107,25 @@ function Board({
   const [linked, link] = useState<Set<number>>(new Set())
   const next = useRef(boxes.length + 1)
   const start = useRef<{ x: number; y: number } | undefined>(undefined)
-  const stage = useRef<HTMLCanvasElement>(null)
+  const stage = useRef<HTMLDivElement>(null)
   const session = useMemo(() => new ReadingSession(), [])
   const current = bubbles.find((b) => b.id === selected)
   const index = bubbles.findIndex((b) => b.id === selected)
   const unitFor = (b: Bubble) =>
     session.run(b.text, resolveLanguage(b.text, { language: lang, autoLanguage }), 'bubble-' + b.id, 'manga')
   const linkedUnit = current && linked.has(current.id) && current.text ? unitFor(current) : undefined
+  // Rotate the displayed surface while keeping crop coordinates in the
+  // original image. Rotating or zooming never allocates a second canvas.
+  const ratio = artwork.width / artwork.height
+  const sideways = rotation % 2 === 1
   useLayoutEffect(() => {
-    const c = stage.current!
-    const { width, height } = bitmap
-    c.width = rotation % 2 ? height : width
-    c.height = rotation % 2 ? width : height
-    const ctx = c.getContext('2d')!
-    ctx.translate(c.width / 2, c.height / 2)
-    ctx.rotate((rotation * Math.PI) / 2)
-    ctx.drawImage(bitmap, -width / 2, -height / 2)
-  }, [rotation, bitmap])
+    stage.current!.append(artwork)
+    return () => artwork.remove()
+  }, [artwork])
+  useLayoutEffect(() => {
+    artwork.style.width = (sideways ? ratio * 100 : 100) + '%'
+    artwork.style.transform = `translate(-50%, -50%) rotate(${rotation * 90}deg)`
+  }, [artwork, ratio, rotation, sideways])
   function point(e: PointerEvent) {
     const rect = e.currentTarget.getBoundingClientRect()
     const clip = (n: number) => Math.min(1, Math.max(0, n))
@@ -175,7 +189,11 @@ function Board({
       <div className="manga-layout">
         <div className="manga-scroll" tabIndex={0} aria-label="Manga artwork">
           <div className="manga-image" style={{ width: zoom * 100 + '%' }}>
-            <canvas ref={stage} aria-label="Original manga page" />
+            <div
+              ref={stage}
+              className="manga-artwork"
+              style={{ aspectRatio: sideways ? 1 / ratio : ratio }}
+            />
             {bubbles.map((b, i) => (
               <Layer
                 key={b.id}
@@ -261,6 +279,7 @@ function Board({
                     className="icon"
                     aria-label="Remove bubble"
                     onClick={() => {
+                      session.forgetRun('bubble-' + current.id)
                       const rest = bubbles.filter((b) => b !== current)
                       set(rest)
                       select(rest[0]?.id)
@@ -282,7 +301,7 @@ function Board({
               )}
               <Editor
                 key={current.id}
-                bitmap={bitmap}
+                artwork={artwork}
                 bubble={current}
                 lang={lang}
                 autoLanguage={autoLanguage}
@@ -300,14 +319,14 @@ function Board({
 }
 
 function Editor({
-  bitmap,
+  artwork,
   bubble,
   lang,
   autoLanguage,
   onLanguage,
   save,
 }: Pick<ViewProps, 'lang' | 'autoLanguage' | 'onLanguage'> & {
-  bitmap: ImageBitmap
+  artwork: HTMLCanvasElement
   bubble: Bubble
   save: (patch: Partial<Bubble>) => void
 }) {
@@ -370,7 +389,7 @@ function Editor({
           className="outline"
           onClick={() => {
             edit(undefined)
-            void scan(() => crop(bitmap, bubble.box, verticalMode))
+            void scan(() => crop(artwork, bubble.box, verticalMode))
           }}
         >
           <ScanText size={17} />

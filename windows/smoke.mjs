@@ -1,48 +1,35 @@
 // Runs the packaged desktop page in a clean browser context with WebView2's
 // message channel replaced by an in-memory fixture. No native UIA claims.
 import { chromium } from 'playwright'
-import { readFileSync, existsSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import assert from 'node:assert/strict'
-import { verifyAssets, verifyJobs, verifyQwen } from './checks.mjs'
+import { openDesktop, verifyJobs, verifyQwen } from './checks.mjs'
 
-verifyAssets()
 const browser = await chromium.launch({
   executablePath:
     process.env.CHROMIUM_PATH ?? (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined),
 })
-const origin = 'https://yomu.local/'
 const errors = []
 try {
   const page = await browser.newPage({ offline: true, serviceWorkers: 'block' })
   page.setDefaultTimeout(5000)
+  page.setDefaultNavigationTimeout(20000)
   page.on('pageerror', (e) => errors.push(e.message))
   page.on('console', (e) => {
     if (e.type() === 'error') errors.push(e.text())
   })
-  await page.addInitScript(() => {
-    const channel = new EventTarget()
-    window.requests = []
-    channel.postMessage = (data) => window.requests.push(data)
-    Object.assign(window.chrome, { webview: channel })
-    window.deliver = (data) => channel.dispatchEvent(new MessageEvent('message', { data }))
-  })
-  await page.route('**/*', (route) => {
-    const address = route.request().url()
-    const file = address.slice(origin.length)
-    if (!address.startsWith(origin) || !['index.html', 'bridge.js'].includes(file)) {
-      errors.push(address)
-      return route.abort()
-    }
-    return route.fulfill({
-      contentType: file.endsWith('.html') ? 'text/html;charset=utf-8' : 'text/javascript;charset=utf-8',
-      body: readFileSync('artifacts/windows/reader/' + file),
-    })
-  })
-  await page.goto(origin + 'index.html')
-  await page.waitForFunction(() => window.requests.some((q) => q.type === 'status' && !q.paused))
+  const requested = await openDesktop(page, errors)
   const button = (name) => page.getByRole('button', { name, exact: true })
   await button('Settings').click()
   await button('Apps & sites').click()
+  const pause = page.getByRole('switch', { name: 'Pause everywhere' })
+  for (const paused of [true, false]) {
+    await pause.click()
+    await page.waitForFunction(
+      (value) => window.requests.filter((r) => r.type === 'status').at(-1).paused === value,
+      paused,
+    )
+  }
   await button('Manage apps').click()
   assert.ok(await page.evaluate(() => window.requests.some((q) => q.type === 'configure')))
   await page.evaluate(() =>
@@ -238,7 +225,9 @@ try {
   await change({ paused: false })
   assert((await words()).length > 0)
   assert.ok(!JSON.stringify(await state()).includes('My friend took'))
+  assert.deepEqual(requested, new Set(['index.html', 'bridge.js']))
   await verifyQwen(page, ask, button)
+  if (process.env.YOMU_QWEN_FILE) assert.ok(requested.has('wasm/wllama.wasm'))
   await verifyJobs(page, ask, change, acknowledge)
   assert.deepEqual(errors, [])
   console.log(

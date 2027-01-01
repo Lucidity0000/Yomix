@@ -51,19 +51,36 @@ export function protectedPage() {
   return document.designMode === 'on' || document.hidden || !!document.querySelector(protectedField)
 }
 
+// Match the entire run first. Never exempt four digits embedded in a longer
+// account number or a spaced/dashed code just because they resemble a year.
+const yearPrefix =
+  /\b(?:in|during|since|until|before|after|from|through|by|year|January|February|March|April|May|June|July|August|September|October|November|December)[ \t]+$/i
+const codeContext =
+  /\b(?:OTP|PIN|CVV|2FA|MFA|passcode|password|code|sign[ -]?in|log[ -]?in|verification|authentication)\b|密碼|認證碼|安全碼|登入/i
 export function restricted(text: string) {
-  return /(?:\d[ -]?){4,}|(?:one.time|verification|authentication|security|login) code|驗證碼|信用卡|網路銀行/i.test(
-    text,
-  )
+  if (/(?:one.time|verification|authentication|security|login) code|驗證碼|信用卡|網路銀行/i.test(text))
+    return true
+  let year = false
+  for (const match of text.matchAll(/\d(?:[ -]?\d){3,}/g)) {
+    if (!/^(?:18|19|20)\d{2}$/.test(match[0])) return true
+    const before = text.slice(Math.max(0, match.index - 32), match.index)
+    const after = text.slice(match.index + 4)
+    const chineseYear = !/[a-z0-9_]$/i.test(before) && /^[ \t]*年/.test(after)
+    const englishYear = yearPrefix.test(before) && !/^[a-z0-9_]/i.test(after)
+    if (!chineseYear && !englishYear) return true
+    year = true
+  }
+  return year && codeContext.test(text)
 }
 
-export function selectedText() {
+export function selectedText(): { text: string } | { error: string } {
+  const unavailable = { error: 'Select visible page text outside forms and private areas first.' }
   const selection = document.getSelection()
-  if (!selection?.rangeCount || selection.isCollapsed) return ''
+  if (!selection?.rangeCount || selection.isCollapsed) return unavailable
   const range = selection.getRangeAt(0)
   const node = range.commonAncestorContainer
   const parent = node instanceof Element ? node : node.parentElement
-  if (!parent || parent.closest(skip) || parent.getRootNode() !== document) return ''
+  if (!parent || parent.closest(skip) || parent.getRootNode() !== document) return unavailable
   // Check visibility before retrieving any content, including selections made
   // programmatically and fields nested between two eligible paragraphs.
   function readable(element: Element) {
@@ -73,15 +90,19 @@ export function selectedText() {
       getComputedStyle(element).getPropertyValue('-webkit-text-security') === 'none'
     )
   }
-  if (!readable(parent)) return ''
+  if (!readable(parent)) return unavailable
   const fields = document.createTreeWalker(parent, NodeFilter.SHOW_ELEMENT, {
     acceptNode: (field) =>
       range.intersectsNode(field) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT,
   })
   for (let field = fields.nextNode(); field instanceof Element; field = fields.nextNode())
-    if (field.matches(skip) || !readable(field)) return ''
+    if (field.matches(skip) || !readable(field)) return unavailable
   const value = selection.toString()
-  return value.length <= 30000 && !restricted(value) ? value : ''
+  if (value.length > 30000) return { error: 'Select up to 30,000 characters at a time.' }
+  if (!value.trim()) return unavailable
+  if (restricted(value))
+    return { error: 'Skipped for privacy. Select a passage without possible codes or private numbers.' }
+  return { text: value }
 }
 
 function inView(rect: DOMRect) {

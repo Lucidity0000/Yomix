@@ -1,10 +1,19 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { initialState, type Learning } from '../src/types'
-import { empty, snapshot, pendingCount, type Pair, type Decisions } from '../src/sync/model'
+import {
+  empty,
+  snapshot,
+  pendingCount,
+  startingRecords,
+  checkedRecords,
+  type Pair,
+  type Decisions,
+} from '../src/sync/model'
 import { enroll, pairing, startPair, synchronize, validPair, type Post } from '../src/sync/client'
 import { lookup } from '../src/lookup'
-import { encodeBackup } from '../src/vocabularyTransfer'
+import { decodeBackup, encodeBackup, mergeBackup, importForDevice } from '../src/vocabularyTransfer'
+import { saveForm, unsave } from '../src/phrasebook'
 
 const relayModule = '../scripts/sync-relay.mjs'
 const { createRelay } = await import(relayModule)
@@ -427,6 +436,18 @@ test('Invalid stored pairing fields and quarantined records block every sync req
     { relay: 'http://relay.example.org' },
     { base: { history: null } },
     { initial: { unknown: {} } },
+    { importedHistory: null },
+    { importedHistory: { unknown: [] } },
+    {
+      importedHistory: {
+        train: [
+          [
+            [2, 1, 0],
+            [1, 1, 0],
+          ],
+        ],
+      },
+    },
     { pending: null },
     { revision: -1 },
     { revision: 7, base: undefined },
@@ -499,4 +520,135 @@ test('An older relay snapshot is rejected even after a failed first upload', asy
   )
   await b.sync()
   assert.equal(b.data.history[key].count, 2)
+})
+
+test('Removing a bookmark conflicts with new memberships or forms in either sync order', async (t) => {
+  const { post } = fixture(t)
+  for (const first of ['remove', 'edit']) {
+    for (const keep of [false, true]) {
+      const original = learning()
+      original.collections!.daily = { name: 'Daily', ids: [] }
+      const [a, b] = await pairDevices(post, original, structuredClone(original))
+      await a.sync()
+      await b.sync()
+      Object.assign(a.data, unsave(a.data, key))
+      // Only the membership changes, followed by a new form while the
+      // question is visible. The old answer cannot resolve the new edit.
+      Object.assign(b.data, saveForm(b.data, { id: key, ja: mark.ja }, 'daily'))
+      const [writer, reader] = first === 'remove' ? [a, b] : [b, a]
+      assert.deepEqual(await writer.sync(), [])
+      const [stale] = await reader.sync()
+      assert.match(stale.local + stale.remote, /Daily/)
+      Object.assign(b.data, saveForm(b.data, { id: key, ja: '間に合う' }))
+      if (writer === b) await b.sync()
+      const [fresh] = await reader.sync(post, { [stale.key]: 'remote' })
+      assert.notEqual(fresh.key, stale.key)
+      assert.match(fresh.local + fresh.remote, /間に合う/)
+      const choice = keep === (reader === b) ? 'local' : 'remote'
+      assert.deepEqual(await reader.sync(post, { [fresh.key]: choice }), [])
+      assert.deepEqual(await writer.sync(), [])
+      assert.deepEqual(a.data, b.data)
+      assert.deepEqual(a.data.forms?.[key], keep ? [mark.ja, '間に合う'] : undefined)
+      for (const group of Object.values(a.data.collections!)) assert.deepEqual(group.ids, keep ? [key] : [])
+    }
+  }
+})
+
+test('A form-only edit and disjoint form removals cannot silently lose all saved forms', async (t) => {
+  const { post } = fixture(t)
+  const [a, b] = await pairDevices(post, learning(), learning())
+  await a.sync()
+  await b.sync()
+  Object.assign(a.data, unsave(a.data, key))
+  Object.assign(b.data, saveForm(b.data, { id: key, ja: '間に合う' }))
+  await a.sync()
+  const [conflict] = await b.sync()
+  assert.equal(conflict.remote, 'Remove')
+  await b.sync(post, { [conflict.key]: 'local' })
+  await a.sync()
+  assert.deepEqual(a.data.forms?.[key], [mark.ja, '間に合う'])
+  assert.deepEqual(a.data.collections!.trip.ids, [key])
+  a.data.forms![key] = [mark.ja]
+  b.data.forms![key] = ['間に合う']
+  await a.sync()
+  const [forms] = await b.sync()
+  await b.sync(post, { [forms.key]: 'remote' })
+  assert.deepEqual(b.data.forms?.[key], [mark.ja])
+})
+
+test('An imported lookup requires a choice even before the source device uploads', async (t) => {
+  const { post } = fixture(t)
+  const [a, b] = await pairDevices(post, learning(), learning())
+  await a.sync()
+  await b.sync()
+  a.explain(2000)
+  b.data = mergeBackup(b.data, decodeBackup(encodeBackup(a.data)))
+  const [early] = await b.sync()
+  assert.ok(early.imported)
+  await assert.rejects(b.sync(post, { [early.key]: 'local' }), /Sync the device/)
+  await a.sync()
+  const [fresh] = await b.sync(post, { [early.key]: 'local' })
+  assert.notEqual(fresh.key, early.key)
+  assert.deepEqual(await b.sync(post, { [fresh.key]: 'local' }), [])
+  await a.sync()
+  assert.deepEqual(a.data, b.data)
+  assert.equal(a.data.history[key].count, 2)
+})
+
+test('Paired import tracks only imported increases, survives reload and a lost acknowledgement', async (t) => {
+  const { post } = fixture(t)
+  for (const choice of ['local', 'remote'] as const) {
+    const [a, b] = await pairDevices(post, learning(), learning())
+    await a.sync()
+    await b.sync()
+    a.explain(2000)
+    a.explain(3000)
+    a.data.history[key].reviews = 1
+    b.explain(2000)
+    const patch = importForDevice({ ...initialState, ...b.data, sync: b.pair }, a.data)
+    b.pair = JSON.parse(JSON.stringify(patch.sync))
+    b.data = snapshot({ ...b.data, ...patch })
+    assert.ok(b.pair.importedHistory)
+    assert.ok(!encodeBackup({ ...b.data, ...patch }).includes('importedHistory'))
+    b.explain(4000)
+    await a.sync()
+    const [conflict] = await b.sync()
+    assert.ok(conflict.imported)
+    await assert.rejects(
+      b.sync(
+        async (url, body) => {
+          const result = await post(url, body)
+          if (body.op === 'write') throw Error('Reply lost')
+          return result
+        },
+        { [conflict.key]: choice },
+      ),
+      /Reply lost/,
+    )
+    b.explain(5000)
+    assert.deepEqual(await b.sync(), [])
+    assert.equal(b.pair.importedHistory, undefined)
+    await a.sync()
+    assert.deepEqual(a.data, b.data)
+    assert.equal(a.data.history[key].count, choice === 'local' ? 6 : 7)
+    assert.equal(a.data.history[key].reviews, choice === 'local' ? 1 : 2)
+  }
+})
+
+test('Removing a shared wishlist term before first sync works without sending the deleted text', async (t) => {
+  const { post } = fixture(t)
+  const start = { ...empty, wishlist: ['deleted term'] }
+  assert.ok(!JSON.stringify(startingRecords(start)).includes('deleted term'))
+  assert.equal(checkedRecords({ history: {}, saved: {}, easy: {}, groups: [] }).wishlistHash, undefined)
+  for (const first of [0, 1]) {
+    const [a, b] = await pairDevices(post, structuredClone(start), structuredClone(start))
+    a.data.wishlist = []
+    b.data.wishlist.push('new term')
+    const [one, two] = first ? [a, b] : [b, a]
+    await one.sync()
+    await two.sync()
+    await one.sync()
+    assert.deepEqual(a.data.wishlist, ['new term'])
+    assert.deepEqual(a.data, b.data)
+  }
 })

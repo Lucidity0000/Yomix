@@ -1,15 +1,9 @@
 import { validName, collectionName } from './phrasebook'
-import { dictionary } from './dictionary'
-import type { Learning, HistoryItem } from './types'
+import { vocabulary } from './catalog'
+import type { Learning, HistoryItem, State } from './types'
 
 // The only portable information is normalized learning data. Device permissions,
 // source preferences, model choices and API details are intentionally omitted.
-const known = new Map<string, Set<string>>()
-for (const e of dictionary) {
-  const forms = known.get(e.id) ?? new Set<string>()
-  forms.add(e.ja)
-  known.set(e.id, forms)
-}
 export const transferLimit = 4 * 1024 * 1024
 const version = 'yomu-vocabulary-1'
 const invalid = () => {
@@ -29,7 +23,7 @@ function timestamp(value: unknown) {
 function records<T>(value: unknown, decode: (id: string, item: unknown) => T) {
   const result: Record<string, T> = {}
   for (const [id, item] of Object.entries(object(value))) {
-    if (!known.has(id))
+    if (!vocabulary().headwords.has(id))
       throw Error('This backup contains an unknown vocabulary item. Update Yomu before importing it.')
     result[id] = decode(id, item)
   }
@@ -52,7 +46,7 @@ function validated(data: Partial<Record<keyof Learning, unknown>>): Learning {
   const saved = records(data.saved, (_, v) => timestamp(v))
   const easy = records(data.easy, (id, value) => {
     const item = object(value)
-    if (typeof item.ja !== 'string' || !known.get(id)?.has(item.ja)) return invalid()
+    if (typeof item.ja !== 'string' || !vocabulary().hasForm(id, item.ja)) return invalid()
     return { date: timestamp(item.date), ja: item.ja }
   })
   if (!Array.isArray(data.wishlist)) return invalid()
@@ -72,7 +66,7 @@ function validated(data: Partial<Record<keyof Learning, unknown>>): Learning {
         !Object.hasOwn(saved, id) ||
         !Array.isArray(forms) ||
         !forms.length ||
-        forms.some((f) => typeof f !== 'string' || !known.get(id)?.has(f))
+        forms.some((f) => typeof f !== 'string' || !vocabulary().hasForm(id, f))
       )
         return invalid()
       return [...new Set(forms)]
@@ -112,7 +106,35 @@ export function decodeBackup(text: string) {
   if (data.format !== version) return invalid()
   return validated(data)
 }
-export function mergeBackup(existing: Learning, backup: Learning): Learning {
+// Only the part added by an import can overlap the other device's edits.
+// Ranges let a retry ignore increases already acknowledged by the relay.
+type Totals = [lookups: number, posts: number, reviews: number]
+export type ImportedHistory = Record<string, [from: Totals, to: Totals][]>
+export type LocalLearning = Learning & { importedHistory?: ImportedHistory }
+export function totals(h?: HistoryItem): Totals {
+  return [h?.count ?? 0, h?.posts ?? 0, h?.reviews ?? 0]
+}
+export function validImports(value: ImportedHistory) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  return Object.entries(value).every(([id, ranges]) => {
+    if (!vocabulary().headwords.has(id) || !Array.isArray(ranges)) return false
+    let previous = totals()
+    for (const range of ranges) {
+      if (!Array.isArray(range) || range.length !== 2) return false
+      for (const row of range) {
+        if (
+          !Array.isArray(row) ||
+          row.length !== 3 ||
+          row.some((n, i) => !Number.isSafeInteger(n) || n < previous[i])
+        )
+          return false
+        previous = row
+      }
+    }
+    return true
+  })
+}
+export function mergeBackup(existing: LocalLearning, backup: Learning): LocalLearning {
   const saved = { ...existing.saved }
   for (const [id, date] of Object.entries(backup.saved)) saved[id] = Math.max(date, saved[id] ?? 0)
   const easy = { ...existing.easy }
@@ -163,5 +185,20 @@ export function mergeBackup(existing: Learning, backup: Learning): Learning {
       }
     }
   }
-  return result
+  const importedHistory = { ...existing.importedHistory }
+  for (const id of Object.keys(backup.history)) {
+    const from = totals(existing.history[id])
+    const to = totals(history[id])
+    if (to.some((n, i) => n > from[i])) importedHistory[id] = [...(importedHistory[id] ?? []), [from, to]]
+  }
+  return Object.keys(importedHistory).length ? { ...result, importedHistory } : result
+}
+
+// Keep provenance local to this pairing. The backup codec never transfers it.
+export function importForDevice(state: State, backup: Learning): Partial<State> {
+  const { importedHistory, ...learning } = mergeBackup(
+    { ...state, importedHistory: state.sync?.importedHistory },
+    backup,
+  )
+  return state.sync && importedHistory ? { ...learning, sync: { ...state.sync, importedHistory } } : learning
 }
