@@ -43,10 +43,13 @@ export function notify(message: string, action?: () => void, label = 'Undo') {
 function repaired() {
   notify('Some local records were damaged. Check your vocabulary and restore from a backup if needed.')
 }
-async function read(onRepair?: () => void): Promise<State> {
-  const value = extension
-    ? (await chrome.storage.local.get(key))[key]
-    : JSON.parse(localStorage.getItem(key) ?? 'null')
+async function read(onRepair?: () => void, current?: State): Promise<State> {
+  const encoded = extension ? null : localStorage.getItem(key)
+  // Still check storage under the write lock. Comparing the exact contents
+  // avoids rebuilding thousands of history rows on every lookup, without
+  // keeping a second serialized profile or trusting storage event timing.
+  if (current && encoded !== null && encoded === JSON.stringify(current)) return current
+  const value = extension ? (await chrome.storage.local.get(key))[key] : JSON.parse(encoded ?? 'null')
   if (value != null && (typeof value !== 'object' || Array.isArray(value))) throw new SyntaxError()
   return normalizeState(value as State, onRepair)
 }
@@ -97,11 +100,13 @@ export async function init() {
     })
   }
 }
-type Change = Partial<State> | ((s: State) => Partial<State>)
+// Updaters return a patch and leave the current React snapshot untouched, so
+// a failed write can be retried against the latest record.
+type Change = Partial<State> | ((s: Readonly<State>) => Partial<State>)
 export async function change(patch: Change, done?: () => void) {
   const epoch = data.eraseRevision
   const apply = async () => {
-    const before = await read()
+    const before = await read(undefined, data)
     if (before.eraseRevision !== epoch) {
       data = before
       dismiss()
