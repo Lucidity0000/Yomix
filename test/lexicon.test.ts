@@ -90,6 +90,28 @@ test('example text and credits survive copying and releasing the dictionary unde
   }
 })
 
+test('every indexed word and lesson finds the same example IDs in the same order as a full search', () => {
+  // Search plain text in groups unrelated to the packaged block boundaries.
+  const groups: { words: typeof extended; text: string }[] = []
+  for (let i = 0; i < extended.length; i += 100) {
+    const words = extended.slice(i, i + 100)
+    groups.push({ words, text: words.map((e) => e.example).join('\0') })
+  }
+  clearCache()
+  for (const word of dictionary) {
+    if (word.ja.length < 2) continue
+    const found = groups
+      .filter((group) => group.text.includes(word.ja))
+      .flatMap((group) => group.words.filter((e) => e.example.includes(word.ja)))
+    assert.deepEqual(
+      [...extraExamples(word)].map((e) => e.id),
+      found.map((e) => e.id),
+      word.ja,
+    )
+  }
+  releaseDetails()
+})
+
 test('compact listings preserve every level, filter and normalized search term before and after lookup', () => {
   clearCache()
   const entries = [...listings()]

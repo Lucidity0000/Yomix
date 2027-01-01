@@ -347,7 +347,25 @@ def ranked_candidates(curated):
                 yield (score, eid, num, ja, kana, level, group, en, zh, tid, sentence, author, reason)
 
 
-def write_data(result):
+def example_blocks(result, curated, size):
+    # Restrict substring searches to the few blocks containing the word.
+    # Keep the exact sentence selection, order and credit in the reader.
+    lessons = [e['ja'] for e in curated]
+    forms = [r[2] for r in result] + lessons
+    hits = {ja: [] for ja in forms if len(ja) >= 2}
+    widths = {len(ja) for ja in hits}
+    for index, entry in enumerate(result):
+        sentence = entry[9]
+        block = index // size
+        for n in widths:
+            for i in range(len(sentence) - n + 1):
+                pages = hits.get(sentence[i:i + n])
+                if pages is not None and (not pages or pages[-1] != block):
+                    pages.append(block)
+    return [hits.get(r[2]) for r in result], {ja: hits[ja] for ja in lessons if ja in hits}
+
+
+def write_data(result, curated=()):
     # Matching needs only stable IDs and source spellings. Index the richer
     # fields by position so opening one passage decodes just its own blocks.
     def pack(values):
@@ -378,6 +396,12 @@ def write_data(result):
             data = {key: [row[col] for row in block] for key, col in columns.items()}
             lines.append(f"  '{pack(data)}',")
         lines.append(']')
+    by_word, by_lesson = example_blocks(result, curated, size)
+    lines.append(f"export const lessonExamples = '{pack(by_lesson)}'")
+    lines.append('export const wordExamples: string[] = [')
+    for start in range(0, len(result), size):
+        lines.append(f"  '{pack(by_word[start:start + size])}',")
+    lines.append(']')
     (HERE / 'data.ts').write_text('\n'.join(lines) + '\n', encoding='utf8')
 
 
@@ -412,7 +436,7 @@ def main():
     (CACHE / 'results.json').write_text(json.dumps(result, ensure_ascii=False), encoding='utf8')
     if len(result) < 9700:
         raise ValueError('Unusually low coverage. Check source changes.')
-    write_data(result)
+    write_data(result, curated)
 
 
 if __name__ == '__main__':

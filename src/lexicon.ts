@@ -1,6 +1,6 @@
 import { strFromU8, unzlibSync } from 'fflate'
 import { assetBytes } from './base64'
-import { blockSize, directory, examples, words } from '../lexicon/data'
+import { blockSize, directory, examples, lessonExamples, wordExamples, words } from '../lexicon/data'
 import type { Entry, Lang, Level } from './types'
 
 type Category = 'noun' | 'suru' | 'godan' | 'ichidan' | 'verb' | 'phrase' | 'adv' | 'na' | 'iadj'
@@ -218,6 +218,8 @@ type Spellings = { ids: string[]; en: string[]; zh: string[]; level: number[]; g
 let strings: Spellings | undefined
 const details = blocks<Words>(words)
 const sentences = blocks<Examples>(examples)
+let byWord: ReturnType<typeof blocks<(number[] | null)[]>> | undefined
+let byLesson: Record<string, number[]> | undefined
 const entries: Entry[] = []
 let byId: Map<string, number> | undefined
 
@@ -229,6 +231,8 @@ function spellings() {
 export function releaseDetails() {
   details.clear()
   sentences.clear()
+  byWord = undefined
+  byLesson = undefined
 }
 export function releaseLexicon() {
   releaseDetails()
@@ -268,9 +272,23 @@ export function expandDictionary(): Entry[] {
   return spellings().ids.map((_, i) => extendedEntry(i))
 }
 
-export function* extraExamples(term: string) {
-  const { ids } = spellings()
-  for (let i = 0; i < ids.length; i += blockSize) {
+// Opening a vocabulary card should not unpack the full corpus just to see
+// whether it has another example. Unknown terms still use the full scan.
+function exampleBlocks(word: Entry | string) {
+  if (typeof word !== 'string' && row in word && typeof word[row] === 'number') {
+    const i = word[row]
+    byWord ??= blocks<(number[] | null)[]>(wordExamples)
+    return byWord.get(i)[i % blockSize]
+  }
+  const term = typeof word === 'string' ? word : word.ja
+  byLesson ??= unpack<Record<string, number[]>>(lessonExamples)
+  return Object.hasOwn(byLesson, term) ? byLesson[term] : undefined
+}
+export function* extraExamples(word: Entry | string) {
+  const term = typeof word === 'string' ? word : word.ja
+  const selected = exampleBlocks(word)
+  for (const block of selected ?? examples.keys()) {
+    const i = block * blockSize
     const { text } = sentences.get(i)
     for (let j = 0; j < text.length; j++) if (text[j].includes(term)) yield extendedEntry(i + j)
   }

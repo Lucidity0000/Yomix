@@ -2,9 +2,9 @@ import type { Entry } from '../types'
 import { handwritten } from '../dictionary'
 import { extraExamples } from '../lexicon'
 
-function* containing(term: string) {
-  for (const entry of handwritten) if (entry.example.includes(term)) yield entry
-  yield* extraExamples(term)
+function* containing(word: Entry) {
+  for (const entry of handwritten) if (entry.example.includes(word.ja)) yield entry
+  yield* extraExamples(word)
 }
 
 // Examples illustrate written forms and can use a different sense.
@@ -13,7 +13,7 @@ export function examples(e: Entry, skip: string[] = []) {
   if (e.ja.length < 2) return []
   const found: Entry[] = []
   const seen = new Set([e.example])
-  for (const item of containing(e.ja)) {
+  for (const item of containing(e)) {
     const text = item.example
     if (seen.has(text) || skip.some((s) => s.includes(text))) continue
     seen.add(text)
