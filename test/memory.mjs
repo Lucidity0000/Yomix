@@ -219,7 +219,16 @@ async function measure() {
     await search.fill(needle.ja)
     const label = view === 'Review' ? needle.meaning.en : needle.ja
     await rows.getByText(label, { exact: true }).first().waitFor()
-    if (view === 'History') await collect('5,000-word history search')
+    if (view === 'History') {
+      await collect('5,000-word history search')
+      await rows.getByText(label, { exact: true }).first().click()
+      const card = page.getByRole('dialog', { name: 'Word details' })
+      await card.getByText(needle.example, { exact: true }).waitFor()
+      await card.getByText(needle.exampleCredit, { exact: true }).waitFor()
+      await collect('History word card')
+      await page.keyboard.press('Escape')
+      await card.waitFor({ state: 'detached' })
+    }
     await search.fill('')
   }
   await button('Reader').click()
