@@ -207,6 +207,88 @@ test('one model slot drops cancelled queued work, streams both APIs and releases
   }
 })
 
+test('only a hidden reader releases idle weights for another tab, after active work finishes', async (t) => {
+  storage(t)
+  replace(t, globalThis, 'window', globalThis)
+  replace(t, globalThis, 'location', new URL('https://yomu.test/'))
+  const tab = { hidden: false, getElementById: () => null }
+  replace(t, globalThis, 'document', tab)
+  let blocked = false
+  const sent: unknown[] = []
+  const peers: Channel[] = []
+  class Channel {
+    closed = false
+    onmessage?: (event: { data: unknown }) => void
+    constructor() {
+      if (blocked) throw new DOMException('Unavailable', 'SecurityError')
+      peers.push(this)
+    }
+    postMessage(message: unknown) {
+      sent.push(message)
+    }
+    close() {
+      this.closed = true
+    }
+  }
+  replace(t, globalThis, 'BroadcastChannel', Channel)
+  let loads = 0
+  let exits = 0
+  let during = () => {}
+  t.mock.method(Wllama.prototype, 'loadModel', async () => {
+    loads++
+  })
+  t.mock.method(Wllama.prototype, 'exit', async () => {
+    exits++
+  })
+  t.mock.method(
+    Wllama.prototype,
+    'createChatCompletion',
+    async ({ onData }: { onData: (chunk: unknown) => void }) => {
+      const before = exits
+      during()
+      await Promise.resolve()
+      assert.equal(exits, before, 'an active answer must finish')
+      onData({ choices: [{ delta: { content: '病院' } }] })
+    },
+  )
+  const answer = () =>
+    infer('qwen', [{ role: 'user', content: 'private question' }], new AbortController().signal, 20)
+  try {
+    assert.equal(await answer(), '病院')
+    assert.deepEqual(sent, ['release-idle'])
+    const hint = () => peers[0].onmessage!({ data: 'release-idle' })
+    hint()
+    tab.hidden = true
+    peers[0].onmessage!({ data: 'unexpected' })
+    during = () => {
+      hint()
+      tab.hidden = false
+    }
+    assert.equal(await answer(), '病院')
+    during = () => {
+      tab.hidden = true
+      hint()
+      hint()
+    }
+    assert.equal(await answer(), '病院')
+    assert.equal(loads, 1, 'a visible tab stays warm')
+    during = () => {}
+    assert.equal(await answer(), '病院')
+    assert.equal(loads, 2)
+    assert.ok(peers[0].closed)
+    hint()
+    assert.equal(await answer(), '病院')
+    assert.equal(exits, 1, 'a delayed hint cannot unload a replacement')
+    await release()
+    assert.ok(peers[1].closed)
+    blocked = true
+    assert.equal(await answer(), '病院')
+    assert.deepEqual(sent, ['release-idle', 'release-idle'])
+  } finally {
+    await release()
+  }
+})
+
 test('local verification stops only impossible replies and keeps vetted alternative senses eligible', async (t) => {
   storage(t)
   replace(t, globalThis, 'window', globalThis)

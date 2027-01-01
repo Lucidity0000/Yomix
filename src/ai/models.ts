@@ -200,7 +200,7 @@ export async function install(
     hash.destroy?.()
   }
 }
-let active: { id: ModelId; instance: Wllama } | undefined
+let active: { id: ModelId; instance: Wllama; peers?: BroadcastChannel } | undefined
 let idle: number | undefined
 // The CPU runtime has a single slot. Remove cancelled waiting jobs immediately,
 // even if the preceding model is still loading. Never retain the last reply.
@@ -234,7 +234,32 @@ async function unload() {
   clearTimeout(idle)
   const prev = active
   active = undefined
+  prev?.peers?.close()
   if (prev) await prev.instance.exit().catch(() => {})
+}
+// A hidden reader can otherwise keep a second full copy of the weights
+// during another tab's cold start. Send a fixed hint only, never a model
+// name, prompt, answer or page identifier. An active task can finish first.
+function notifyOtherReaders() {
+  let channel: BroadcastChannel | undefined
+  try {
+    channel = new BroadcastChannel('yomu:model-memory')
+    let queued = false
+    channel.onmessage = ({ data }) => {
+      if (data !== 'release-idle' || queued || !document.hidden || active?.peers !== channel) return
+      queued = true
+      void enqueue(async () => {
+        queued = false
+        if (document.hidden && active?.peers === channel) await unload()
+      })
+    }
+    channel.postMessage('release-idle')
+    return channel
+  } catch {
+    // Some local documents disallow cross-tab messaging. The normal idle
+    // timer and explicit cleanup still apply.
+    channel?.close()
+  }
 }
 export function release() {
   return enqueue(unload)
@@ -284,7 +309,7 @@ async function runtime(id: ModelId, signal: AbortSignal) {
     )
     // Never fetch a CDN compatibility worker in local-only mode.
     instance.setCompat(null)
-    active = { id, instance }
+    active = { id, instance, peers: notifyOtherReaders() }
     const stop = () => void unload()
     signal.addEventListener('abort', stop, { once: true })
     try {

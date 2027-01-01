@@ -1,6 +1,7 @@
 // Linux only. Run with a local MODEL_FILE and matching MODEL_ID (default Qwen).
 // YOMU_BASELINE can point at another checkout with dependencies installed.
 // --legacy disables OPFS. --private uses a memory-backed browser context.
+// --tabs also checks idle worker release while alternating between two readers.
 import { chromium } from 'playwright'
 import { build } from 'esbuild'
 import { readFileSync, existsSync } from 'node:fs'
@@ -10,6 +11,8 @@ const modelFile = resolve(process.env.MODEL_FILE ?? 'artifacts/models/qwen.gguf'
 const id = process.env.MODEL_ID || 'qwen'
 const fallback = process.argv.includes('--legacy')
 const privateWindow = process.argv.includes('--private')
+const twoTabs = process.argv.includes('--tabs')
+if (twoTabs && id !== 'qwen') throw Error('The two-tab translation fixture uses Qwen.')
 const before = process.env.YOMU_BASELINE
 if (process.platform !== 'linux') throw Error('PSS measurement requires Linux /proc')
 if (!existsSync(modelFile)) throw Error('Provide MODEL_FILE for an already authorized local model.')
@@ -44,14 +47,16 @@ const measure = async (name) => {
     const cdp = await context.newCDPSession(page)
     const origin = 'https://reader.test/'
     const unexpected = []
-    await page.route('**/*', (r) => {
+    await context.route('**/*', (r) => {
       if (r.request().url() === origin)
         return r.fulfill({ contentType: 'text/html', body: '<!doctype html><input type="file">' })
+      if (twoTabs && r.request().url() === origin + 'wasm/wllama.wasm')
+        return r.fulfill({ contentType: 'application/wasm', path: 'public/wasm/wllama.wasm' })
       unexpected.push(r.request().url())
       return r.abort()
     })
     if (fallback)
-      await page.addInitScript(() =>
+      await context.addInitScript(() =>
         Object.defineProperty(navigator.storage, 'getDirectory', { value: undefined }),
       )
     await page.goto(origin)
@@ -61,10 +66,10 @@ const measure = async (name) => {
     // Sample the same processes each time. A model import uses the existing
     // reader and browser processes and should never start an inference worker.
     const { processInfo } = await sys.send('SystemInfo.getProcessInfo')
-    function sample() {
+    function sample(processes = processInfo) {
       let renderer = 0,
         total = 0
-      for (const { id, type } of processInfo) {
+      for (const { id, type } of processes) {
         try {
           const content = readFileSync('/proc/' + id + '/smaps_rollup', 'utf8')
           const kib = Number(content.match(/^Pss:\s+(\d+)/m)[1])
@@ -104,6 +109,52 @@ const measure = async (name) => {
     const ms = Math.round(performance.now() - t0)
     await page.reload()
     await page.addScriptTag({ content: versions[name] })
+    const tabs = {}
+    if (twoTabs) {
+      const other = await context.newPage()
+      await other.goto(origin)
+      await other.addScriptTag({ content: versions[name] })
+      const readers = [page, other]
+      for (const [step, selected] of [
+        ['first', page],
+        ['second', other],
+        ['return', page],
+      ]) {
+        await selected.bringToFront()
+        // Headless Chromium can report both tabs visible. Simulate visibility
+        // only. The file storage, messages and model workers are real.
+        for (const tab of readers)
+          await tab.evaluate((hidden) => {
+            Object.defineProperty(document, 'hidden', { value: hidden, configurable: true })
+          }, tab !== selected)
+        const text = await selected.evaluate(() =>
+          imports.infer(
+            'qwen',
+            [
+              {
+                role: 'system',
+                content:
+                  'You are a Japanese translator. Give only one Japanese word, without any extra text.',
+              },
+              { role: 'user', content: 'Context: The hospital\nTranslate into Japanese: hospital' },
+            ],
+            AbortSignal.timeout(90000),
+            36,
+            ['病院'],
+          ),
+        )
+        assert.equal(text, '病院')
+        await selected.waitForTimeout(1250)
+        assert.equal(selected.workers().length, 1)
+        const workers = readers.flatMap((tab) => tab.workers()).length
+        if (name === 'current') assert.equal(workers, 1)
+        // The second tab can have a separate renderer. Resample the live set.
+        const live = await sys.send('SystemInfo.getProcessInfo')
+        tabs[step] = Math.round(sample(live.processInfo).renderer / 1024)
+        console.log(name, step, 'renderer PSS MiB', tabs[step], 'workers', workers)
+      }
+      await Promise.all(readers.map((tab) => tab.evaluate(() => imports.release())))
+    }
     const ok = await page.evaluate(async (id) => {
       const data = await imports.readModel(id)
       const valid = data.size === imports.models[id].size && (await data.slice(0, 4).text()) === 'GGUF'
@@ -118,6 +169,7 @@ const measure = async (name) => {
       ms,
       renderer: Math.round((peak.renderer - start.renderer) / 1024),
       group: Math.round((peak.total - start.total) / 1024),
+      ...tabs,
     }
     console.log(row)
     return row
@@ -145,7 +197,9 @@ for (const name of Object.keys(versions)) {
     name,
     'median',
     Object.fromEntries(
-      ['ms', 'renderer', 'group'].map((key) => [key, trials.map((t) => t[key]).sort((a, b) => a - b)[1]]),
+      Object.keys(trials[0])
+        .filter((key) => key !== 'name')
+        .map((key) => [key, trials.map((t) => t[key]).sort((a, b) => a - b)[1]]),
     ),
   )
 }
