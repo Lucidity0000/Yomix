@@ -1,6 +1,6 @@
 import { fingerprint, nextStep, wasRejected } from './learning'
 import { entryById, releaseDictionary, visitDictionary } from './dictionary'
-import { extendedEntry } from './lexicon'
+import { displayed, extendedEntry, extendedListing, type Listing } from './lexicon'
 import { levels } from './types'
 import type { Entry, Lang, Learning, Match, Preferences, Register } from './types'
 
@@ -95,8 +95,8 @@ function index(lang: Lang): Index {
   return (indexes[lang] = { words, lengths })
 }
 
-function variant(entries: Forms, register: Register): Entry | undefined {
-  if (typeof entries === 'number') return extendedEntry(entries)
+function variant(entries: Forms, register: Register): Listing | undefined {
+  if (typeof entries === 'number') return extendedListing(entries)
   if (!Array.isArray(entries))
     return !entries.register ||
       entries.register === 'neutral' ||
@@ -449,8 +449,11 @@ export function candidates(
     let chosen: Match | undefined
     // Do not split a recognized phrase into weaker, possibly misleading,
     // individual pieces when the phrase itself has been excluded.
-    for (const entry of extra ? [primary, extra] : [primary]) {
-      if (!entry || learning.easy[entry.id] || !prefs.kinds.includes(entry.kind)) continue
+    for (const item of extra ? [primary, extra] : [primary]) {
+      // Discard excluded words before unpacking their readings and notes.
+      if (!item || learning.easy[item.id] || !prefs.kinds.includes(item.kind)) continue
+      const level = item.level === 'Unrated' ? -1 : levels.indexOf(item.level)
+      if (level < 0 ? min !== 0 || max !== 4 : level < min || level > max) continue
       // One-character words carry a high risk of splitting unrelated words,
       // e.g. 熊貓 (panda) or 熱狗 (hot dog). Skip them without a word segmenter.
       if (lang === 'zh' && end === start + 1) {
@@ -458,10 +461,9 @@ export function candidates(
         single ??= singleCharacterWords(text)
         if (!single(start)) continue
       }
-      const level = entry.level === 'Unrated' ? -1 : levels.indexOf(entry.level)
+      const entry = displayed(item)
       const match = { start, end, sentence, entry }
       if (
-        (level < 0 ? min === 0 && max === 4 : level >= min && level <= max) &&
         !options.rejected?.has(rejectionKey(match)) &&
         !wasRejected(text, match, lang) &&
         safeContext(normalized, text, lang, start, end, entry, entry === extra)

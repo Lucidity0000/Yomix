@@ -3,7 +3,14 @@ import test from 'node:test'
 import { dictionary, topics } from '../src/dictionary'
 import { blockSize } from '../lexicon/data'
 import { foldSearch, vocabulary } from '../src/catalog'
-import { displayed, extraExamples, listings, releaseDetails, searchValues } from '../src/lexicon'
+import {
+  displayed,
+  extendedListing,
+  extraExamples,
+  listings,
+  releaseDetails,
+  searchValues,
+} from '../src/lexicon'
 import { candidates, clearCache } from '../src/engine'
 import { initialState, levels } from '../src/types'
 
@@ -52,12 +59,35 @@ test('both languages find the same sense, pronunciation and learning history', (
   }
 })
 
-test('unrated entries stay out of restricted JLPT ranges', () => {
+test('known, excluded and unrated words stay compact until they can be matched', () => {
+  clearCache()
   const prefs = initialState.prefs
   const word = 'supermarket'
+  const index = extended.findIndex((entry) => entry.source.en.includes(word))
+  const { id, ja } = extended[index]
+  const known = { ...initialState, easy: { [id]: { ja, date: 1 } } }
+  assert.deepEqual(candidates(word, 'en', prefs, known), [])
+  assert.deepEqual(candidates(word, 'en', { ...prefs, kinds: ['clause'] }, initialState), [])
+  assert.deepEqual(candidates(word, 'en', { ...prefs, max: 'N2' }, initialState), [])
+  assert.ok('index' in extendedListing(index))
   const [match] = candidates(word, 'en', prefs, initialState)
+  assert.equal(extendedListing(index), match.entry)
   assert.equal(match.entry.level, 'Unrated')
   assert.deepEqual(candidates(word, 'en', { ...prefs, max: 'N2' }, initialState), [])
+})
+
+test('example text and credits survive copying and releasing the dictionary under an open card', () => {
+  for (const word of [extended[0], extended[blockSize - 1], extended[blockSize], extended.at(-1)!]) {
+    const { example, exampleCredit } = word
+    assert.ok(example && exampleCredit)
+    clearCache()
+    const copy = structuredClone(word)
+    assert.equal(copy.example, example)
+    assert.equal(copy.exampleCredit, exampleCredit)
+    releaseDetails()
+    assert.deepEqual({ ...word }, copy)
+    assert.deepEqual(JSON.parse(JSON.stringify(word)), copy)
+  }
 })
 
 test('compact listings preserve every level, filter and normalized search term before and after lookup', () => {

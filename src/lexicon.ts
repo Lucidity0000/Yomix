@@ -136,6 +136,30 @@ const edits: Record<string, (e: Entry) => void> = {
 const wordLevel = (level: number): Entry['level'] => (level ? (`N${level}` as Level) : 'Unrated')
 const wordKind = (group: Category): Entry['kind'] => (group === 'phrase' ? 'expression' : 'word')
 
+// Matching, browsing and review lists rarely need a whole block of examples.
+// Share the getters across entries, keeping just a row number on each word.
+// Enumerable fields preserve examples and credits when a word is copied.
+const row = Symbol('dictionary row')
+type ExampleSource = { [row]: number }
+function example(this: ExampleSource) {
+  const i = this[row]
+  return sentences.get(i).text[i % blockSize]
+}
+function exampleCredit(this: ExampleSource) {
+  const i = this[row]
+  const at = i % blockSize
+  const evidence = sentences.get(i)
+  const author = evidence.author[at]
+  return `Tatoeba #${evidence.id[at]}${author ? ' · ' + author : ''}`
+}
+function withExample(word: Omit<Entry, 'example' | 'exampleCredit'>, index: number): Entry {
+  return Object.defineProperties(word, {
+    [row]: { value: index },
+    example: { get: example, enumerable: true },
+    exampleCredit: { get: exampleCredit, enumerable: true },
+  }) as Entry
+}
+
 function expand(index: number): Entry {
   const strings = spellings()
   const id = strings.ids[index]
@@ -143,29 +167,28 @@ function expand(index: number): Entry {
   const zh = strings.zh[index]
   const at = index % blockSize
   const word = details.get(index)
-  const evidence = sentences.get(index)
   const ja = word.ja[at]
   const group = strings.group[index]
-  const author = evidence.author[at]
   const kana = word.kana[at].replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 96))
-  const entry: Entry = {
-    uncertainChinese: word.confidence[at] === 'gloss',
-    id,
-    extended: true,
-    noun: group === 'noun' || group === 'suru',
-    ja,
-    kana,
-    base: ja,
-    reading: kana,
-    level: wordLevel(strings.level[index]),
-    kind: wordKind(group),
-    source: { en: [en], zh: [zh] },
-    meaning: { en: en[0].toUpperCase() + en.slice(1), zh },
-    note: hint(group, ja),
-    topic: topics.find(([, test]) => test.test(en))?.[0] ?? 'Daily life',
-    example: evidence.text[at],
-    exampleCredit: `Tatoeba #${evidence.id[at]}${author ? ' · ' + author : ''}`,
-  }
+  const entry = withExample(
+    {
+      uncertainChinese: word.confidence[at] === 'gloss',
+      id,
+      extended: true,
+      noun: group === 'noun' || group === 'suru',
+      ja,
+      kana,
+      base: ja,
+      reading: kana,
+      level: wordLevel(strings.level[index]),
+      kind: wordKind(group),
+      source: { en: [en], zh: [zh] },
+      meaning: { en: en[0].toUpperCase() + en.slice(1), zh },
+      note: hint(group, ja),
+      topic: topics.find(([, test]) => test.test(en))?.[0] ?? 'Daily life',
+    },
+    index,
+  )
   const aliases = extra.get(id)
   if (aliases?.en) entry.source.en.push(...aliases.en)
   if (aliases?.zh) entry.source.zh.push(...aliases.zh)
