@@ -1,8 +1,11 @@
 """Assemble local release-candidate archives from the tested builds and committed source."""
+from base64 import b64decode
+from gzip import decompress
 from hashlib import sha256
 from io import BytesIO
 import json
 from pathlib import Path, PurePosixPath
+import re
 import shutil
 import subprocess
 from zipfile import ZipFile, ZIP_DEFLATED
@@ -96,17 +99,35 @@ def main():
             check(z.read(path) == (unpacked / path).read_bytes(), "Extension mismatch " + path)
         check(z.read("index.html") == (dist / "index.html").read_bytes(), "Extension reader mismatch")
     reader = (out / "Yomu.html").read_bytes()
+    optional = {p.relative_to(dist).as_posix() for folder in ("ocr", "wasm")
+                for p in (dist / folder).iterdir() if p.is_file()}
+    packs = re.compile(rb'<script type="application/octet-stream" id="pack-([^"]+)">([^<]+)</script>')
+    embedded = packs.findall(reader)
+    check(len(embedded) == len(optional) and {name.decode() for name, _ in embedded} == optional,
+          "Unexpected portable reader assets")
+    for name, data in embedded:
+        check(decompress(b64decode(data, validate=True)) == (dist / name.decode()).read_bytes(),
+              "Portable asset mismatch " + name.decode())
+    shell = packs.sub(b"", reader)
+    check(shell == (out / "reader-shell.html").read_bytes(), "Stale desktop reader shell")
     with ZipFile(portable) as z:
         check(z.read("Yomu.html") == reader, "Portable reader mismatch")
         check(z.read("yomu-extension.zip") == extension.read_bytes(), "Portable extension mismatch")
     with ZipFile(desktop) as z:
         hashes = json.loads(z.read("reader.sha256.json"))
         check(hashes["version"] == version, "Wrong desktop version")
+        required = optional | {"bridge.js", "index.html", "yomu-extension.zip"}
+        check(set(hashes["files"]) == required and
+              {p[7:] for p in z.namelist() if p.startswith("reader/")} == required,
+              "Desktop reader file list mismatch")
         for name, expected in hashes["files"].items():
             check(sha256(z.read("reader/" + name)).hexdigest() == expected, name)
+        for name in optional:
+            check(z.read("reader/" + name) == (dist / name).read_bytes(),
+                  "Desktop asset mismatch " + name)
         check(z.read("reader/yomu-extension.zip") == extension.read_bytes(), "Desktop extension mismatch")
         check(z.read("reader/index.html").replace(
-            b'<script defer src="./bridge.js"></script>', b'') == reader, "Desktop reader mismatch")
+            b'<script defer src="./bridge.js"></script>', b'') == shell, "Desktop reader mismatch")
     for package in (desktop, portable):
         with ZipFile(package) as z:
             for path in ("scripts/sync-relay.mjs", "SYNC.md", "MEDIA.md"):

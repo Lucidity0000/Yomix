@@ -106,7 +106,12 @@ internal sealed class Reader : Window
             var root = manifest.RootElement;
             if (root.GetProperty("version").GetString() != typeof(Reader).Assembly.GetName().Version?.ToString(3)) return false;
             var files = root.GetProperty("files");
-            foreach (string name in new[] { "index.html", "bridge.js", "yomu-extension.zip" })
+            // Keep a fixed file list independent of the packaged manifest.
+            foreach (string name in new[] {
+                "index.html", "bridge.js", "yomu-extension.zip",
+                "ocr/pdf.js", "ocr/pdf.worker.js", "ocr/read.js",
+                "ocr/eng.bin", "ocr/chi_tra.bin", "wasm/wllama.wasm"
+            })
             {
                 using var contents = File.OpenRead(Path.Combine(folder, name));
                 var digest = Convert.ToHexString(SHA256.HashData(contents));

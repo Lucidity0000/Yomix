@@ -57,7 +57,12 @@ const epub = Buffer.from(
 mkdirSync('artifacts', { recursive: true })
 try {
   const url = process.env.TEST_URL ?? 'http://localhost:3000/'
-  if (process.argv.includes('--portable')) {
+  let desktopFiles
+  if (process.argv.includes('--desktop')) {
+    const { openDesktop } = await import('../windows/checks.mjs')
+    await context.setOffline(true)
+    desktopFiles = await openDesktop(p, errors)
+  } else if (process.argv.includes('--portable')) {
     await p.route('http://localhost:3000/', (route) =>
       route.fulfill({ contentType: 'text/html', body: readFileSync('artifacts/Yomu.html') }),
     )
@@ -473,6 +478,11 @@ try {
   assert.match(await p.getByLabel('Review bubble text').inputValue(), /[\p{Script=Han}]/u)
   await btn('Close Manga mode').click()
   await p.waitForFunction(() => window.pageSurface.width === 0)
+  if (desktopFiles) {
+    for (const file of ['ocr/read.js', 'ocr/pdf.js', 'ocr/pdf.worker.js', 'ocr/eng.bin', 'ocr/chi_tra.bin'])
+      assert.ok(desktopFiles.has(file), file)
+    assert.equal(desktopFiles.has('wasm/wllama.wasm'), false)
+  }
   assert.deepEqual(errors, [])
   console.log('✓ Bubble detection, OCR, correction, rotation, zoom, linked text and mobile layout')
 } catch (e) {

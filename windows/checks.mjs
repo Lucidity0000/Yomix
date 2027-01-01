@@ -5,12 +5,18 @@ import assert from 'node:assert/strict'
 import { resolve } from 'node:path'
 import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
+import { optionalFiles } from '../scripts/reader-assets.mjs'
 
 export function verifyAssets() {
   const root = 'artifacts/windows/'
   const manifest = JSON.parse(readFileSync(root + 'reader.sha256.json', 'utf8'))
   assert.equal(manifest.version, '4.0.2')
-  assert.deepEqual(Object.keys(manifest.files).sort(), ['bridge.js', 'index.html', 'yomu-extension.zip'])
+  const required = ['bridge.js', 'index.html', 'yomu-extension.zip', ...optionalFiles]
+  assert.deepEqual(Object.keys(manifest.files).sort(), required.sort())
+  const native = readFileSync('windows/Reader.cs', 'utf8')
+  for (const file of required)
+    assert(native.includes('"' + file + '"'), 'Missing startup integrity check for ' + file)
+  assert(!readFileSync(root + 'reader/index.html', 'utf8').includes('id="pack-'))
   for (const [file, hash] of Object.entries(manifest.files)) {
     const actual = createHash('sha256')
       .update(readFileSync(root + 'reader/' + file))
@@ -18,6 +24,36 @@ export function verifyAssets() {
     assert.equal(actual, hash, file)
   }
 }
+// Mirror the fixed WebView2 virtual host. Only allow verified packaged
+// resources. A normal reading session must not preload the optional tools.
+export async function openDesktop(page, errors) {
+  verifyAssets()
+  const origin = 'https://yomu.local/'
+  const allowed = new Set(['index.html', 'bridge.js', ...optionalFiles])
+  const requested = new Set()
+  await page.addInitScript(() => {
+    const channel = new EventTarget()
+    window.requests = []
+    channel.postMessage = (data) => window.requests.push(data)
+    Object.assign(window.chrome, { webview: channel })
+    window.deliver = (data) => channel.dispatchEvent(new MessageEvent('message', { data }))
+  })
+  await page.route('**/*', (route) => {
+    const address = route.request().url()
+    const file = address.slice(origin.length)
+    if (!address.startsWith(origin) || !allowed.has(file)) {
+      errors.push(address)
+      return route.abort()
+    }
+    requested.add(file)
+    return route.fulfill({ path: 'artifacts/windows/reader/' + file })
+  })
+  await page.goto(origin + 'index.html')
+  await page.waitForFunction(() => window.requests.some((q) => q.type === 'status' && !q.paused))
+  assert.deepEqual(requested, new Set(['index.html', 'bridge.js']))
+  return requested
+}
+
 const profile = { min: 'N5', max: 'N5', density: 30, kinds: ['word'], limit: 1 }
 const text = 'A bus. '.repeat(12)
 const request = (page, unit) => ({ type: 'analyze', page, unit, text, profile })

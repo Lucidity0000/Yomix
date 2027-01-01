@@ -7,6 +7,7 @@ import { homedir } from 'node:os'
 import { existsSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
+import { optionalFiles } from '../scripts/reader-assets.mjs'
 
 const root = 'artifacts/windows'
 const version = '4.0.2'
@@ -49,9 +50,13 @@ for (const file of ['voxnexus.py', 'VoxNexus.md']) await cp(join('tools', file),
 const reader = join(root, 'reader')
 await mkdir(reader, { recursive: true })
 await cp('dist/yomu-extension.zip', join(reader, 'yomu-extension.zip'))
-const index = await readFile('artifacts/Yomu.html', 'utf8')
+// Keep optional workers and model assets out of the startup document. All
+// requests stay on the same yomu.local WebView2 virtual host.
+for (const file of optionalFiles) await cp(join('dist', file), join(reader, file))
+const index = await readFile('artifacts/reader-shell.html', 'utf8')
 assert(
-  index.includes('yomu-selection') &&
+  !index.includes('id="pack-') &&
+    index.includes('yomu-selection') &&
     index.includes('yomu.local') &&
     index.includes('yomuLocalCheck') &&
     index.includes('yomuDesktopTools'),
@@ -77,7 +82,7 @@ assert(
     /src\/(dictionary|engine|lexicon|ai\/(models|local|service))\.ts$|lexicon\/data|@wllama/.test(path),
   ),
 )
-const files = ['index.html', 'bridge.js', 'yomu-extension.zip']
+const files = ['index.html', 'bridge.js', 'yomu-extension.zip', ...optionalFiles]
 const manifest = { version, files: {} }
 for (const file of files) manifest.files[file] = hash(await readFile(join(reader, file)))
 await writeFile(join(root, 'reader.sha256.json'), JSON.stringify(manifest, null, 2) + '\n')
