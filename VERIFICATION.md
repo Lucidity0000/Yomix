@@ -132,6 +132,21 @@ The main script no longer uses a regular expression that fails to parse on Safar
 
 The mobile Chromium fixture in `test/availability.mjs` returned a 503 for the Traditional Chinese OCR data and an HTML page for the PDF worker. Text reading survived an offline restart. Retry downloaded the missing files, left the cached English data intact and enabled a second offline launch with both files. No extension archive was requested. The fixture checked that an online 401 reached the browser and verified recovery after the simulated session resumed. Older Safari devices and private account sign-in on a phone remain untested.
 
+### Keeping offline files during updates
+
+The web reader keeps optional files by URL and SHA-256 digest, independently of the reader version. During the first upgrade, browsers with Web Streams verify the previous files as they copy them into the new cache. Later releases can reuse matching files in place. Up to three missing files download at a time. Browsers without the required stream APIs fetch fresh files with browser integrity checks on the first upgrade.
+
+Two mobile Chromium profiles started from `fec6239`, opened the same Chinese sample, explained and saved 間に合った, and updated to the new reader code. The first used the previous offline installer and the second used the updated one. The loopback server disabled the HTTP cache. Counts below include only optional responses, before HTTP compression.
+
+| Installer | Optional files requested | Response bytes |
+| --- | ---: | ---: |
+| Previous | 17 | 21,505,979 |
+| Updated | 2 | 4,099,793 |
+
+Only the notices and the OCR worker changed. After service worker activation, a fresh offline navigation loaded the updated reader. The bookmark, history and preferences survived, kana search worked and all 17 support files matched the build. The upgrade can temporarily need space for both copies while the older reader is active.
+
+`node test/availability.mjs` also simulates an interrupted upgrade. It supplies obsolete PDF code in the old cache and from the server. The reader rejects both copies, keeps OCR and local inference resources available offline, and retries just the missing worker. A further change to the reader version requires no optional downloads.
+
 ## Archived 4.0.1 evaluation
 
 The results below are from the previous release candidate. They include checks that were outside the scope of the pronunciation and language update.

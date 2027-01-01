@@ -1,5 +1,5 @@
 """Assemble local release-candidate archives from the tested builds and committed source."""
-from base64 import b64decode
+from base64 import b64decode, b64encode
 from gzip import decompress
 from hashlib import sha256
 from io import BytesIO
@@ -45,19 +45,29 @@ def verify(archive):
 
 def verify_web_build():
     # Check all reader assets. The extension archive is an on-demand download.
-    # Match the scripts/offline.mjs digest to catch a stale cache manifest.
+    # Rebuild the worker in memory, then independently verify the manifest
+    # and each offline cache key against the release payload.
+    subprocess.run(["node", "scripts/offline.mjs", "--verify"], cwd=root, check=True)
     service_worker = (dist / "sw.js").read_text()
-    template = (root / "scripts/sw.template.js").read_text()
-    encoded = service_worker.split("const assets = ", 1)[1].splitlines()[0]
-    files = json.loads(encoded)
+    header, body = service_worker.split("\n", 1)
+    files = json.loads(body.splitlines()[0].removeprefix("const assets = "))
+    resources = json.loads(body.splitlines()[1].removeprefix("const revisions = "))
     expected = {"./" + p.relative_to(dist).as_posix() for p in dist.rglob("*") if p.is_file()}
     check(len(files) == len(set(files)) and set(files) == expected - {"./sw.js", "./yomu-extension.zip"},
           "Offline installation is incomplete")
-    revision = sha256(template.encode())
+    optional = {name for name in files if name != "./index.html" and
+                not re.fullmatch(r"\./assets/.*\.(js|css)", name)}
+    check(set(resources) == optional, "Wrong list of offline support files")
+    revision = sha256(body.encode())
     for name in files:
-        revision.update((dist / name).read_bytes())
-    check(template.replace("__FILES__", encoded).replace("__VERSION__", revision.hexdigest()[:15])
-          == service_worker, "Service worker revision does not match packaged assets")
+        data = (dist / name).read_bytes()
+        if name in resources:
+            check(resources[name] == b64encode(sha256(data).digest()).decode(),
+                  "Offline resource mismatch " + name)
+        else:
+            revision.update(data)
+    check(header == "const version = 'yomu-" + revision.hexdigest()[:15] + "'",
+          "Service worker revision does not match packaged assets")
 
 
 def main():
