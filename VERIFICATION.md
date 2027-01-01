@@ -8,7 +8,7 @@ This evaluation build combines the proposed 3.1, 3.2 and 4.0 milestones in [FEAT
 
 ## Memory and reading performance
 
-The comparison starts at [`fec6239`](https://github.com/Lucidity0000/Yomix/commit/fec623909f975653d1bf9f2c527025dfda3b0fa0), which already includes the daily reading fixes below. The updated reader measurements use [`2b311c1`](https://github.com/Lucidity0000/Yomix/commit/2b311c18815be71c1ac0d3d23de0be947e763c9e). Both builds used the same production settings, sample texts, Chromium 156.0.8078.79 and test script. Values are median MiB over three fresh Chromium profiles on Linux.
+The comparison starts at [`fec6239`](https://github.com/Lucidity0000/Yomix/commit/fec623909f975653d1bf9f2c527025dfda3b0fa0), which already includes the daily reading fixes below. The updated reader measurements use [`22c4f55`](https://github.com/Lucidity0000/Yomix/commit/22c4f55f707da932b7ea8facc08d890d3222f6a4). Both builds used the same production settings, sample texts, Chromium 156.0.8078.79 and test script. Values are median MiB over three fresh Chromium profiles on Linux.
 
 | Reading stage | Before | Updated | Reduction |
 | --- | ---: | ---: | ---: |
@@ -18,20 +18,20 @@ The comparison starts at [`fec6239`](https://github.com/Lucidity0000/Yomix/commi
 | Extension with 5,000 saved words | 16.95 | 6.43 | 62% |
 | Extension with 5,000 words hidden 61 s | 16.95 | 4.52 | 73% |
 | Extension after withdrawing access | 17.03 | 4.61 | 73% |
-| English reader | 19.08 | 7.43 | 61% |
-| Both languages | 22.55 | 8.54 | 62% |
-| Dictionary search | 24.84 | 10.98 | 56% |
-| Back to reading | 24.87 | 8.73 | 65% |
-| 5,000-cue track | 30.45 | 9.94 | 67% |
-| After closing video | 25.21 | 9.18 | 64% |
-| 900-paragraph article | 27.99 | 11.61 | 59% |
-| After replacing article | 26.28 | 10.23 | 61% |
-| Reader hidden 61 s | 26.31 | 8.50 | 68% |
-| Reader with 5,000 saved words | 20.01 | 8.20 | 59% |
-| 5,000 saved words | 20.41 | 9.24 | 55% |
-| 5,000-word history search | 22.76 | 10.25 | 55% |
-| History word card | 22.72 | 10.40 | 54% |
-| After vocabulary | 22.88 | 9.36 | 59% |
+| English reader | 19.10 | 7.43 | 61% |
+| Both languages | 22.56 | 8.54 | 62% |
+| Dictionary search | 24.86 | 10.97 | 56% |
+| Back to reading | 24.89 | 8.73 | 65% |
+| 5,000-cue track | 30.43 | 9.95 | 67% |
+| After closing video | 25.22 | 9.18 | 64% |
+| 900-paragraph article | 28.03 | 11.62 | 59% |
+| After replacing article | 26.29 | 10.28 | 61% |
+| Reader hidden 61 s | 26.32 | 8.54 | 68% |
+| Reader with 5,000 saved words | 20.07 | 8.19 | 59% |
+| 5,000 saved words | 20.45 | 9.23 | 55% |
+| 5,000-word history search | 22.80 | 10.26 | 55% |
+| History word card | 22.82 | 10.38 | 55% |
+| After vocabulary | 22.97 | 9.35 | 59% |
 
 `test/memory.mjs` measures the main JavaScript heap plus backing storage after two animation frames and forced garbage collection. The extension fixture runs the packaged content script with simulated Chrome permissions. The hidden-tab checks simulate 61 seconds in the background and verify that highlights return. These measurements exclude native memory, other processes, worker heaps and peak allocations. Device RAM and battery use need separate measurements.
 
@@ -40,6 +40,19 @@ The reader retains the current highlights when it releases reusable lookups. A h
 In a separate Node 24.22.3 test, keeping 5,000 one-highlight passages added 11.42 MiB before and 1.92 MiB after the change (83% less). This is the median of three runs measuring heap and ArrayBuffer growth after garbage collection, with dictionary matching already warm.
 
 In a separate 35-cycle test, each cycle opened a new 900-paragraph article, scrolled to its last highlight, revealed the originals, replaced it with a short passage and visited Dictionary. On returning to the short passage, Chromium reported 343 DOM nodes and 218 event listeners each time. Live JavaScript memory measured 9.03 MiB after the first cycle, 9.82 MiB after cycle 15 and 9.97 MiB after cycle 35. In a separate run, the test found a unique article marker in a heap snapshot while the article was open. It found no markers in the snapshot after replacing it or after eleven cycles.
+
+### Packaged readers
+
+A separate test compared the same two revisions in 24 fresh, offline Chromium profiles on Linux. Each edition ran three times per revision, alternating which revision went first. The test loaded the Android reader documents at 390 × 860 pixels and the Windows reader documents at 1,280 × 820. It checked 電車 in the English article, switched to 搭錯車了 in Traditional Chinese, then checked 間に合った. Neither step requested OCR or inference files separately.
+
+For the baseline, the test used Android assets, the portable reader and the desktop bridge built from `fec6239`. For the update, it extracted the reader files from both APKs and both Windows archives. The desktop fixture simulated the WebView2 message channel. These medians cover the live JavaScript heap and backing storage in MiB after collection. They exclude native views, accessibility services and other system processes.
+
+| Edition | English before | English updated | Both languages before | Both languages updated |
+| --- | ---: | ---: | ---: | ---: |
+| Android offline | 19.05 | 7.37 | 22.58 | 8.52 |
+| Android network-enabled | 19.05 | 7.37 | 22.58 | 8.53 |
+| Windows desktop | 26.86 | 9.58 | 30.37 | 10.72 |
+| Windows portable | 20.78 | 9.10 | 24.27 | 10.22 |
 
 ### Word details and startup
 
@@ -126,6 +139,12 @@ On Linux, run `node test/import-memory.mjs` with a local authorized Qwen file at
 
 The browser test waits for **Ready for offline reading** before disconnecting and reloading the page. An earlier Firefox run timed out while polling the internal worker state for 18 seconds. Waiting for the reader’s status uses the same 65-second startup budget as the app. No product timeout changed for this test.
 
+### Reading controls on smaller screens
+
+Previously, the floating eye covered article text and the file menu opened 77 pixels beyond the left edge of a 390-pixel screen. Book, manga and subtitle views also hid their reveal control on phones. Phones now reserve space in the bottom bar for the 44-pixel hold button. Small tablets leave space alongside the page. Menus size themselves to their longest option.
+
+`test/reader.mjs` checks touch release and cancellation, navigation and text clearance, and menu bounds. `test/media.mjs` opens the text-size menu on a 320-pixel screen and holds and releases the eye over a pair of subtitles. A separate Chromium layout sweep checked the reader, book, manga and video screens at 27 widths from 280 to 1,280 pixels.
+
 ### Mobile startup repair
 
 The main script no longer uses a regular expression that fails to parse on Safari through 16.3. The reader shows a startup message if the script cannot load. A failed optional download no longer prevents a fresh reader installation. Online navigation checks the host for current content and sign-in requirements. A network failure can fall back to the cached reader, including when the link has a query string.
@@ -146,6 +165,8 @@ Two mobile Chromium profiles started from `fec6239`, opened the same Chinese sam
 Only the notices and the OCR worker changed. After service worker activation, a fresh offline navigation loaded the updated reader. The bookmark, history and preferences survived, kana search worked and all 17 support files matched the build. The upgrade can temporarily need space for both copies while the older reader is active.
 
 `node test/availability.mjs` also simulates an interrupted upgrade. It supplies obsolete PDF code in the old cache and from the server. The reader rejects both copies, keeps OCR and local inference resources available offline, and retries just the missing worker. A further change to the reader version requires no optional downloads.
+
+An additional upgrade started with a production build of [v3.0.0-rc.1](https://github.com/Lucidity0000/Yomix/tree/v3.0.0-rc.1) in a temporary mobile Chromium profile. The test saved and explained 間に合った in a Chinese sample, exported a vocabulary backup, updated in place and restarted offline. The saved form, history, language and reading preferences survived. A second offline profile imported the old backup twice without duplicating the counts. This tests the web reader and its backup format. Native app upgrades still need device testing.
 
 ## Archived 4.0.1 evaluation
 
