@@ -164,14 +164,17 @@ async function outline(pdf: PDFDocumentProxy) {
 let pdfLibrary: Promise<typeof import('pdfjs-dist')> | undefined
 function library() {
   if (!pdfLibrary) {
-    const path = assetURL('ocr/pdf.js', 'text/javascript')
-    pdfLibrary = import(/* @vite-ignore */ path)
+    pdfLibrary = assetURL('ocr/pdf.js', 'text/javascript')
+      .then(async (path) => {
+        try {
+          return await import(/* @vite-ignore */ path)
+        } finally {
+          if (path.startsWith('blob:')) URL.revokeObjectURL(path)
+        }
+      })
       .catch((error) => {
         pdfLibrary = undefined
         throw error
-      })
-      .finally(() => {
-        if (path.startsWith('blob:')) URL.revokeObjectURL(path)
       })
   }
   return pdfLibrary
@@ -216,10 +219,15 @@ export function pdfLoader(onError: (message: string) => void) {
   let worker: Worker | undefined, pdfWorker: PDFWorker | undefined
   let closed = false
   let path = ''
+  const controller = new AbortController()
   async function load(file: Blob, header: Uint8Array): Promise<BookData> {
     const lib = await library()
     if (closed) throw new Error('Closed')
-    path = assetURL('ocr/pdf.worker.js', 'text/javascript')
+    path = await assetURL('ocr/pdf.worker.js', 'text/javascript', controller.signal)
+    if (closed) {
+      if (path.startsWith('blob:')) URL.revokeObjectURL(path)
+      throw new Error('Closed')
+    }
     worker = new Worker(path, { type: 'module' })
     // A failed worker import or lost file never resolves the PDF.js promise.
     let interrupt!: (message: string) => void
@@ -263,6 +271,7 @@ export function pdfLoader(onError: (message: string) => void) {
   function close() {
     if (closed) return
     closed = true
+    controller.abort()
     if (path.startsWith('blob:')) URL.revokeObjectURL(path)
     // The transport must finish removing the document's loaded fonts and
     // page cache before we terminate its worker. Still close a failed worker.

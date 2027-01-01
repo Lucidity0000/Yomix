@@ -6,14 +6,12 @@ import { gzipSync } from 'node:zlib'
 import { optionalFiles } from './reader-assets.mjs'
 
 const packed = optionalFiles
-  .map(
-    (path) =>
-      '<script type="application/octet-stream" id="pack-' +
-      path +
-      '">' +
-      gzipSync(readFileSync('dist/' + path)).toString('base64') +
-      '</script>',
-  )
+  .map((path) => {
+    const file = readFileSync('dist/' + path)
+    // Tesseract consumes the original gzipped language packs directly.
+    const data = path.endsWith('.bin') ? file : gzipSync(file)
+    return `<script type="application/octet-stream" id="pack-${path}">${data.toString('base64')}</script>`
+  })
   .join('')
 
 const asset = (name, type) => 'data:' + type + ';base64,' + readFileSync('dist/' + name).toString('base64')

@@ -22,10 +22,11 @@ export async function recognize(
   signal.throwIfAborted()
   const image = new Uint8Array(await png.arrayBuffer())
   signal.throwIfAborted()
-  const path = assetURL('ocr/read.js', 'text/javascript')
+  const path = await assetURL('ocr/read.js', 'text/javascript', signal)
   let worker: Worker | undefined
   let loaded = false
   try {
+    signal.throwIfAborted()
     const client = (worker = new Worker(path))
     // One job at a time, with a unique action for each step. Reject on any
     // startup failure, cancellation or a worker that stops responding.

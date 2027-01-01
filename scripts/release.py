@@ -106,7 +106,8 @@ def main():
     check(len(embedded) == len(optional) and {name.decode() for name, _ in embedded} == optional,
           "Unexpected portable reader assets")
     for name, data in embedded:
-        check(decompress(b64decode(data, validate=True)) == (dist / name.decode()).read_bytes(),
+        payload = b64decode(data, validate=True)
+        check((payload if name.endswith(b'.bin') else decompress(payload)) == (dist / name.decode()).read_bytes(),
               "Portable asset mismatch " + name.decode())
     shell = packs.sub(b"", reader)
     check(shell == (out / "reader-shell.html").read_bytes(), "Stale desktop reader shell")

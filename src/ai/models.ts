@@ -274,8 +274,9 @@ async function runtime(id: ModelId, signal: AbortSignal) {
   const blob = await readModel(id, signal)
   signal.throwIfAborted()
   if (!blob) throw new Error('Install or import this model under Settings → Translation & tutor.')
-  const url = assetURL('wasm/wllama.wasm', 'application/wasm')
+  const url = await assetURL('wasm/wllama.wasm', 'application/wasm', signal)
   try {
+    signal.throwIfAborted()
     const quiet = () => {}
     const instance = new Wllama(
       { default: url },
