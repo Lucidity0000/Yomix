@@ -114,6 +114,8 @@ def main():
     with ZipFile(portable) as z:
         check(z.read("Yomu.html") == reader, "Portable reader mismatch")
         check(z.read("yomu-extension.zip") == extension.read_bytes(), "Portable extension mismatch")
+        check(z.read("Extension guide.md") == (root / "extension/README.md").read_bytes(),
+              "Outdated portable extension guide")
     with ZipFile(desktop) as z:
         hashes = json.loads(z.read("reader.sha256.json"))
         check(hashes["version"] == version, "Wrong desktop version")
@@ -133,7 +135,8 @@ def main():
         with ZipFile(package) as z:
             check(z.read("Translation guide.md") == (root / "MODELS.md").read_bytes(),
                   "Outdated translation guide in " + package.name)
-            for path in ("scripts/sync-relay.mjs", "SYNC.md", "MEDIA.md"):
+            for path in ("scripts/sync-relay.mjs", "SYNC.md", "MEDIA.md", "tools/voxnexus.py",
+                         "tools/VoxNexus.md"):
                 check(z.read(path) == (root / path).read_bytes(), "Outdated file " + path)
     for apk in (offline, online):
         with ZipFile(apk) as z:
